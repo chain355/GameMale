@@ -69,14 +69,10 @@ class HomeViewModel : ViewModel() {
     }
 }
 
-/** 压栈进来的版块页，以及列表这一侧的刷新/登录门槛。 */
+/** 压栈进来的版块页。登录门槛和加载状态按页面地址记，不放在这里。 */
 class ForumViewModel : ViewModel() {
     var forums by mutableStateOf<List<ForumItem>>(emptyList())
     var forumPage by mutableStateOf<ForumPage?>(null)
-    var refreshing by mutableStateOf(false)
-    var searchUpdating by mutableStateOf(false)
-    var needUpgrade by mutableStateOf(false)
-    var needLogin by mutableStateOf(false)
 
     var loadedForumUrl: String? = null
     var loadedForumTitle: String = ""
@@ -96,6 +92,42 @@ class ThreadViewModel : ViewModel() {
     var rateReasonName: String? = null
     var rateSourceHtml: String? = null
     var ratePid: String? = null
+}
+
+/**
+ * 某一个页面自己的加载状态。键是 [pageKey]，不是「首页 / 版块 / 帖子」这种类别。
+ * 搜索列表、某一页版块、某一页帖子各记各的，后打开的页面不会把前面的转圈或报错盖掉。
+ */
+data class PageUi(
+    val loading: Boolean = false,
+    val refreshing: Boolean = false,
+    val error: String? = null,
+    val needLogin: Boolean = false,
+    val needUpgrade: Boolean = false,
+)
+
+/** 同一屏的稳定身份：帖子算 tid+页码，版块算 fid+页码+分类，搜索算关键词+页码。装饰参数不算。 */
+fun pageKey(raw: String): String {
+    if (raw.contains("search.php")) {
+        val q = Regex("[?&]srchtxt=([^&]*)").find(raw)?.groupValues?.get(1) ?: ""
+        val page = Regex("[?&]page=(\\d+)").find(raw)?.groupValues?.get(1) ?: "1"
+        return "search:$q:$page"
+    }
+    val tid = Regex("thread-(\\d+)").find(raw)?.groupValues?.get(1)
+        ?: Regex("[?&]tid=(\\d+)").find(raw)?.groupValues?.get(1)
+    if (tid != null) {
+        val page = Regex("thread-\\d+-(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: Regex("[?&]page=(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: "1"
+        return "thread:$tid:$page"
+    }
+    val fid = Regex("[?&]fid=(\\d+)").find(raw)?.groupValues?.get(1)
+    if (fid != null) {
+        val page = Regex("[?&]page=(\\d+)").find(raw)?.groupValues?.get(1) ?: "1"
+        val type = Regex("[?&]typeid=(\\d+)").find(raw)?.groupValues?.get(1) ?: ""
+        return "forum:$fid:$page:$type"
+    }
+    return raw
 }
 
 /** 搜索页自己的历史。结果列表写在 ForumViewModel。 */

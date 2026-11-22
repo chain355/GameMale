@@ -138,6 +138,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -818,8 +819,7 @@ fun AppUi(
     nav: AppNavigation,
     forumPage: ForumPage?,
     threadPage: ThreadPage?,
-    loading: Boolean,
-    error: String?,
+    statusOf: (String) -> PageUi,
     dark: Boolean,
     host: android.view.View,
     onBack: () -> Unit,
@@ -839,7 +839,6 @@ fun AppUi(
     avatarUrl: String?,
     onShare: () -> Unit,
     onCopyLink: () -> Unit = {},
-    searchUpdating: Boolean = false,
     dailyFailed: Boolean = false,
     onOpenSign: () -> Unit = {},
     onOpenAward: () -> Unit = {},
@@ -885,15 +884,12 @@ fun AppUi(
     onOpenBrowser: () -> Unit = {},
     canGoBack: Boolean = false,
     showThemeToggle: Boolean = true,
-    refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     searchHistory: List<String> = emptyList(),
     onThumbNeeded: (ThreadItem) -> Unit = {},
-    needUpgrade: Boolean = false,
     onOpenSite: () -> Unit = {},
     onAvatar: () -> Unit = {},
-    needLogin: Boolean = false,
     loginPage: Boolean = false,
     loginWeb: android.webkit.WebView? = null,
     onLoginDone: () -> Unit = {},
@@ -1001,7 +997,6 @@ fun AppUi(
     val attachListState = rememberLazyListState()
     val animeListState = rememberLazyListState()
     val gameListState = rememberLazyListState()
-    val threadListState = rememberLazyListState()
     val rootPager = rememberPagerState(initialPage = 0) { 4 }
     val scope = rememberCoroutineScope()
     // 滑到某一页并停稳后才对上那一页的数据；滑动过程中四页都还在
@@ -1025,14 +1020,13 @@ fun AppUi(
         seenGameUrl = gameUrl
         if (prev != null && prev != gameUrl) runCatching { gameListState.scrollToItem(0) }
     }
-    // 搜索结果等二级列表：记住滚动位置，翻页时再滚回去
+    // 搜索和版块共用这一份列表。只在列表自己换地址时恢复位置。
+    // 打开帖子时当前地址会变成帖子链接，不能记成「上一个列表」，
+    // 否则返回时会被当成换了列表，滚回顶部。
     val forumPositions = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
     var lastForumUrl by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(currentUrl, route) {
-        if (route !is AppRoute.Forum) {
-            lastForumUrl = currentUrl
-            return@LaunchedEffect
-        }
+        if (route !is AppRoute.Forum) return@LaunchedEffect
         val prev = lastForumUrl
         if (prev != null && prev != currentUrl) {
             if (!prev.contains("&page=")) {
@@ -1423,6 +1417,9 @@ fun AppUi(
                 }
             }
 
+                // 帖子滚动位置按地址留在导航页外面。返回会拆掉那一页，
+                // 写在页面里的状态会一起丢掉，再进来就回到顶部。
+                val threadScroll = remember { HashMap<String, Pair<Int, Int>>() }
                 val entries = nav.decoratedEntries(
                         entryProvider {
                             entry<AppRoute.Home> {
@@ -1433,18 +1430,19 @@ fun AppUi(
                                     beyondViewportPageCount = 1,
                                     userScrollEnabled = showBottomBar && !inHistorySelection
                                 ) { page ->
-                                    val settled = rootPager.settledPage == page && showBottomBar
                                     when (page) {
-                                        0 -> HomeBoardPage(
+                                        0 -> {
+                                            val ui = statusOf(animeUrl)
+                                            HomeBoardPage(
                                             markBounds = rootPager.currentPage == 0,
                                             page = animePage,
                                             url = animeUrl,
                                             listState = animeListState,
-                                            loading = loading && settled,
-                                            refreshing = refreshing && settled,
-                                            error = if (settled) error else null,
-                                            needLogin = needLogin && settled,
-                                            needUpgrade = needUpgrade && settled,
+                                            loading = ui.loading,
+                                            refreshing = ui.refreshing,
+                                            error = ui.error,
+                                            needLogin = ui.needLogin,
+                                            needUpgrade = ui.needUpgrade,
                                             onOpenThread = onOpenThread,
                                             onLoad = onLoad,
                                             onImage = onImage,
@@ -1458,16 +1456,19 @@ fun AppUi(
                                             watch = watchWords,
                                             readTids = readTids
                                         )
-                                        1 -> HomeBoardPage(
+                                        }
+                                        1 -> {
+                                            val ui = statusOf(gameUrl)
+                                            HomeBoardPage(
                                             markBounds = rootPager.currentPage == 1,
                                             page = gamePage,
                                             url = gameUrl,
                                             listState = gameListState,
-                                            loading = loading && settled,
-                                            refreshing = refreshing && settled,
-                                            error = if (settled) error else null,
-                                            needLogin = needLogin && settled,
-                                            needUpgrade = needUpgrade && settled,
+                                            loading = ui.loading,
+                                            refreshing = ui.refreshing,
+                                            error = ui.error,
+                                            needLogin = ui.needLogin,
+                                            needUpgrade = ui.needUpgrade,
                                             onOpenThread = onOpenThread,
                                             onLoad = onLoad,
                                             onImage = onImage,
@@ -1481,6 +1482,7 @@ fun AppUi(
                                             watch = watchWords,
                                             readTids = readTids
                                         )
+                                        }
                                         2 -> HistoryView(
                                             watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts) },
                                             watchListState, onOpenWatch, onClearWatch,
@@ -1526,52 +1528,63 @@ fun AppUi(
                             }
                             entry<AppRoute.Forum> { forum ->
                                 ScenePage(forum) {
+                                val ui = statusOf(forum.url)
+                                val emptyList = forumPage?.threads.isNullOrEmpty()
                                 when {
-                                    error != null -> ErrorView(
-                                        error, onRetry, onDump, onLogin,
+                                    ui.error != null -> ErrorView(
+                                        ui.error, onRetry, onDump, onLogin,
                                         onBack = if (canGoBack) onBack else null,
                                         onOpenSite = onOpenSite,
                                         onOpenAccounts = onOpenAccounts
                                     )
-                                    needUpgrade && (forumPage?.threads?.isEmpty() != false) ->
-                                        UpgradeView(loading, onOpenSite)
-                                    needLogin && (forumPage?.threads?.isEmpty() != false) ->
+                                    ui.needUpgrade && emptyList ->
+                                        UpgradeView(ui.loading, onOpenSite)
+                                    ui.needLogin && emptyList ->
                                         LoginPromptView(onLogin)
-                                    else -> Box(Modifier.fillMaxSize()) {
-                                        ForumView(
-                                            forumPage, loading, onOpenThread, onLoad, currentUrl, onImage, forumListState,
-                                            refreshing, onRefresh, onThumbNeeded, searchUpdating,
-                                            blocked = blockedWords, watch = watchWords, readTids = readTids
-                                        )
-                                        if (loading) LoadingLayer("正在加载…")
-                                    }
+                                    ui.loading && emptyList -> ForumListSkeleton()
+                                    else -> ForumView(
+                                        forumPage, ui.loading, onOpenThread, onLoad, currentUrl, onImage, forumListState,
+                                        ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
+                                        blocked = blockedWords, watch = watchWords, readTids = readTids
+                                    )
                                 }
                                 }
                             }
                             entry<AppRoute.Thread> { thread ->
+                                // 新帖从顶开始；同一篇再进来用上次离开时的位置，第一帧就在那儿。
+                                val threadListState = remember(thread.url) {
+                                    val (index, offset) = threadScroll[thread.url] ?: (0 to 0)
+                                    LazyListState(index, offset)
+                                }
+                                DisposableEffect(thread.url) {
+                                    onDispose {
+                                        threadScroll[thread.url] = threadListState.firstVisibleItemIndex to
+                                            threadListState.firstVisibleItemScrollOffset
+                                    }
+                                }
                                 ScenePage(thread) {
-                                if (error != null) {
+                                val ui = statusOf(thread.url)
+                                if (ui.error != null) {
                                     ErrorView(
-                                        error, onRetry, onDump, onLogin,
+                                        ui.error, onRetry, onDump, onLogin,
                                         onBack = if (canGoBack) onBack else null,
                                         onOpenSite = onOpenSite,
                                         onOpenAccounts = onOpenAccounts,
                                         onOpenBrowser = onOpenBrowser
                                     )
+                                } else if (threadPage == null) {
+                                    ThreadPageSkeleton()
                                 } else {
-                                    Box(Modifier.fillMaxSize()) {
-                                        ThreadView(
-                                            page = threadPage, loading = loading, onLoad = onLoad, onExternal = onExternal,
-                                            onReply = onReply, onRate = onRate, onAttach = onAttach, onImage = onImage,
-                                            listState = threadListState, threadTid = threadTid,
-                                            attachments = attachments, attachLoads = attachLoads, attachTexts = attachTexts,
-                                            attachFocus = attachFocus, onFocusConsumed = onFocusConsumed,
-                                            onNeedAttachText = onNeedAttachText,
-                                            onOpenAttachment = onOpenAttachment,
-                                            onCopyText = onCopyText, onFreeCopyText = onFreeCopyText
-                                        )
-                                        if (loading) LoadingLayer("正在加载…")
-                                    }
+                                    ThreadView(
+                                        page = threadPage, loading = ui.loading, onLoad = onLoad, onExternal = onExternal,
+                                        onReply = onReply, onRate = onRate, onAttach = onAttach, onImage = onImage,
+                                        listState = threadListState, threadTid = threadTid,
+                                        attachments = attachments, attachLoads = attachLoads, attachTexts = attachTexts,
+                                        attachFocus = attachFocus, onFocusConsumed = onFocusConsumed,
+                                        onNeedAttachText = onNeedAttachText,
+                                        onOpenAttachment = onOpenAttachment,
+                                        onCopyText = onCopyText, onFreeCopyText = onFreeCopyText
+                                    )
                                 }
                                 }
                             }
@@ -2985,12 +2998,10 @@ private fun HomeBoardPage(
         error != null -> ErrorView(error, onRetry, onDump, onLogin)
         needUpgrade && page?.threads.isNullOrEmpty() -> UpgradeView(loading, onOpenSite)
         needLogin && page?.threads.isNullOrEmpty() -> LoginPromptView(onLogin)
-        page == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Txt("正在加载…", size = 14.sp, color = CouiTheme.colorScheme.onSurfaceVariant)
-        }
+        page == null -> ForumListSkeleton()
         else -> ForumView(
             page, loading, onOpenThread, onLoad, url, onImage, listState,
-            refreshing, onRefresh, onThumbNeeded,
+            refreshing || loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
             markBounds = markBounds
         )
@@ -4205,6 +4216,134 @@ private fun MiniSpinner(size: Dp = 20.dp, color: Color = CouiTheme.colorScheme.a
             useCenter = false,
             style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4f)
         )
+    }
+}
+
+/** 流光从左扫到右，同一屏的骨架条共用这一段位移。 */
+@Composable
+private fun rememberSkeletonShift(): Float {
+    val transition = rememberInfiniteTransition()
+    val shift by transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing))
+    )
+    return shift
+}
+
+/** 一条占位。底色是主题字色的浅影，高光跟着 shift 扫过。 */
+@Composable
+private fun Bone(
+    modifier: Modifier,
+    shift: Float,
+    shape: Shape = RoundedCornerShape(6.dp)
+) {
+    val colors = CouiTheme.colorScheme
+    val base = colors.onSurface.copy(alpha = 0.08f)
+    val highlight = colors.onSurface.copy(alpha = 0.16f)
+    Box(
+        modifier
+            .clip(shape)
+            .drawWithContent {
+                drawRect(base)
+                val w = size.width
+                val x = shift * w
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color.Transparent, highlight, Color.Transparent),
+                        start = Offset(x - w * 0.45f, 0f),
+                        end = Offset(x + w * 0.45f, size.height * 0.35f)
+                    )
+                )
+            }
+    )
+}
+
+@Composable
+private fun SkeletonCard(content: @Composable () -> Unit) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.container)
+            .padding(14.dp)
+    ) { content() }
+}
+
+/** 版块列表还没内容时的占位，结构和帖子卡一致：标题、作者行，偶尔一块缩略图。 */
+@Composable
+private fun ForumListSkeleton() {
+    val shift = rememberSkeletonShift()
+    Column(
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .padding(start = 12.dp, top = 12.dp + LocalBarInset.current, end = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        repeat(6) { i ->
+            val withThumb = i == 1 || i == 4
+            SkeletonCard {
+                Bone(Modifier.fillMaxWidth(0.92f).height(14.dp), shift)
+                Spacer(Modifier.height(8.dp))
+                Bone(Modifier.fillMaxWidth(0.64f).height(14.dp), shift)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Bone(Modifier.size(22.dp), shift, CircleShape)
+                    Spacer(Modifier.width(6.dp))
+                    Bone(Modifier.width(72.dp).height(10.dp), shift)
+                    Spacer(Modifier.width(8.dp))
+                    Bone(Modifier.width(48.dp).height(10.dp), shift)
+                }
+                if (withThumb) {
+                    Spacer(Modifier.height(8.dp))
+                    Bone(
+                        Modifier.fillMaxWidth().height(104.dp),
+                        shift,
+                        RoundedCornerShape(10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 帖子正文还没到时的占位：一张标题卡，下面几层楼。 */
+@Composable
+private fun ThreadPageSkeleton() {
+    val shift = rememberSkeletonShift()
+    Column(
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp + LocalBarInset.current),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        SkeletonCard {
+            Bone(Modifier.fillMaxWidth(0.9f).height(18.dp), shift)
+            Spacer(Modifier.height(8.dp))
+            Bone(Modifier.fillMaxWidth(0.52f).height(18.dp), shift)
+        }
+        repeat(3) {
+            SkeletonCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Bone(Modifier.size(36.dp), shift, CircleShape)
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Bone(Modifier.width(96.dp).height(13.dp), shift)
+                        Spacer(Modifier.height(6.dp))
+                        Bone(Modifier.width(64.dp).height(10.dp), shift)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Bone(Modifier.fillMaxWidth().height(13.dp), shift)
+                Spacer(Modifier.height(8.dp))
+                Bone(Modifier.fillMaxWidth(0.94f).height(13.dp), shift)
+                Spacer(Modifier.height(8.dp))
+                Bone(Modifier.fillMaxWidth(0.7f).height(13.dp), shift)
+            }
+        }
     }
 }
 

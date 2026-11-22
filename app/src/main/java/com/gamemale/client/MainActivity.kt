@@ -131,9 +131,11 @@ class MainActivity : ComponentActivity() {
     private var threadPage: ThreadPage?
         get() = threadVm.threadPage
         set(value) { threadVm.threadPage = value }
-    /** 当前这次加载的状态，跟页面数据分开：响应回来时要写回发起请求的那一页。 */
-    private var loading by mutableStateOf(false)
-    private var error by mutableStateOf<String?>(null)
+    /**
+     * 每个页面地址一份加载状态。
+     * 搜索列表、某一页版块、某一页帖子各记各的，后打开的页面不会把前面的转圈或报错盖掉。
+     */
+    private var pageUi by mutableStateOf<Map<String, PageUi>>(emptyMap())
     private var darkMode: Boolean
         get() = settingsVm.darkMode
         set(value) { settingsVm.darkMode = value }
@@ -353,8 +355,7 @@ class MainActivity : ComponentActivity() {
                     nav = navigation,
                     forumPage = forumPage,
                     threadPage = threadPage,
-                    loading = loading,
-                    error = error,
+                    statusOf = { statusOf(it) },
                     dark = darkMode,
                     host = browserHost,
                     onBack = { goBack() },
@@ -419,8 +420,6 @@ class MainActivity : ComponentActivity() {
                         toast("缓存与已下载附件已清除")
                     },
                     canGoBack = navigation.canGoBack,
-                    refreshing = refreshing,
-                    searchUpdating = searchUpdating,
                     dailyFailed = dailyFailed,
                     dailyRewards = dailyRewards,
                     onCloseDailyRewards = { dailyRewards = emptyList() },
@@ -431,9 +430,7 @@ class MainActivity : ComponentActivity() {
                     searchHistory = searchHistory,
                     onThumbNeeded = { t -> ensureThumb(t) },
                     onLogin = { openLogin() },
-                    needUpgrade = needUpgrade,
                     onOpenSite = { openInBrowser(SITE + "forum.php") },
-                    needLogin = needLogin,
                     loginPage = loginPage,
                     loginWeb = loginWeb,
                     onLoginDone = { finishLogin() },
@@ -686,14 +683,59 @@ class MainActivity : ComponentActivity() {
         get() = homeVm.homeAlt
         set(value) { homeVm.homeAlt = value }
 
+    private fun statusOf(url: String): PageUi = pageUi[pageKey(url)] ?: PageUi()
+
+    private fun editPage(url: String, block: (PageUi) -> PageUi) {
+        val key = pageKey(url)
+        val next = block(pageUi[key] ?: PageUi())
+        pageUi = if (next == PageUi()) pageUi - key else pageUi + (key to next)
+    }
+
+    /** 这一页是不是已经有内容。有内容就用顶部圆圈，没有才用骨架。 */
+    private fun pageShown(url: String): Boolean {
+        val key = pageKey(url)
+        if (key.startsWith("thread:")) {
+            val cur = loadedThreadUrl ?: return false
+            return pageKey(cur) == key && threadPage?.posts?.isNotEmpty() == true
+        }
+        if (key == pageKey(animeUrl) && animePage?.threads?.isNotEmpty() == true) return true
+        if (key == pageKey(gameUrl) && gamePage?.threads?.isNotEmpty() == true) return true
+        val loaded = loadedForumUrl ?: return false
+        return pageKey(loaded) == key && forumPage?.threads?.isNotEmpty() == true
+    }
+
+    /** 这一页开始请求：已有内容走顶部圆圈，空白页走骨架。只改这个地址。 */
+    private fun begin(url: String) {
+        if (pageShown(url)) {
+            editPage(url) { it.copy(refreshing = true, error = null) }
+        } else {
+            editPage(url) { it.copy(loading = true, error = null) }
+        }
+    }
+
+    private fun stopBusy(url: String) {
+        editPage(url) { it.copy(loading = false, refreshing = false) }
+    }
+
+    private fun ok(url: String) {
+        editPage(url) { PageUi() }
+    }
+
+    private fun fail(url: String, message: String) {
+        editPage(url) { PageUi(error = message) }
+    }
+
+    private fun gate(url: String, login: Boolean = false, upgrade: Boolean = false) {
+        editPage(url) { PageUi(needLogin = login, needUpgrade = upgrade) }
+    }
+
+    /** 冷启动拉论坛目录失败时，文案落到当前首页板块，不另造一个全局错误。 */
+    private fun homeBoardUrl(): String = if (homeTab == 1) gameUrl else animeUrl
+
     private fun loadHome() {
-        loading = true
-        error = null
         val url = if (homeAlt) SITE else SITE + "forum.php"
         fetcher.fetch(url) { r ->
             runOnUiThread {
-                loading = false
-                refreshing = false
                 r.onSuccess { html ->
                     lastHtml = html
                     refreshLogin(html)
@@ -708,7 +750,7 @@ class MainActivity : ComponentActivity() {
                             loadHome()
                         } else {
                             dumpHtml("home")
-                            error = "版块解析到 0 个 · " + pageDiag(html)
+                            fail(homeBoardUrl(), "版块解析到 0 个 · " + pageDiag(html))
                         }
                     } else {
                         forums = list
@@ -718,7 +760,7 @@ class MainActivity : ComponentActivity() {
                         homeWarmed = true
                         warmUpForum()
                     } else {
-                        error = it.message ?: "加载失败"
+                        fail(homeBoardUrl(), it.message ?: "加载失败")
                     }
                 }
             }
@@ -855,7 +897,6 @@ class MainActivity : ComponentActivity() {
         if (homeTab == index) return
         homeTab = index
         threadPage = null
-        error = null
         when (index) {
             0 -> openRootBoard(animeUrl, "和谐动漫")
             1 -> {
@@ -867,18 +908,14 @@ class MainActivity : ComponentActivity() {
                     ?.threads?.isNotEmpty() == true
                 openRootBoard(gameUrl, "和谐游戏")
                 if (firstSwitch && hasLocal) {
-                    refreshing = true
+                    editPage(gameUrl) { it.copy(refreshing = true, error = null) }
                     fetchForumForRefresh(gameUrl, attempt = 0)
                 }
             }
-            2 -> {
-                watchLater = WatchStore.load(this)
-                loading = false
-            }
+            2 -> watchLater = WatchStore.load(this)
             else -> {
                 history = HistoryStore.load(this)
                 logHistoryView()
-                loading = false
             }
         }
     }
@@ -890,8 +927,7 @@ class MainActivity : ComponentActivity() {
             showForum(url, cached.copy(title = title))
             loadedForumUrl = url
             loadedForumTitle = title
-            loading = false
-            refreshing = false
+            ok(url)
             return
         }
         load(url)
@@ -914,15 +950,8 @@ class MainActivity : ComponentActivity() {
                 showForum(url, snap.copy(cats = mergeCats(emptyList(), snap.cats), title = forumTitle()))
             }
         }
-        // 已经有旧列表（快照或上一屏）时，用顶部细条静默刷新，不铺全屏 loading
-        val hasOldList = forumSurface() && forumPage?.threads?.isNotEmpty() == true
-        if (hasOldList) {
-            refreshing = true
-            error = null
-        } else {
-            loading = true
-            error = null
-        }
+        // 只标记这一页：已有内容用顶部圆圈，空白页用骨架。
+        begin(url)
         Diag.log("load", "start nav=" + routes.top + " url=" + url)
         if (forumSurface() && loadedForumUrl == url) retryCount = 0
         if (forumSurface()) {
@@ -931,14 +960,14 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { fetcher.fetch(url) { r ->
             runOnUiThread {
-                loading = false
+                editPage(url) { it.copy(loading = false) }
                 r.onSuccess { html ->
                     lastHtml = html
                     if (url.contains("search.php")) {
                         val limited = listOf("两次搜索", "搜索间隔", "搜索太频繁", "频率限制", "请稍后再试")
                             .any { html.contains(it) }
                         if (limited) {
-                            error = "搜索太频繁了，站点限制了搜索间隔，请等十几秒再试"
+                            fail(url, "搜索太频繁了，站点限制了搜索间隔，请等十几秒再试")
                             return@onSuccess
                         }
                     }
@@ -948,16 +977,21 @@ class MainActivity : ComponentActivity() {
                             is AppRoute.Thread -> {
                                 if (!sameTarget(top.url, url)) {
                                     Diag.log("load", "丢弃过期帖子响应 url=" + url + " 当前=" + top.url)
+                                    stopBusy(url)
                                     return@onSuccess
                                 }
                                 // 650KB 页面的 jsoup 解析和落盘都放后台，UI 先把已有内容铺出来
                                 applyThreadHtml(html, url)
                             }
                             AppRoute.Home, is AppRoute.Forum -> {
-                                if (top == AppRoute.Home && homeTab > 1) return@onSuccess
+                                if (top == AppRoute.Home && homeTab > 1) {
+                                    stopBusy(url)
+                                    return@onSuccess
+                                }
                                 val pageUrl = forumUrl().orEmpty()
                                 if (!sameTarget(pageUrl, url)) {
                                     Diag.log("load", "丢弃过期响应 url=" + url + " 当前=" + pageUrl)
+                                    stopBusy(url)
                                     return@onSuccess
                                 }
                                 loadedForumUrl = url
@@ -980,46 +1014,35 @@ class MainActivity : ComponentActivity() {
                                         "页面不完整 bytes=" + html.length + " challenge=" + challengePage +
                                             " url=" + url
                                     )
-                                    needLogin = false
-                                    needUpgrade = false
-                                    refreshing = false
-                                    loading = false
-                                    error = if (challengePage)
-                                        "站点安全验证未通过（网络不稳时常见），点重试再来一次"
-                                    else
-                                        "页面没有完整加载（网络中断或站点返回异常页），点重试再来一次"
+                                    fail(
+                                        url,
+                                        if (challengePage)
+                                            "站点安全验证未通过（网络不稳时常见），点重试再来一次"
+                                        else
+                                            "页面没有完整加载（网络中断或站点返回异常页），点重试再来一次"
+                                    )
                                     return@onSuccess
                                 }
                                 if (!loggedIn && !challengePage && isLoginRequired(html)) {
                                     Diag.log("load", "未登录且需要登录 url=" + url)
-                                    needLogin = true
-                                    needUpgrade = false
-                                    refreshing = false
-                                    loading = false
-                                    error = null
+                                    gate(url, login = true)
                                     showForum(url, Site.parseForumPage(html).copy(title = forumTitle()))
                                     return@onSuccess
                                 }
-                                needLogin = false
+                                editPage(url) { it.copy(needLogin = false) }
                                 if (isGroupBlocked(html)) {
                                     Diag.log("load", "用户组等级不足 url=" + url)
-                                    needUpgrade = true
-                                    refreshing = false
-                                    loading = false
-                                    error = null
+                                    gate(url, upgrade = true)
                                     showForum(url, Site.parseForumPage(html).copy(title = forumTitle()))
                                     return@onSuccess
                                 }
-                                needUpgrade = false
+                                editPage(url) { it.copy(needUpgrade = false) }
                                 var fp = Site.parseForumPage(html)
                                 // 未登录时版块页是一条"游客无权查看"的短页（~46KB，没有任何帖子行），
                                 // 不依赖具体文案，直接按"没登录 + 列表为空"判定
                                 if (fp.threads.isEmpty() && !loggedIn && url.contains("mod=forumdisplay")) {
                                     Diag.log("load", "未登录，列表为空，提示登录 url=" + url)
-                                    needLogin = true
-                                    needUpgrade = false
-                                    refreshing = false
-                                    error = null
+                                    gate(url, login = true)
                                     showForum(url, fp.copy(title = forumTitle()))
                                     return@onSuccess
                                 }
@@ -1038,8 +1061,11 @@ class MainActivity : ComponentActivity() {
                                     }
                                     retryCount = 0
                                     dumpText("search-empty", html)
-                                    error = if (q.isEmpty()) "没有搜到相关帖子"
-                                    else "没有搜到与「$q」相关的帖子（也可能被站点限流，稍后再试）"
+                                    fail(
+                                        url,
+                                        if (q.isEmpty()) "没有搜到相关帖子"
+                                        else "没有搜到与「$q」相关的帖子（也可能被站点限流，稍后再试）"
+                                    )
                                     return@onSuccess
                                 }
                                 if (fp.threads.isEmpty() && url.contains("typeid=") && !url.contains("search.php")) {
@@ -1058,8 +1084,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                                 fp = fp.copy(threads = withCachedThumbs(fp.threads))
-                                refreshing = false
-                                searchUpdating = false
+                                ok(url)
                                 Diag.log("load", "forum ok threads=" + fp.threads.size + " bytes=" + html.length + " url=" + url)
                                 val shown = fp.copy(cats = mergeCats(prevCats(url), fp.cats))
                                 showForum(url, shown)
@@ -1076,48 +1101,50 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                            else -> forums = Site.parseForums(html)
+                            else -> {
+                                forums = Site.parseForums(html)
+                                ok(url)
+                            }
                         }
                     }.onFailure {
-                        error = "解析失败：" + (it.message ?: it.javaClass.simpleName)
+                        fail(url, "解析失败：" + (it.message ?: it.javaClass.simpleName))
                     }
                     if (forumSurface()) forumPage?.let { prefetchThumbs(it) }
                 }.onFailure {
-                    refreshing = false
-                    loading = false
-                    searchUpdating = false
                     val reason = it.message ?: it.javaClass.simpleName
                     Diag.log("load", "fail url=" + url + " reason=" + reason)
                     if (reason.contains("Cloudflare")) {
+                        stopBusy(url)
                         openVerify(url)
                         return@onFailure
                     }
-                    if (routes.top is AppRoute.Thread &&
+                    val topThread = routes.top as? AppRoute.Thread
+                    if (topThread != null && sameTarget(topThread.url, url) &&
                         (reason.contains("删除") || reason.contains("审核") ||
                             reason.contains("不存在") || reason.contains("不是目标帖子"))
                     ) {
                         // 帖子没了：不写浏览记录，把之前可能记下的那条也删掉。
                         // 「拿到的不是目标帖子」在删帖/审核时也会反复出现（站点只回异常页），
                         // 不能无限重试，直接给明确提示并清掉记录。
-                        tidOf((routes.top as AppRoute.Thread).url)?.toLongOrNull()?.let { tid ->
+                        tidOf(topThread.url)?.toLongOrNull()?.let { tid ->
                             history = HistoryStore.remove(this, tid)
                         }
-                        error = "这篇帖子可能已被删除或正在审核，无法查看\n可以复制链接到浏览器确认，或稍后再试"
+                        fail(url, "这篇帖子可能已被删除或正在审核，无法查看\n可以复制链接到浏览器确认，或稍后再试")
                         retryCount = 0
                         return@onFailure
                     }
                     if (forumSurface() && retryCount < 1) {
                         retryCount++
+                        stopBusy(url)
                         load(url)
                     } else {
                         retryCount = 0
-                        error = (it.message ?: "加载失败") + "（可以下拉再试一次）"
+                        fail(url, (it.message ?: "加载失败") + "（可以下拉再试一次）")
                     }
                 }
             }
         } }.onFailure {
-            loading = false
-            error = "打不开这个页面：" + (it.message ?: "")
+            fail(url, "打不开这个页面：" + (it.message ?: ""))
         }
     }
 
@@ -1172,7 +1199,7 @@ class MainActivity : ComponentActivity() {
                     }
                     threadPage = tp
                     lastHtml = html
-                    error = null
+                    editPage(url) { it.copy(error = null) }
                     tidOf(url)?.let { cache.save(it, tp.subject, tp.lastEdit, html) }
                     refreshCacheStats()
                     prefetchThreadImages(tp)
@@ -1201,9 +1228,8 @@ class MainActivity : ComponentActivity() {
                     load(n.url)
                     return
                 }
-                // 从「加载不出来」页点重试时，补一层和首次加载一样的全屏刷新动画；
-                // 普通评分/回复后的静默刷新不加，避免每次提交都遮一屏。
-                if (error != null) loading = true
+                // 从「加载不出来」页点重试时，这一页自己进入加载；别的页面不动。
+                if (statusOf(n.url).error != null) editPage(n.url) { it.copy(loading = true) }
                 // 评分/回复后刷新正文：失败时保留当前页面，不要变成“加载失败”
                 fetcher.fetch(n.url) { r ->
                     runOnUiThread {
@@ -1214,7 +1240,7 @@ class MainActivity : ComponentActivity() {
                                 val parsed = Site.parseThread(html)
                                 if (parsed.posts.isEmpty() || Site.threadMissing(html)) {
                                     threadPage = keepThread
-                                    loading = false
+                                    editPage(n.url) { it.copy(loading = false) }
                                     val notice = Site.parseThreadNotice(html)?.message
                                     toast(notice ?: "刷新失败，页面内容没有加载出来")
                                     return@runOnUiThread
@@ -1233,7 +1259,7 @@ class MainActivity : ComponentActivity() {
                                         if (imgs.isNotEmpty()) ThumbStore.put(tid.toString(), imgs.take(3))
                                     }
                                 }
-                                error = null
+                                editPage(n.url) { it.copy(error = null, loading = false) }
                             }.onFailure {
                                 threadPage = keepThread
                                 toast("刷新正文失败，页面仍可正常阅读")
@@ -1242,7 +1268,7 @@ class MainActivity : ComponentActivity() {
                             threadPage = keepThread
                             toast("刷新正文失败，页面仍可正常阅读")
                         }
-                        loading = false
+                        editPage(n.url) { it.copy(loading = false) }
                     }
                 }
             }
@@ -1262,16 +1288,12 @@ class MainActivity : ComponentActivity() {
         logHistoryView()
         if (routes.top == AppRoute.Home) requestHomeTab(3)
         threadPage = null
-        error = null
-        loading = false
     }
 
     private fun openWatch() {
         watchLater = WatchStore.load(this)
         if (routes.top == AppRoute.Home) requestHomeTab(2)
         threadPage = null
-        error = null
-        loading = false
     }
 
     /** 详情页右上角菜单：收藏 / 取消收藏当前帖子 */
@@ -1344,14 +1366,12 @@ class MainActivity : ComponentActivity() {
             else -> routes.push(AppRoute.Forum(url, title))
         }
         threadPage = null
-        error = null
         val cached = forumCache[url] ?: SnapshotStore.get(url) ?: boardOf(url)
         if (cached != null && cached.threads.isNotEmpty()) {
             showForum(url, cached.copy(title = title))
             loadedForumUrl = url
             loadedForumTitle = title
-            loading = false
-            refreshing = false
+            ok(url)
             return
         }
         forumPage = null
@@ -1389,7 +1409,6 @@ class MainActivity : ComponentActivity() {
         val cached = forumCache[url] ?: SnapshotStore.get(url)
         val title = "搜索：" + q.trim()
         forumPage = cached?.copy(title = title)
-        searchUpdating = cached != null
         val top = routes.top
         if (top is AppRoute.Forum && top.url.contains("search.php")) {
             routes.replaceTop(AppRoute.Forum(url, title))
@@ -1479,11 +1498,10 @@ class MainActivity : ComponentActivity() {
             toast("这个分类入口没有有效链接")
             return
         }
-        loading = true
-        error = null
+        begin(url)
         fetcher.fetch(url) { r ->
             runOnUiThread {
-                loading = false
+                editPage(url) { it.copy(loading = false) }
                 r.onSuccess { html ->
                     lastHtml = html
                     runCatching {
@@ -1494,6 +1512,8 @@ class MainActivity : ComponentActivity() {
                             showAsThread(url, tp.subject.takeIf(HistoryTitle::usable) ?: fallbackTitle, arrival)
                             if (tp.posts.isNotEmpty()) {
                                 threadPage = tp
+                                loadedThreadUrl = url
+                                ok(url)
                             } else {
                                 applyThreadHtml(html, url)
                             }
@@ -1511,13 +1531,14 @@ class MainActivity : ComponentActivity() {
                             )
                             showForum(url, shown)
                             loadedForumUrl = url
+                            ok(url)
                             val keepTitle = routes.showBottomBar &&
                                 (url.contains("fid=150") || url.contains("fid=152"))
                             val title = if (keepTitle) forumTitle().takeIf { it.isNotBlank() } else null
                             retargetForum(url, title ?: fp.title.ifBlank { "版块" }, arrival)
                         }
-                    }.onFailure { error = "解析失败：" + (it.message ?: it.javaClass.simpleName) }
-                }.onFailure { error = it.message ?: "加载失败" }
+                    }.onFailure { fail(url, "解析失败：" + (it.message ?: it.javaClass.simpleName)) }
+                }.onFailure { fail(url, it.message ?: "加载失败") }
             }
         }
     }
@@ -1605,8 +1626,8 @@ class MainActivity : ComponentActivity() {
     private fun refreshCurrentForum() {
         Diag.log("refresh", "nav=" + routes.top)
         val url = forumUrl() ?: loadedForumUrl ?: return
-        if (refreshing) return
-        refreshing = true
+        if (statusOf(url).refreshing) return
+        editPage(url) { it.copy(refreshing = true, error = null) }
         prefetchToken++          // 停掉这一轮的预览图预取
         fetcher.dropPending()     // 清掉积压请求，别让刷新排在它们后面超时
         fetchForumForRefresh(url, attempt = 0)
@@ -1642,11 +1663,11 @@ class MainActivity : ComponentActivity() {
                         fetchForumForRefresh(url, attempt + 1)
                         return@onFailure
                     }
-                    refreshing = false
+                    editPage(url) { it.copy(refreshing = false) }
                     Diag.log("refresh", "fetch fail " + (r.exceptionOrNull()?.message))
                     toast("刷新失败，列表保持不变")
                 }
-                if (r.isSuccess) refreshing = false
+                if (r.isSuccess) editPage(url) { it.copy(refreshing = false) }
             }
         }
     }
@@ -1764,7 +1785,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun replyTextSatisfied() {
-        refreshing = false
+        val url = (routes.top as? AppRoute.Thread)?.url ?: return
+        editPage(url) { it.copy(refreshing = false) }
     }
 
     private fun refreshCacheStats() {
@@ -1906,15 +1928,15 @@ class MainActivity : ComponentActivity() {
                 if (cached != null) {
                     showForum(revealed.url, cached)
                     loadedForumUrl = revealed.url
-                    error = null
-                } else if (forumPage == null || loadedForumUrl != revealed.url || error != null) {
+                    editPage(revealed.url) { it.copy(error = null, loading = false, refreshing = false) }
+                } else if (forumPage == null || loadedForumUrl != revealed.url || statusOf(revealed.url).error != null) {
                     load(revealed.url)
                 }
             }
             is AppRoute.Thread -> {
                 // 设置页返回帖子详情：本地已有同一帖就直接还原，不重新抓取
                 if (threadPage != null && loadedThreadUrl == revealed.url) {
-                    error = null
+                    editPage(revealed.url) { it.copy(error = null) }
                 } else {
                     val tid = Regex("thread-(\\d+)").find(revealed.url)?.groupValues?.get(1)
                     val disk = tid?.let { cache.read(it) }
@@ -1927,7 +1949,6 @@ class MainActivity : ComponentActivity() {
                     } else load(revealed.url)
                 }
             }
-            AppRoute.Home -> error = null
             else -> {}
         }
     }
@@ -2101,8 +2122,7 @@ class MainActivity : ComponentActivity() {
             (html.length < 60_000 && html.contains("已被删除"))
         ) {
             tidOf(url)?.toLongOrNull()?.let { tid -> history = HistoryStore.remove(this, tid) }
-            error = "这篇帖子已被删除或正在审核，无法查看"
-            loading = false
+            fail(url, "这篇帖子已被删除或正在审核，无法查看")
             return
         }
         val t0 = System.currentTimeMillis()
@@ -2110,13 +2130,13 @@ class MainActivity : ComponentActivity() {
             val pair = res.getOrNull()
             if (pair == null) {
                 Diag.log("thread", "解析失败 " + (res.exceptionOrNull()?.message ?: ""))
-                error = "解析失败：" + (res.exceptionOrNull()?.message ?: "未知")
-                loading = false
+                fail(url, "解析失败：" + (res.exceptionOrNull()?.message ?: "未知"))
                 return@bgParse
             }
             val (tp, notice) = pair
             if ((routes.top as? AppRoute.Thread)?.url != url) {
                 Diag.log("load", "丢弃过期帖子结果 url=" + url)
+                stopBusy(url)
                 return@bgParse
             }
             Diag.log("thread", "posts=" + tp.posts.size + " bytes=" + html.length +
@@ -2125,9 +2145,7 @@ class MainActivity : ComponentActivity() {
                 if (notice != null) {
                     Diag.log("thread", "站点提示=" + notice.message + " group=" + (notice.userGroup ?: ""))
                     retryCount = 0
-                    error = formatThreadNotice(notice, html)
-                    refreshing = false
-                    loading = false
+                    fail(url, formatThreadNotice(notice, html))
                     return@bgParse
                 }
                 dumpText("thread-empty", html)
@@ -2142,19 +2160,18 @@ class MainActivity : ComponentActivity() {
                 }
                 // 空正文视为加载失败：不覆盖当前正文，也不写浏览记录
                 val plain = runCatching { org.jsoup.Jsoup.parse(html).text() }.getOrElse { "" }
-                error = when {
+                fail(url, when {
                     plain.contains("网页无法打开") || plain.contains("无法访问") ||
                         plain.contains("网络") || plain.contains("ERR_") -> "网络连接失败，请稍后重试"
                     plain.contains("请稍候") || plain.contains("Just a moment") ->
                         "站点安全验证未通过，请稍后重试"
                     else -> "页面没有加载完整，请稍后重试"
-                }
-                loading = false
+                })
                 return@bgParse
             }
             threadPage = tp
             loadedThreadUrl = url
-            refreshing = false
+            ok(url)
             prefetchThreadImages(tp)
             val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
             if (tp.subject.isNotBlank()) syncThreadSubject(url, tp.subject)
@@ -2215,15 +2232,6 @@ class MainActivity : ComponentActivity() {
     private var loadedThreadUrl: String?
         get() = threadVm.loadedThreadUrl
         set(value) { threadVm.loadedThreadUrl = value }
-    private var refreshing: Boolean
-        get() = forumVm.refreshing
-        set(value) { forumVm.refreshing = value }
-    private var needUpgrade: Boolean
-        get() = forumVm.needUpgrade
-        set(value) { forumVm.needUpgrade = value }
-    private var needLogin: Boolean
-        get() = forumVm.needLogin
-        set(value) { forumVm.needLogin = value }
     private var accounts: List<Accounts.Acc>
         get() = accountVm.accounts
         set(value) { accountVm.accounts = value }
@@ -2292,9 +2300,6 @@ class MainActivity : ComponentActivity() {
     private var searchHistory: List<String>
         get() = searchVm.searchHistory
         set(value) { searchVm.searchHistory = value }
-    private var searchUpdating: Boolean
-        get() = forumVm.searchUpdating
-        set(value) { forumVm.searchUpdating = value }
     /** tid -> 已抓到的帖子 HTML（预取时顺手存下），按总体积限制，避免把堆吃满 */
     private val threadCache = object : LinkedHashMap<String, String>() {
         override fun put(key: String, value: String): String? {
@@ -3502,8 +3507,6 @@ class MainActivity : ComponentActivity() {
         attachments = AttachmentStore.load(this)
         if (routes.top is AppRoute.Attachments) return
         routes.push(AppRoute.Attachments)
-        error = null
-        loading = false
     }
 
     /** 附件卡链接里带 aid，拼出真正下载地址 */
