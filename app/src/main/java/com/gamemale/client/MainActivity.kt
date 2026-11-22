@@ -1142,15 +1142,7 @@ class MainActivity : ComponentActivity() {
         Diag.log("browser", "default=" + defPkg + " candidates开始")
         if (defPkg != null && defPkg != packageName && open(defPkg)) return
 
-        // 2) 所有能处理 http 的应用（不加 BROWSABLE 限制），排除自己
-        val candidates = packageManager.queryIntentActivities(base, 0)
-            .mapNotNull { it.activityInfo?.packageName }
-            .filter { it != packageName }
-            .distinct()
-        Diag.log("browser", "candidates=" + candidates.joinToString(","))
-        for (pkg in candidates) if (open(pkg)) return
-
-        // 3) 兜底：让系统弹选择器，并把自己排除掉
+        // 2) 让系统弹选择器，并把自己排除掉
         val self = ComponentName(packageName, MainActivity::class.java.name)
         val chooser = Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "选择浏览器")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
