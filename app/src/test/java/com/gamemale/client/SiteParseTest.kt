@@ -113,4 +113,38 @@ class SiteParseTest {
         assertTrue(op.attachments.isNotEmpty())
         assertTrue(page.pageCount >= 1)
     }
+
+    @Test
+    fun threadReadPermissionNoticeParses() {
+        val html = """
+            <html class="Height_auto"><head>
+            <title>提示信息-GameMale</title>
+            <link href="https://www.gamemale.com/thread-200232-1-1.html" rel="canonical">
+            </head><body>
+            <div id="um">
+              <div class="u-info-group"><a id="g_upmine">用户组: <font color="#666666">Lvl. 2</font></a></div>
+            </div>
+            <div id="ct" class="wp cl w">
+              <div class="nfl"><div class="f_c altw">
+                <div id="messagetext" class="alert_error">
+                  <p>抱歉，本帖要求阅读权限高于 15 才能浏览</p>
+                  <script type="text/javascript">
+                    document.write('<p class="alert_btnleft"><a href="javascript:history.back()">[ 点击这里返回上一页 ]</a></p>');
+                  </script>
+                  <p class="alert_btnleft"><a href="javascript:history.back()">[ 点击这里返回上一页 ]</a></p>
+                </div>
+              </div></div>
+            </div>
+            </body></html>
+        """.trimIndent()
+        val page = Site.parseThread(html)
+        assertTrue(page.posts.isEmpty())
+        assertEquals("", page.subject)
+        assertTrue(!HistoryTitle.usable("提示信息-GameMale"))
+        val notice = Site.parseThreadNotice(html)
+        assertEquals("抱歉，本帖要求阅读权限高于 15 才能浏览", notice?.message)
+        assertEquals(15, notice?.requiredPerm)
+        assertEquals("Lvl. 2", notice?.userGroup)
+        assertTrue(notice?.isReadPerm == true)
+    }
 }

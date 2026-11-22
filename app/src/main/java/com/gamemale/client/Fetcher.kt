@@ -337,6 +337,7 @@ class Fetcher(private val ctx: Context) {
                     html.contains("class=\"nxt\""))
             val looksComplete = html.contains("id=\"postlist\"") ||
                 html.contains("id=\"threadlist\"") || html.contains("normalthread_") ||
+                html.contains("id=\"messagetext\"") ||
                 mobileListReady
             when {
                 html.isBlank() -> if (early) return@evaluateJavascript else retryOrFail("页面为空")
@@ -363,7 +364,7 @@ class Fetcher(private val ctx: Context) {
                     if (early) return@evaluateJavascript
                     finish(Result.failure(IllegalStateException("帖子已被删除或正在审核")))
                 }
-                tid != null && !html.contains("thread-$tid") ->
+                tid != null && !html.contains("thread-$tid") && !html.contains("id=\"messagetext\"") ->
                     if (early) return@evaluateJavascript else retryOrFail("拿到的不是目标帖子")
                 // 提前取到的可能只是半截 DOM，没看到正文容器就等 onPageFinished 再取
                 early && (html.length < 40_000 || !looksComplete) -> return@evaluateJavascript

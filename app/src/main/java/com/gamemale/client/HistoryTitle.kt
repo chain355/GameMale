@@ -10,6 +10,9 @@ package com.gamemale.client
 object HistoryTitle {
     private val placeholders = setOf(
         "帖子",
+        "提示信息",
+        "提示信息-gamemale",
+        "提示信息 - gamemale",
         "网页无法打开",
         "无法访问此网站",
         "无法访问",
@@ -29,7 +32,7 @@ object HistoryTitle {
         if (title.isEmpty()) return false
         val lower = title.lowercase()
         if (lower in placeholders) return false
-        if (lower.startsWith("err_")) return false
+        if (lower.startsWith("err_") || lower.startsWith("提示信息")) return false
         return true
     }
 

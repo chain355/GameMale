@@ -98,6 +98,20 @@ data class ThreadPage(
     val lastEdit: String = ""
 )
 
+/**
+ * 帖子详情页无法查看时站点返回的提示信息（如阅读权限不足、用户组限制、需要登录等）。
+ */
+data class ThreadAccessNotice(
+    val message: String,
+    val requiredPerm: Int? = null,
+    val userGroup: String? = null
+) {
+    val isReadPerm: Boolean
+        get() = requiredPerm != null || message.contains("阅读权限")
+    val isGroupPerm: Boolean
+        get() = message.contains("用户组") || message.contains("没有权限") || message.contains("无权")
+}
+
 data class FormDef(var action: String, val fields: MutableList<Pair<String, String>>) {
     fun set(name: String, value: String) {
         val i = fields.indexOfFirst { it.first == name }
@@ -218,6 +232,50 @@ object Site {
             plain.contains("已被删除") || plain.contains("正在被审核") ||
             plain.contains("主题已删除")
     }
+
+    /**
+     * 解析帖子详情页的站点提示框（#messagetext / .alert_error / .alert_info）。
+     * 典型场景：阅读权限不足（如「抱歉，本帖要求阅读权限高于 15 才能浏览」）、用户组受限、需要密码/购买等。
+     * 若页面已包含正常楼层列表（#postlist），返回 null。
+     */
+    fun parseThreadNotice(html: String): ThreadAccessNotice? = runCatching {
+        if (html.contains("id=\"postlist\"") || html.contains("id='postlist'")) return null
+        val doc = Jsoup.parse(html)
+        if (doc.selectFirst("#postlist") != null) return null
+        val userGroup = doc.selectFirst("#g_upmine")?.text()
+            ?.replace(Regex("^.*用户组\\s*[:：]\\s*"), "")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+
+        val boxes = doc.select("#messagetext, .f_c .alert_error, .f_c .alert_info, .alert_error, .alert_info, .boxmessage")
+        var msg: String? = null
+        for (b in boxes) {
+            val copy = b.clone()
+            copy.select("script, style, .alert_btnleft, a[href*=history.back]").remove()
+            val pText = copy.select("p")
+                .map { it.text().trim() }
+                .filter { it.isNotBlank() && !it.contains("点击这里返回上一页") && !it.contains("GameMale 首页") }
+                .joinToString("\n")
+            val candidate = (if (pText.isNotBlank()) pText else copy.text())
+                .replace("[ 点击这里返回上一页 ]", "")
+                .replace("[ GameMale 首页 ]", "")
+                .trim()
+            if (candidate.length in 2..200) {
+                msg = candidate
+                break
+            }
+        }
+        if (msg == null) {
+            val plain = doc.text()
+            Regex("抱歉[，,]\\s*本帖要求阅读权限高于\\s*\\d+\\s*才能浏览").find(plain)?.let {
+                msg = it.value
+            }
+        }
+        val finalMsg = msg ?: return null
+        val perm = Regex("阅读权限\\s*(?:高于|达到|为|[:：])?\\s*(\\d+)")
+            .find(finalMsg)?.groupValues?.get(1)?.toIntOrNull()
+        ThreadAccessNotice(finalMsg, perm, userGroup)
+    }.getOrNull()
 
     /**
      * 购买页/购买返回页上站点给的提示语（权限不足、金币不足、不能购买自己附件等）。
@@ -454,7 +512,12 @@ object Site {
     /** 帖子页：标题、楼层、附件、评分、分页 */
     fun parseThread(html: String): ThreadPage {
         val doc = Jsoup.parse(html, SITE)
-        val subject = doc.selectFirst("#thread_subject")?.text()?.trim() ?: doc.title()
+        val rawTitle = doc.title().trim()
+        val fallbackTitle = rawTitle.takeUnless {
+            it.startsWith("提示信息") || it.equals("GameMale", ignoreCase = true)
+        }.orEmpty()
+        val subject = doc.selectFirst("#thread_subject")?.text()?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackTitle
         val typeName = doc.selectFirst("h1.ts a")?.text()?.trim()?.removeSurrounding("[", "]")
         val forumUrl = doc.selectFirst("#pt a[href*=forumdisplay], #pt a[href*=forum-]")?.absUrl("href")
 

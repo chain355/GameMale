@@ -1160,12 +1160,14 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 r.onSuccess { html ->
                     if (!looksLikeThread(html)) {
-                        toast("刷新失败：这次没拿到正文，稍后再试")
+                        val notice = Site.parseThreadNotice(html)?.message
+                        toast(if (notice != null) "刷新失败：$notice" else "刷新失败：这次没拿到正文，稍后再试")
                         return@onSuccess
                     }
                     val tp = Site.parseThread(html)
                     if (tp.posts.isEmpty()) {
-                        toast("刷新失败：页面里没有楼层")
+                        val notice = Site.parseThreadNotice(html)?.message
+                        toast(if (notice != null) "刷新失败：$notice" else "刷新失败：页面里没有楼层")
                         return@onSuccess
                     }
                     threadPage = tp
@@ -1193,25 +1195,32 @@ class MainActivity : ComponentActivity() {
             }
             is AppRoute.Forum -> load(n.url)
             is AppRoute.Thread -> {
+                val keepThread = threadPage
+                // 首次加载就没拿到正文（例如权限不足/网络报错）点重试时，直接走完整加载流程
+                if (keepThread == null) {
+                    load(n.url)
+                    return
+                }
                 // 从「加载不出来」页点重试时，补一层和首次加载一样的全屏刷新动画；
                 // 普通评分/回复后的静默刷新不加，避免每次提交都遮一屏。
                 if (error != null) loading = true
                 // 评分/回复后刷新正文：失败时保留当前页面，不要变成“加载失败”
-                val keepThread = threadPage
                 fetcher.fetch(n.url) { r ->
                     runOnUiThread {
                         r.onSuccess { html ->
                             lastHtml = html
                             runCatching {
                                 refreshLogin(html)
-                                threadPage = Site.parseThread(html)
-                                val fresh = threadPage
-                                if (fresh == null || fresh.posts.isEmpty() || Site.threadMissing(html)) {
+                                val parsed = Site.parseThread(html)
+                                if (parsed.posts.isEmpty() || Site.threadMissing(html)) {
                                     threadPage = keepThread
                                     loading = false
-                                    toast("刷新失败，页面内容没有加载出来")
+                                    val notice = Site.parseThreadNotice(html)?.message
+                                    toast(notice ?: "刷新失败，页面内容没有加载出来")
                                     return@runOnUiThread
                                 }
+                                threadPage = parsed
+                                val fresh = threadPage
                                 fresh?.let { tp ->
                                     tidOf(n.url)?.toLongOrNull()?.let { tid ->
                                         // 手动刷新出正文同样算成功打开：正常写浏览记录并标已读
@@ -1481,8 +1490,13 @@ class MainActivity : ComponentActivity() {
                         refreshLogin(html)
                         if (url.contains("mod=viewthread") || url.contains("thread-")) {
                             val tp = Site.parseThread(html)
-                            threadPage = tp
-                            showAsThread(url, tp.subject, arrival)
+                            val fallbackTitle = (routes.top as? AppRoute.Thread)?.title ?: "帖子"
+                            showAsThread(url, tp.subject.takeIf(HistoryTitle::usable) ?: fallbackTitle, arrival)
+                            if (tp.posts.isNotEmpty()) {
+                                threadPage = tp
+                            } else {
+                                applyThreadHtml(html, url)
+                            }
                         } else {
                             var fp = Site.parseForumPage(html)
                             // 搜索结果的 DOM 不是版块列表：第二页用版块解析会得到空列表，
@@ -1552,8 +1566,10 @@ class MainActivity : ComponentActivity() {
         fetcher.fetch(url) { r ->
             runOnUiThread {
                 r.onSuccess { html ->
+                    if (!looksLikeThread(html)) return@onSuccess
                     runCatching {
                         val fresh = Site.parseThread(html)
+                        if (fresh.posts.isEmpty()) return@runCatching
                         val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
                         if (old == null ||
                             fresh.subject != old.subject ||
@@ -2062,6 +2078,23 @@ class MainActivity : ComponentActivity() {
         return fidA == fidB && pageA == pageB
     }
 
+    /** 把站点返回的帖子限制/提示页（阅读权限不足、用户组限制等）转成可读文案 */
+    private fun formatThreadNotice(notice: ThreadAccessNotice, html: String): String {
+        val sb = StringBuilder(notice.message)
+        if (notice.isReadPerm || notice.isGroupPerm) {
+            if (!notice.userGroup.isNullOrBlank()) {
+                sb.append("\n当前用户组：").append(notice.userGroup)
+            } else if (!loggedIn && isLoginRequired(html)) {
+                sb.append("\n当前状态：未登录")
+            }
+            val req = notice.requiredPerm
+            if (req != null && req >= 200) {
+                sb.append("\n（阅读权限 ").append(req).append(" 通常代表帖子已被帖主或版主锁帖/隐藏）")
+            }
+        }
+        return sb.toString()
+    }
+
     /** 帖子页：后台解析 + 后台落盘，只在最后一刻回主线程更新界面 */
     private fun applyThreadHtml(html: String, url: String) {
         if (html.contains("主题不存在") || html.contains("正在被审核") ||
@@ -2073,14 +2106,15 @@ class MainActivity : ComponentActivity() {
             return
         }
         val t0 = System.currentTimeMillis()
-        bgParse({ Site.parseThread(html) }) { res ->
-            val tp = res.getOrNull()
-            if (tp == null) {
+        bgParse({ Site.parseThread(html) to Site.parseThreadNotice(html) }) { res ->
+            val pair = res.getOrNull()
+            if (pair == null) {
                 Diag.log("thread", "解析失败 " + (res.exceptionOrNull()?.message ?: ""))
                 error = "解析失败：" + (res.exceptionOrNull()?.message ?: "未知")
                 loading = false
                 return@bgParse
             }
+            val (tp, notice) = pair
             if ((routes.top as? AppRoute.Thread)?.url != url) {
                 Diag.log("load", "丢弃过期帖子结果 url=" + url)
                 return@bgParse
@@ -2088,12 +2122,21 @@ class MainActivity : ComponentActivity() {
             Diag.log("thread", "posts=" + tp.posts.size + " bytes=" + html.length +
                 " 解析耗时=" + (System.currentTimeMillis() - t0) + "ms")
             if (tp.posts.isEmpty()) {
+                if (notice != null) {
+                    Diag.log("thread", "站点提示=" + notice.message + " group=" + (notice.userGroup ?: ""))
+                    retryCount = 0
+                    error = formatThreadNotice(notice, html)
+                    refreshing = false
+                    loading = false
+                    return@bgParse
+                }
                 dumpText("thread-empty", html)
                 val canonical = canonicalThreadUrl(url)
                 if (retryCount < 1 && canonical != url) {
                     retryCount++
                     Diag.log("thread", "正文为空，改用规范地址重试 " + canonical)
-                    routes.replaceTop(AppRoute.Thread(canonical, tp.subject))
+                    val curTitle = (routes.top as? AppRoute.Thread)?.title ?: "帖子"
+                    routes.replaceTop(AppRoute.Thread(canonical, tp.subject.takeIf(HistoryTitle::usable) ?: curTitle))
                     load(canonical)
                     return@bgParse
                 }

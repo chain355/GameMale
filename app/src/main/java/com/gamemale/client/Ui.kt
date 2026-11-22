@@ -1527,7 +1527,12 @@ fun AppUi(
                             entry<AppRoute.Forum> { forum ->
                                 ScenePage(forum) {
                                 when {
-                                    error != null -> ErrorView(error, onRetry, onDump, onLogin)
+                                    error != null -> ErrorView(
+                                        error, onRetry, onDump, onLogin,
+                                        onBack = if (canGoBack) onBack else null,
+                                        onOpenSite = onOpenSite,
+                                        onOpenAccounts = onOpenAccounts
+                                    )
                                     needUpgrade && (forumPage?.threads?.isEmpty() != false) ->
                                         UpgradeView(loading, onOpenSite)
                                     needLogin && (forumPage?.threads?.isEmpty() != false) ->
@@ -1546,7 +1551,13 @@ fun AppUi(
                             entry<AppRoute.Thread> { thread ->
                                 ScenePage(thread) {
                                 if (error != null) {
-                                    ErrorView(error, onRetry, onDump, onLogin)
+                                    ErrorView(
+                                        error, onRetry, onDump, onLogin,
+                                        onBack = if (canGoBack) onBack else null,
+                                        onOpenSite = onOpenSite,
+                                        onOpenAccounts = onOpenAccounts,
+                                        onOpenBrowser = onOpenBrowser
+                                    )
                                 } else {
                                     Box(Modifier.fillMaxSize()) {
                                         ThreadView(
@@ -2379,31 +2390,88 @@ private fun ErrorView(
     message: String,
     onRetry: () -> Unit,
     onDump: () -> Unit,
-    onLogin: () -> Unit
+    onLogin: () -> Unit,
+    onBack: (() -> Unit)? = null,
+    onOpenSite: (() -> Unit)? = null,
+    onOpenAccounts: (() -> Unit)? = null,
+    onOpenBrowser: (() -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
+    val isPermError = message.contains("阅读权限") || message.contains("用户组") ||
+        message.contains("没有权限") || message.contains("无权")
+    val isMissingError = message.contains("已被删除") || message.contains("正在审核") ||
+        message.contains("主题不存在")
+    val heading = when {
+        isPermError -> "阅读权限不足"
+        isMissingError -> "帖子无法查看"
+        else -> "加载不出来"
+    }
     Column(
         Modifier.fillMaxSize().padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Txt("加载不出来", size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface)
+        Txt(heading, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface)
         Spacer(Modifier.height(8.dp))
         Txt(message, size = 13.sp, color = colors.onSurfaceVariant, align = TextAlign.Center)
         Spacer(Modifier.height(18.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill("重试", onRetry, primary = true)
-            Pill("登录", onLogin, primary = false)
+        when {
+            isPermError -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (onBack != null) {
+                        Pill("返回上一页", onBack, primary = true)
+                    }
+                    if (onOpenSite != null) {
+                        Pill("去原站升级", onOpenSite, primary = onBack == null)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (onOpenAccounts != null) {
+                        Pill("切换账号", onOpenAccounts, primary = false)
+                    }
+                    Pill("重试", onRetry, primary = false)
+                }
+                Spacer(Modifier.height(14.dp))
+                val hint = if (message.contains("锁帖") || message.contains("隐藏")) {
+                    "该帖权限要求极高，通常是帖主或版主已将帖子锁帖/隐藏，普通账号无法浏览。"
+                } else {
+                    "当前账号的阅读权限未达到本帖要求。可以回原站互动升级用户组，或切换更高权限的账号后再试。"
+                }
+                Txt(
+                    hint,
+                    size = 12.sp,
+                    color = colors.onSurfaceVariant,
+                    align = TextAlign.Center
+                )
+            }
+            isMissingError -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (onBack != null) {
+                        Pill("返回上一页", onBack, primary = true)
+                    }
+                    if (onOpenBrowser != null) {
+                        Pill("在浏览器打开", onOpenBrowser, primary = onBack == null)
+                    }
+                    Pill("重试", onRetry, primary = false)
+                }
+            }
+            else -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Pill("重试", onRetry, primary = true)
+                    Pill("登录", onLogin, primary = false)
+                }
+                Spacer(Modifier.height(10.dp))
+                Pill("导出页面(排查用)", onDump, primary = false)
+                Spacer(Modifier.height(14.dp))
+                Txt(
+                    "如果页面提示未登录，点上面的「登录」重新登一次，再点重试。",
+                    size = 12.sp,
+                    color = colors.onSurfaceVariant,
+                    align = TextAlign.Center
+                )
+            }
         }
-        Spacer(Modifier.height(10.dp))
-        Pill("导出页面(排查用)", onDump, primary = false)
-        Spacer(Modifier.height(14.dp))
-        Txt(
-            "如果页面提示未登录，点上面的「登录」重新登一次，再点重试。",
-            size = 12.sp,
-            color = colors.onSurfaceVariant,
-            align = TextAlign.Center
-        )
     }
 }
 
