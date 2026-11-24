@@ -2494,7 +2494,7 @@ class MainActivity : ComponentActivity() {
     private var dailyFailed: Boolean
         get() = homeVm.dailyFailed
         set(value) { homeVm.dailyFailed = value }
-    private var dailyRewards: List<String>
+    private var dailyRewards: List<DailyMessage>
         get() = homeVm.dailyRewards
         set(value) { homeVm.dailyRewards = value }
 
@@ -2584,17 +2584,37 @@ class MainActivity : ComponentActivity() {
         val done = arrayOfNulls<Boolean>(2)
         var signReward: String? = null
         var awardReward: String? = null
-        fun finish() {
-            if (enabled.indices.any { enabled[it] && done[it] == null }) return
-            val msgs = ArrayList<String>()
+        var bloodMessage: DailyMessage? = null
+        var bloodChecked = false
+        var bloodPending = false
+        var published = false
+
+        fun fetchText(url: String, cb: (String?) -> Unit) {
+            fetcher.fetch(url) { r ->
+                r.onSuccess { html -> cb(html) }.onFailure {
+                    Diag.log("daily", "fetch fail " + url + " " + it.message)
+                    cb(null)
+                }
+            }
+        }
+
+        fun publish() {
+            if (published) return
+            published = true
+            val msgs = ArrayList<DailyMessage>()
             if (doSign) msgs.add(
-                if (done[0] == true) signReward?.let { "签到奖励：$it" } ?: "已自动签到"
-                else "签到失败"
+                DailyMessage(
+                    if (done[0] == true) signReward?.let { "签到奖励：$it" } ?: "已自动签到"
+                    else "签到失败"
+                )
             )
             if (doAward) msgs.add(
-                if (done[1] == true) awardReward?.let { "抽卡奖励：$it" } ?: "已自动翻卡抽奖"
-                else "翻卡抽奖失败"
+                DailyMessage(
+                    if (done[1] == true) awardReward?.let { "抽卡奖励：$it" } ?: "已自动翻卡抽奖"
+                    else "翻卡抽奖失败"
+                )
             )
+            bloodMessage?.let { msgs.add(it) }
             val failed = enabled.indices.any { enabled[it] && done[it] == false }
             dailyFailed = failed
             dailyRewards = msgs
@@ -2604,13 +2624,31 @@ class MainActivity : ComponentActivity() {
                 .apply()
             dailyRunning = false
         }
-        fun fetchText(url: String, cb: (String?) -> Unit) {
-            fetcher.fetch(url) { r ->
-                r.onSuccess { html -> cb(html) }.onFailure {
-                    Diag.log("daily", "fetch fail " + url + " " + it.message)
-                    cb(null)
+
+        fun finish() {
+            if (enabled.indices.any { enabled[it] && done[it] == null }) return
+            if (published) return
+            // 自动抽卡完成后顺带读一次血液祭献页，把当前血液与可换积分放进同一个结果框。
+            // 抽卡失败时不追加，避免把旧余额误当成这次抽卡的结果。
+            if (doAward && done[1] == true && !bloodChecked) {
+                bloodChecked = true
+                bloodPending = true
+                fetchText(BloodOffering.EXCHANGE_URL) { html ->
+                    val blood = BloodOffering.parseBlood(html)
+                    if (blood != null) {
+                        bloodMessage = BloodOffering.message(
+                            BloodOffering.quote(blood, BloodOffering.EXCHANGE_URL)
+                        )
+                    } else {
+                        Diag.log("daily", "blood not parsed")
+                    }
+                    bloodPending = false
+                    publish()
                 }
+                return
             }
+            if (bloodPending) return
+            publish()
         }
         val signUrl = SITE + "plugin.php?id=k_misign:sign"
         val awardUrl = SITE + "plugin.php?id=it618_award"

@@ -933,7 +933,7 @@ fun AppUi(
     onDismissUpgradeLog: () -> Unit = {},
     firstRunNotice: Boolean = false,
     onDismissFirstRunNotice: () -> Unit = {},
-    dailyRewards: List<String> = emptyList(),
+    dailyRewards: List<DailyMessage> = emptyList(),
     onCloseDailyRewards: () -> Unit = {},
     appVersion: String = "",
     watchLater: List<WatchStore.Entry> = emptyList(),
@@ -1830,7 +1830,7 @@ fun AppUi(
         if (firstRunNotice) FirstRunNoticeDialog(onDismissFirstRunNotice)
         // 声明与升级日志优先，等它们关掉后再展示每日任务奖励
         if (dailyRewards.isNotEmpty() && !firstRunNotice && upgradeReleases.isEmpty())
-            DailyRewardDialog(dailyRewards, onCloseDailyRewards)
+            DailyRewardDialog(dailyRewards, onCloseDailyRewards, onExternal)
         if (replyOpen) ReplyDialog(busy, onCancelReply, onSendReply)
         if (rateOpen) RateDialog(rateFields, busy, onCancelRate, onSendRate)
         if (imageUrl != null) {
@@ -2324,7 +2324,11 @@ private fun DialogHead(
 }
 
 @Composable
-private fun DailyRewardDialog(rewards: List<String>, onClose: () -> Unit) {
+private fun DailyRewardDialog(
+    rewards: List<DailyMessage>,
+    onClose: () -> Unit,
+    onOpen: (String) -> Unit
+) {
     val colors = CouiTheme.colorScheme
     Dialog(onDismissRequest = onClose) {
         Column(
@@ -2344,7 +2348,25 @@ private fun DailyRewardDialog(rewards: List<String>, onClose: () -> Unit) {
                         .background(colors.container)
                         .padding(horizontal = 12.dp, vertical = 10.dp)
                 ) {
-                    Txt(line, size = 13.sp, color = colors.onSurface, lineHeight = 1.55f)
+                    Column {
+                        Txt(line.text, size = 13.sp, color = colors.onSurface, lineHeight = 1.55f)
+                        val actionText = line.actionText
+                        val actionUrl = line.actionUrl
+                        if (!actionText.isNullOrBlank() && !actionUrl.isNullOrBlank()) {
+                            Spacer(Modifier.height(5.dp))
+                            Txt(
+                                actionText,
+                                size = 13.sp,
+                                weight = FontWeight.SemiBold,
+                                color = colors.accent,
+                                decoration = TextDecoration.Underline,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onOpen(actionUrl) }
+                                    .padding(vertical = 2.dp)
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -3981,11 +4003,13 @@ private fun ZoomableImage(
                 .pointerInput(url) {
                     awaitEachGesture {
                         var hadGesture = false
+                        var totalMove = 0f
                         do {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
                             if (pressed.size >= 2) {
                                 hadGesture = true
+                                totalMove = 0f
                                 val p0 = pressed[0]; val p1 = pressed[1]
                                 val curDist = (p0.position - p1.position).getDistance()
                                 val prevDist = (p0.previousPosition - p1.previousPosition).getDistance()
@@ -4009,27 +4033,32 @@ private fun ZoomableImage(
                                 }
                                 pressed.forEach { it.consume() }
                             } else if (pressed.size == 1 && scale > 1.02f) {
-                                hadGesture = true
                                 val delta = pressed[0].position - pressed[0].previousPosition
-                                val mx = boundsFor(scale).first
-                                val my = boundsFor(scale).second
-                                if (delta != androidx.compose.ui.geometry.Offset.Zero) {
-                                    val nx = oxv + delta.x
-                                    val cxOver = when {
-                                        nx > mx -> { overX += nx - oxv; mx + (nx - mx) / 3f }
-                                        nx < -mx -> { overX += nx - oxv; -mx + (nx + mx) / 3f }
-                                        else -> { overX = 0f; nx }
+                                // 只有真正发生拖动才消费事件；点按必须留给双击手势，
+                                // 否则放大后再次双击会被这里提前吃掉，缩不回 1 倍。
+                                totalMove += delta.getDistance()
+                                if (totalMove > viewConfiguration.touchSlop) {
+                                    hadGesture = true
+                                    val mx = boundsFor(scale).first
+                                    val my = boundsFor(scale).second
+                                    if (delta != androidx.compose.ui.geometry.Offset.Zero) {
+                                        val nx = oxv + delta.x
+                                        val cxOver = when {
+                                            nx > mx -> { overX += nx - oxv; mx + (nx - mx) / 3f }
+                                            nx < -mx -> { overX += nx - oxv; -mx + (nx + mx) / 3f }
+                                            else -> { overX = 0f; nx }
+                                        }
+                                        val ny = oyv + delta.y
+                                        val cyOver = when {
+                                            ny > my -> my + (ny - my) / 3f
+                                            ny < -my -> -my + (ny + my) / 3f
+                                            else -> ny
+                                        }
+                                        oxv = cxOver
+                                        oyv = cyOver
                                     }
-                                    val ny = oyv + delta.y
-                                    val cyOver = when {
-                                        ny > my -> my + (ny - my) / 3f
-                                        ny < -my -> -my + (ny + my) / 3f
-                                        else -> ny
-                                    }
-                                    oxv = cxOver
-                                    oyv = cyOver
+                                    pressed[0].consume()
                                 }
-                                pressed[0].consume()
                             }
                         } while (pressed.any { it.pressed })
 
@@ -5727,6 +5756,7 @@ private fun TitlePickDialog(
                         val inWatch = watchWords.any { ContentPrefs.sameRule(it, word) }
                         Row(
                             Modifier
+                                .height(34.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (picked) colors.accent.copy(alpha = 0.11f)
@@ -5740,7 +5770,7 @@ private fun TitlePickDialog(
                                 .clickable {
                                     selected = if (picked) selected - word else selected + word
                                 }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (picked) {
@@ -5752,7 +5782,8 @@ private fun TitlePickDialog(
                                 size = 12.sp,
                                 weight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (picked) colors.accent else colors.onSurface,
-                                maxLines = 1
+                                maxLines = 1,
+                                lineHeight = 1.25f
                             )
                             if (inBlocked || inWatch) {
                                 Spacer(Modifier.width(5.dp))
