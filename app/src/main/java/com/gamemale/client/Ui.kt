@@ -13,7 +13,6 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.snap
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.scene.SinglePaneSceneStrategy
@@ -1847,9 +1846,16 @@ fun AppUi(
                 visible = dailyRewards.isNotEmpty(),
                 modifier = Modifier.align(Alignment.BottomCenter).zIndex(30f),
                 enter = slideInVertically(tween(280)) { it } + fadeIn(tween(200)),
-                exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160))
+                exit = fadeOut(tween(140))
             ) {
-                DailyTaskBanner(dailyShown, dailyLift, onCloseDailyRewards, onExternal)
+                DailyTaskBanner(
+                    dailyShown,
+                    dailyLift,
+                    menuBlur,
+                    blurBg,
+                    onCloseDailyRewards,
+                    onExternal
+                )
             }
         }
         if (replyOpen) ReplyDialog(busy, onCancelReply, onSendReply)
@@ -2344,54 +2350,87 @@ private fun DialogHead(
     }
 }
 
-/** 底部非模态提示：签到、抽卡各占一行，只更新自己的进行、成功或失败。 */
+/** 底部非模态提示：签到、抽卡各占一行，左右滑走；全部成功 10 秒后自动关掉。 */
 @Composable
 private fun DailyTaskBanner(
     rewards: List<DailyMessage>,
     lift: Dp,
+    blur: PageBlur?,
+    blurEnabled: Boolean,
     onClose: () -> Unit,
     onOpen: (String) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    val allSucceeded = rewards.isNotEmpty() && rewards.all { it.phase == DailyPhase.Success }
+    LaunchedEffect(allSucceeded) {
+        if (!allSucceeded) return@LaunchedEffect
+        delay(10_000)
+        onClose()
+    }
+    val shape = RoundedCornerShape(18.dp)
     Column(
         Modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(start = 16.dp, end = 16.dp, bottom = lift)
-            .shadow(18.dp, RoundedCornerShape(22.dp), clip = false)
-            .clip(RoundedCornerShape(22.dp))
-            .background(colors.surface)
-            .border(1.dp, colors.outlineVariant, RoundedCornerShape(22.dp))
+            .graphicsLayer {
+                translationX = offset.value
+                alpha = (1f - kotlin.math.abs(offset.value) / 420f).coerceIn(0.15f, 1f)
+            }
+            .pointerInput(onClose) {
+                val threshold = 72.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragCancel = {
+                        scope.launch { offset.animateTo(0f, tween(180)) }
+                    },
+                    onDragEnd = {
+                        val x = offset.value
+                        scope.launch {
+                            if (kotlin.math.abs(x) >= threshold) {
+                                offset.animateTo(if (x >= 0f) 980f else -980f, tween(160))
+                                onClose()
+                            } else {
+                                offset.animateTo(0f, tween(180))
+                            }
+                        }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        scope.launch { offset.snapTo(offset.value + dragAmount) }
+                    }
+                )
+            }
+            .clip(shape)
+            .frost(
+                blur,
+                blurEnabled,
+                radius = 30f,
+                tint = colors.container.copy(alpha = 0.66f),
+                fallback = colors.container
+            )
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f))
+                ),
+                shape
+            )
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null
             ) {}
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Txt("今日任务", size = 14.sp, weight = FontWeight.SemiBold, color = colors.onSurface)
-            Spacer(Modifier.weight(1f))
-            Txt(
-                "关闭",
-                size = 13.sp,
-                weight = FontWeight.Medium,
-                color = colors.accent,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-            )
-        }
-        Spacer(Modifier.height(8.dp))
         rewards.forEach { line ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 DailyPhaseMark(line.phase)
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    if (line.title.isNotBlank()) {
-                        Txt(line.title, size = 12.sp, color = colors.onSurfaceVariant)
-                        Spacer(Modifier.height(1.dp))
-                    }
                     Txt(
                         line.text,
                         size = 13.sp,
@@ -2401,17 +2440,16 @@ private fun DailyTaskBanner(
                     val actionText = line.actionText
                     val actionUrl = line.actionUrl
                     if (!actionText.isNullOrBlank() && !actionUrl.isNullOrBlank()) {
-                        Spacer(Modifier.height(3.dp))
                         Txt(
                             actionText,
-                            size = 13.sp,
+                            size = 12.sp,
                             weight = FontWeight.SemiBold,
                             color = colors.accent,
                             decoration = TextDecoration.Underline,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable { onOpen(actionUrl) }
-                                .padding(vertical = 2.dp)
+                                .padding(vertical = 1.dp)
                         )
                     }
                 }
@@ -2423,7 +2461,7 @@ private fun DailyTaskBanner(
 @Composable
 private fun DailyPhaseMark(phase: DailyPhase) {
     val colors = CouiTheme.colorScheme
-    Box(Modifier.padding(top = 2.dp).size(16.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
         when (phase) {
             DailyPhase.Running -> MiniSpinner(14.dp, colors.accent)
             DailyPhase.Success -> DailyMarkCheck(colors.accent)

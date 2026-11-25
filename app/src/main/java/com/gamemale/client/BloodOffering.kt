@@ -11,8 +11,7 @@ data class DailyMessage(
     val text: String,
     val actionText: String? = null,
     val actionUrl: String? = null,
-    val phase: DailyPhase = DailyPhase.Info,
-    val title: String = ""
+    val phase: DailyPhase = DailyPhase.Info
 )
 
 /**

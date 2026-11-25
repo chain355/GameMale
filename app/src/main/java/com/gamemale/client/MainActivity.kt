@@ -2525,10 +2525,10 @@ class MainActivity : ComponentActivity() {
 
         // 1) JSON（抽卡接口）：只看 tipname
         val tip = Regex("\"tipname\"\\s*:\\s*\"([^\"]*)\"").find(norm)?.groupValues?.get(1)?.lowercase()
-        if (tip != null) return tip == "ok"
+        if (tip != null && tip != "") return tip == "ok"
 
         // 2) 已经做过 = 成功（"抱歉，您今天已经签到过了" 这类也归到这里，别被"抱歉"误伤）
-        val already = listOf("已签到", "已经签到", "今日已签到", "签到排名", "已抽奖", "已经抽奖", "已领取")
+        val already = listOf("已签到", "已经签到", "今日已签到", "签到排名", "已抽奖", "已经抽奖", "已领取", "抱歉，每会员每天只能抽奖")
         if (already.any { norm.contains(it) }) return true
 
         // 3) 明确失败
@@ -2590,9 +2590,9 @@ class MainActivity : ComponentActivity() {
         var signReward: String? = null
         var awardReward: String? = null
         var signPhase = DailyPhase.Running
-        var signText = "正在签到…"
+        var signText = "准备签到…"
         var awardPhase = DailyPhase.Running
-        var awardText = "正在检查翻卡…"
+        var awardText = "准备检查翻卡…"
         var awardActionText: String? = null
         var awardActionUrl: String? = null
         var bloodStarted = false
@@ -2610,14 +2610,13 @@ class MainActivity : ComponentActivity() {
         fun render() {
             if (dailyNoticeClosed) return
             val msgs = ArrayList<DailyMessage>()
-            if (doSign) msgs.add(DailyMessage(signText, phase = signPhase, title = "签到"))
+            if (doSign) msgs.add(DailyMessage(signText, phase = signPhase))
             if (doAward) msgs.add(
                 DailyMessage(
                     awardText,
                     actionText = awardActionText,
                     actionUrl = awardActionUrl,
-                    phase = awardPhase,
-                    title = "抽卡"
+                    phase = awardPhase
                 )
             )
             dailyRewards = msgs
@@ -2687,7 +2686,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val signUrl = SITE + "plugin.php?id=k_misign:sign"
-        val awardUrl = SITE + "plugin.php?id=it618_award"
+        val awardUrl = SITE + "it618_award-award.html"
 
         fun loadAwardReward(formhash: String) {
             awardText = "正在读取抽卡奖励…"
@@ -2702,30 +2701,23 @@ class MainActivity : ComponentActivity() {
 
         fun startAward() {
             awardPhase = DailyPhase.Running
-            awardText = "正在检查翻卡…"
+            awardText = "正在加载翻卡页…"
             render()
             fetchText(awardUrl) { html ->
                 if (html == null) {
                     markAward(false)
                     return@fetchText
                 }
-                val drawn = html.contains("已抽奖") || html.contains("已经抽奖") ||
-                    Regex("抽奖\\s*\\d+\\s*次").containsMatchIn(html)
-                val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
-                if (drawn) {
-                    if (fh == null) markAward(true) else loadAwardReward(fh)
-                } else {
-                    awardPhase = DailyPhase.Running
-                    awardText = "正在翻卡抽奖…"
-                    render()
-                    if (fh == null) {
-                        markAward(false)
-                    } else {
-                        // 抽卡接口的返回体直接判断成败，不再重载页面（重载容易超时）
-                        fetchText(SITE + "plugin.php?id=it618_award:ajax&ac=getaward&formhash=$fh") { r ->
-                            if (judgeDaily(r, 1)) loadAwardReward(fh) else markAward(false)
-                        }
-                    }
+                val formhash = Regex("formhash=([0-9a-f]+)").find(html)?.groupValues?.get(1)
+                if (formhash == null) {
+                    markAward(false)
+                    return@fetchText
+                }
+                awardPhase = DailyPhase.Running
+                awardText = "正在翻卡抽奖…"
+                render()
+                fetchText(SITE + "plugin.php?id=it618_award:ajax&ac=getaward&formhash=$formhash") { r ->
+                    if (judgeDaily(r, 1)) loadAwardReward(formhash) else markAward(false)
                 }
             }
         }
