@@ -422,9 +422,12 @@ class MainActivity : ComponentActivity() {
                     canGoBack = navigation.canGoBack,
                     dailyFailed = dailyFailed,
                     dailyRewards = dailyRewards,
-                    onCloseDailyRewards = { dailyRewards = emptyList() },
+                    onCloseDailyRewards = {
+                        dailyNoticeClosed = true
+                        dailyRewards = emptyList()
+                    },
                     onOpenSign = { openInBrowser(SITE + "plugin.php?id=k_misign:sign") },
-                    onOpenAward = { openInBrowser(SITE + "plugin.php?id=it618_award") },
+                    onOpenAward = { openInBrowser(SITE + "it618_award-award.html") },
                     onRefresh = { refreshCurrentForum() },
                     onOpenSearch = { openSearch() },
                     searchHistory = searchHistory,
@@ -2491,6 +2494,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private var dailyRunning = false
+    /** 用户关掉底部提示后，本次任务不再把提示弹回来。 */
+    private var dailyNoticeClosed = false
     private var dailyFailed: Boolean
         get() = homeVm.dailyFailed
         set(value) { homeVm.dailyFailed = value }
@@ -2579,15 +2584,19 @@ class MainActivity : ComponentActivity() {
             return
         }
         dailyRunning = true
-        toast(if (doSign) "正在自动签到…" else "正在自动翻卡抽奖…")
+        dailyNoticeClosed = false
         val enabled = booleanArrayOf(doSign, doAward)
         val done = arrayOfNulls<Boolean>(2)
         var signReward: String? = null
         var awardReward: String? = null
-        var bloodMessage: DailyMessage? = null
-        var bloodChecked = false
-        var bloodPending = false
-        var published = false
+        var signPhase = DailyPhase.Running
+        var signText = "正在签到…"
+        var awardPhase = DailyPhase.Running
+        var awardText = "正在检查翻卡…"
+        var awardActionText: String? = null
+        var awardActionUrl: String? = null
+        var bloodStarted = false
+        var settled = false
 
         fun fetchText(url: String, cb: (String?) -> Unit) {
             fetcher.fetch(url) { r ->
@@ -2598,130 +2607,159 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        fun publish() {
-            if (published) return
-            published = true
+        fun render() {
+            if (dailyNoticeClosed) return
             val msgs = ArrayList<DailyMessage>()
-            if (doSign) msgs.add(
-                DailyMessage(
-                    if (done[0] == true) signReward?.let { "签到奖励：$it" } ?: "已自动签到"
-                    else "签到失败"
-                )
-            )
+            if (doSign) msgs.add(DailyMessage(signText, phase = signPhase, title = "签到"))
             if (doAward) msgs.add(
                 DailyMessage(
-                    if (done[1] == true) awardReward?.let { "抽卡奖励：$it" } ?: "已自动翻卡抽奖"
-                    else "翻卡抽奖失败"
+                    awardText,
+                    actionText = awardActionText,
+                    actionUrl = awardActionUrl,
+                    phase = awardPhase,
+                    title = "抽卡"
                 )
             )
-            bloodMessage?.let { msgs.add(it) }
-            val failed = enabled.indices.any { enabled[it] && done[it] == false }
-            dailyFailed = failed
             dailyRewards = msgs
+        }
+
+        /** 只负责记下今天是否还要重试；不改另一行的文案。 */
+        fun noteSettled() {
+            val failedNow = enabled.indices.any { enabled[it] && done[it] == false }
+            if (failedNow) dailyFailed = true
+            if (enabled.indices.any { enabled[it] && done[it] == null }) return
+            if (settled) return
+            settled = true
+            dailyFailed = failedNow
             sp.edit()
                 .putString("dailyTaskDay", todayKey())
-                .putBoolean("dailyTaskFailed", failed)
+                .putBoolean("dailyTaskFailed", failedNow)
                 .apply()
             dailyRunning = false
         }
 
-        fun finish() {
-            if (enabled.indices.any { enabled[it] && done[it] == null }) return
-            if (published) return
-            // 自动抽卡完成后顺带读一次血液祭献页，把当前血液与可换积分放进同一个结果框。
-            // 抽卡失败时不追加，避免把旧余额误当成这次抽卡的结果。
-            if (doAward && done[1] == true && !bloodChecked) {
-                bloodChecked = true
-                bloodPending = true
-                fetchText(BloodOffering.EXCHANGE_URL) { html ->
-                    val blood = BloodOffering.parseBlood(html)
-                    if (blood != null) {
-                        bloodMessage = BloodOffering.message(
-                            BloodOffering.quote(blood, BloodOffering.EXCHANGE_URL)
-                        )
-                    } else {
-                        Diag.log("daily", "blood not parsed")
-                    }
-                    bloodPending = false
-                    publish()
-                }
-                return
-            }
-            if (bloodPending) return
-            publish()
+        fun signDetail(ok: Boolean): String = when {
+            !ok -> "签到失败"
+            signReward != null -> "签到奖励：$signReward"
+            else -> "已签到"
         }
+
+        fun awardDetail(ok: Boolean): String = when {
+            !ok -> "翻卡抽奖失败"
+            awardReward != null -> "抽卡奖励：$awardReward"
+            else -> "已翻卡抽奖"
+        }
+
+        fun markSign(ok: Boolean) {
+            done[0] = ok
+            signPhase = if (ok) DailyPhase.Success else DailyPhase.Failed
+            signText = signDetail(ok)
+            render()
+            noteSettled()
+        }
+
+        fun attachBlood() {
+            if (bloodStarted || done[1] != true) return
+            bloodStarted = true
+            fetchText(BloodOffering.EXCHANGE_URL) { html ->
+                val blood = BloodOffering.parseBlood(html)
+                if (blood == null) {
+                    Diag.log("daily", "blood not parsed")
+                    return@fetchText
+                }
+                val msg = BloodOffering.message(
+                    BloodOffering.quote(blood, BloodOffering.EXCHANGE_URL)
+                )
+                awardText = awardDetail(true) + "\n" + msg.text
+                awardActionText = msg.actionText
+                awardActionUrl = msg.actionUrl
+                render()
+            }
+        }
+
+        fun markAward(ok: Boolean) {
+            done[1] = ok
+            awardPhase = if (ok) DailyPhase.Success else DailyPhase.Failed
+            awardText = awardDetail(ok)
+            render()
+            if (ok) attachBlood()
+            noteSettled()
+        }
+
         val signUrl = SITE + "plugin.php?id=k_misign:sign"
         val awardUrl = SITE + "plugin.php?id=it618_award"
 
-        fun loadAwardReward(formhash: String, after: () -> Unit) {
+        fun loadAwardReward(formhash: String) {
+            awardText = "正在读取抽卡奖励…"
+            awardPhase = DailyPhase.Running
+            render()
             fetchText(SITE + "plugin.php?id=it618_award:ajax&page=1&formhash=$formhash&ac=myaward_get") { html ->
                 awardReward = DailyReward.latestAward(html)
                 if (awardReward == null) Diag.log("daily", "award record not parsed")
-                after()
+                markAward(true)
             }
         }
 
-        fun lottery() {
-            if (!doAward) {
-                finish()
-                return
-            }
+        fun startAward() {
+            awardPhase = DailyPhase.Running
+            awardText = "正在检查翻卡…"
+            render()
             fetchText(awardUrl) { html ->
                 if (html == null) {
-                    done[1] = false; finish(); return@fetchText
+                    markAward(false)
+                    return@fetchText
                 }
                 val drawn = html.contains("已抽奖") || html.contains("已经抽奖") ||
                     Regex("抽奖\\s*\\d+\\s*次").containsMatchIn(html)
                 val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
                 if (drawn) {
-                    done[1] = true
-                    if (fh == null) finish() else loadAwardReward(fh) { finish() }
+                    if (fh == null) markAward(true) else loadAwardReward(fh)
                 } else {
-                    toast("正在自动翻卡抽奖…")
+                    awardPhase = DailyPhase.Running
+                    awardText = "正在翻卡抽奖…"
+                    render()
                     if (fh == null) {
-                        done[1] = false; finish()
+                        markAward(false)
                     } else {
                         // 抽卡接口的返回体直接判断成败，不再重载页面（重载容易超时）
                         fetchText(SITE + "plugin.php?id=it618_award:ajax&ac=getaward&formhash=$fh") { r ->
-                            val ok = judgeDaily(r, 1)
-                            done[1] = ok
-                            if (ok) loadAwardReward(fh) { finish() } else finish()
+                            if (judgeDaily(r, 1)) loadAwardReward(fh) else markAward(false)
                         }
                     }
                 }
             }
         }
 
-        if (!doSign) {
-            lottery()
-            return
-        }
-
-        fetchText(signUrl) { html ->
-            if (html == null) {
-                done[0] = false
-                lottery()
-                return@fetchText
-            }
-            signReward = DailyReward.sign(html)
-            if (!html.contains("您今天还没有签到")) {
-                done[0] = true
-                toast(if (doAward) "今日已签到，正在检查翻卡…" else "今日已签到")
-                lottery()
-            } else {
-                val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
-                if (fh == null) {
-                    done[0] = false
-                    lottery()
+        fun startSign() {
+            signPhase = DailyPhase.Running
+            signText = "正在签到…"
+            render()
+            fetchText(signUrl) { html ->
+                if (html == null) {
+                    markSign(false)
+                    return@fetchText
+                }
+                signReward = DailyReward.sign(html)
+                if (!html.contains("您今天还没有签到")) {
+                    markSign(true)
                 } else {
-                    fetchText(SITE + "plugin.php?id=k_misign:sign&operation=qiandao&formhash=$fh&format=empty") { r ->
-                        done[0] = judgeDaily(r, 0)
-                        if (done[0] == true) toast("签到完成")
-                        lottery()
+                    val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+                    if (fh == null) {
+                        markSign(false)
+                    } else {
+                        signText = "正在提交签到…"
+                        render()
+                        fetchText(SITE + "plugin.php?id=k_misign:sign&operation=qiandao&formhash=$fh&format=empty") { r ->
+                            markSign(judgeDaily(r, 0))
+                        }
                     }
                 }
             }
         }
+
+        if (isFinishing) return
+        if (doSign) startSign()
+        if (doAward) startAward()
     }
 
     private fun toast(text: String) {

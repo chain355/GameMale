@@ -3,11 +3,16 @@ package com.gamemale.client
 import org.jsoup.Jsoup
 import kotlin.math.floor
 
-/** 每日任务弹窗里的一行；可选一个「点击前往原站」动作。 */
+/** 每日任务提示里一行的阶段：进行中、成功、失败，或补充说明。 */
+enum class DailyPhase { Running, Success, Failed, Info }
+
+/** 每日任务提示里的一行；可选一个「点击前往原站」动作。 */
 data class DailyMessage(
     val text: String,
     val actionText: String? = null,
-    val actionUrl: String? = null
+    val actionUrl: String? = null,
+    val phase: DailyPhase = DailyPhase.Info,
+    val title: String = ""
 )
 
 /**

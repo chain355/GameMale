@@ -12,6 +12,8 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.snap
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.scene.SinglePaneSceneStrategy
@@ -1626,6 +1628,8 @@ fun AppUi(
                                     autoAwardEnabled = autoAwardEnabled,
                                     onSetAutoSign = onSetAutoSign,
                                     onSetAutoAward = onSetAutoAward,
+                                    onOpenSign = onOpenSign,
+                                    onOpenAward = onOpenAward,
                                     onSetCacheMb = onSetCacheMb,
                                     onClearCache = onClearCache,
                                     onExportLogs = onExportLogs,
@@ -1828,9 +1832,26 @@ fun AppUi(
         // 使用声明优先级最高：确认之后才展示更新日志
         if (upgradeReleases.isNotEmpty() && !firstRunNotice) UpgradeLogDialog(upgradeReleases, onDismissUpgradeLog)
         if (firstRunNotice) FirstRunNoticeDialog(onDismissFirstRunNotice)
-        // 声明与升级日志优先，等它们关掉后再展示每日任务奖励
-        if (dailyRewards.isNotEmpty() && !firstRunNotice && upgradeReleases.isEmpty())
-            DailyRewardDialog(dailyRewards, onCloseDailyRewards, onExternal)
+        // 签到 / 抽卡走底部非模态提示，不挡住后面的页面
+        if (!loginPage && !verifyPage) {
+            var dailyShown by remember { mutableStateOf(dailyRewards) }
+            SideEffect {
+                if (dailyRewards.isNotEmpty()) dailyShown = dailyRewards
+            }
+            val dailyLift = when {
+                showBottomBar && route == AppRoute.Home && !inHistorySelection -> 74.dp
+                route is AppRoute.Thread -> 74.dp
+                else -> 16.dp
+            }
+            AnimatedVisibility(
+                visible = dailyRewards.isNotEmpty(),
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(30f),
+                enter = slideInVertically(tween(280)) { it } + fadeIn(tween(200)),
+                exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160))
+            ) {
+                DailyTaskBanner(dailyShown, dailyLift, onCloseDailyRewards, onExternal)
+            }
+        }
         if (replyOpen) ReplyDialog(busy, onCancelReply, onSendReply)
         if (rateOpen) RateDialog(rateFields, busy, onCancelRate, onSendRate)
         if (imageUrl != null) {
@@ -2323,58 +2344,115 @@ private fun DialogHead(
     }
 }
 
+/** 底部非模态提示：签到、抽卡各占一行，只更新自己的进行、成功或失败。 */
 @Composable
-private fun DailyRewardDialog(
+private fun DailyTaskBanner(
     rewards: List<DailyMessage>,
+    lift: Dp,
     onClose: () -> Unit,
     onOpen: (String) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    Dialog(onDismissRequest = onClose) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
-                .padding(18.dp)
-        ) {
-            DialogHead("今日任务奖励", onClose, subtitle = "本次自动任务已完成")
-            Spacer(Modifier.height(12.dp))
-            rewards.forEach { line ->
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.container)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    Column {
-                        Txt(line.text, size = 13.sp, color = colors.onSurface, lineHeight = 1.55f)
-                        val actionText = line.actionText
-                        val actionUrl = line.actionUrl
-                        if (!actionText.isNullOrBlank() && !actionUrl.isNullOrBlank()) {
-                            Spacer(Modifier.height(5.dp))
-                            Txt(
-                                actionText,
-                                size = 13.sp,
-                                weight = FontWeight.SemiBold,
-                                color = colors.accent,
-                                decoration = TextDecoration.Underline,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onOpen(actionUrl) }
-                                    .padding(vertical = 2.dp)
-                            )
-                        }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(start = 16.dp, end = 16.dp, bottom = lift)
+            .shadow(18.dp, RoundedCornerShape(22.dp), clip = false)
+            .clip(RoundedCornerShape(22.dp))
+            .background(colors.surface)
+            .border(1.dp, colors.outlineVariant, RoundedCornerShape(22.dp))
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) {}
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Txt("今日任务", size = 14.sp, weight = FontWeight.SemiBold, color = colors.onSurface)
+            Spacer(Modifier.weight(1f))
+            Txt(
+                "关闭",
+                size = 13.sp,
+                weight = FontWeight.Medium,
+                color = colors.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        rewards.forEach { line ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
+                DailyPhaseMark(line.phase)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    if (line.title.isNotBlank()) {
+                        Txt(line.title, size = 12.sp, color = colors.onSurfaceVariant)
+                        Spacer(Modifier.height(1.dp))
+                    }
+                    Txt(
+                        line.text,
+                        size = 13.sp,
+                        color = if (line.phase == DailyPhase.Failed) Color(0xFFE25C4A) else colors.onSurface,
+                        lineHeight = 1.45f
+                    )
+                    val actionText = line.actionText
+                    val actionUrl = line.actionUrl
+                    if (!actionText.isNullOrBlank() && !actionUrl.isNullOrBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Txt(
+                            actionText,
+                            size = 13.sp,
+                            weight = FontWeight.SemiBold,
+                            color = colors.accent,
+                            decoration = TextDecoration.Underline,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onOpen(actionUrl) }
+                                .padding(vertical = 2.dp)
+                        )
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Pill("知道了", onClose, primary = true)
             }
         }
+    }
+}
+
+@Composable
+private fun DailyPhaseMark(phase: DailyPhase) {
+    val colors = CouiTheme.colorScheme
+    Box(Modifier.padding(top = 2.dp).size(16.dp), contentAlignment = Alignment.Center) {
+        when (phase) {
+            DailyPhase.Running -> MiniSpinner(14.dp, colors.accent)
+            DailyPhase.Success -> DailyMarkCheck(colors.accent)
+            DailyPhase.Failed -> DailyMarkCross(Color(0xFFE25C4A))
+            DailyPhase.Info -> Canvas(Modifier.size(14.dp)) {
+                drawCircle(color = colors.accent, radius = size.minDimension * 0.22f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyMarkCheck(color: Color) {
+    Canvas(Modifier.size(14.dp)) {
+        val p = androidx.compose.ui.graphics.Path().apply {
+            moveTo(size.width * 0.12f, size.height * 0.52f)
+            lineTo(size.width * 0.40f, size.height * 0.80f)
+            lineTo(size.width * 0.88f, size.height * 0.22f)
+        }
+        drawPath(p, color = color, style = Stroke(width = 1.8.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+    }
+}
+
+@Composable
+private fun DailyMarkCross(color: Color) {
+    Canvas(Modifier.size(14.dp)) {
+        val stroke = Stroke(width = 1.8.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(color, Offset(size.width * 0.22f, size.height * 0.22f), Offset(size.width * 0.78f, size.height * 0.78f), strokeWidth = stroke.width, cap = stroke.cap)
+        drawLine(color, Offset(size.width * 0.78f, size.height * 0.22f), Offset(size.width * 0.22f, size.height * 0.78f), strokeWidth = stroke.width, cap = stroke.cap)
     }
 }
 
@@ -4503,6 +4581,8 @@ private fun SettingsView(
     autoAwardEnabled: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
+    onOpenSign: () -> Unit = {},
+    onOpenAward: () -> Unit = {},
     cacheMb: Int,
     cacheBytes: Long,
     cacheCount: Int,
@@ -4622,20 +4702,24 @@ private fun SettingsView(
             section("自动任务") {
                 AutoTaskRow(
                     title = "自动签到",
-                    desc = "每日首次启动时自动完成签到",
+                    desc = "每日首次启动时自动签到",
+                    link = "手动签到",
                     checked = autoSignEnabled,
-                    onCheckedChange = onSetAutoSign
+                    onCheckedChange = onSetAutoSign,
+                    onLink = onOpenSign
                 )
                 Spacer(Modifier.height(4.dp))
                 AutoTaskRow(
                     title = "自动抽卡",
-                    desc = "每日首次启动时自动翻卡抽奖",
+                    desc = "每日首次启动时自动抽卡",
+                    link = "手动抽卡",
                     checked = autoAwardEnabled,
-                    onCheckedChange = onSetAutoAward
+                    onCheckedChange = onSetAutoAward,
+                    onLink = onOpenAward
                 )
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "仅在已登录时执行；关闭后不会在启动时自动操作，仍可在头像菜单或网页端手动完成。",
+                    "仅在已登录时执行。关闭后不会在启动时自动操作；点「手动签到」或「手动抽卡」会用浏览器打开对应页面。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -4875,8 +4959,10 @@ private fun CouiSwitch(checked: Boolean) {
 private fun AutoTaskRow(
     title: String,
     desc: String,
+    link: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    onLink: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
     Row(
@@ -4890,7 +4976,27 @@ private fun AutoTaskRow(
         Column(Modifier.weight(1f)) {
             Txt(title, size = 14.sp, color = colors.onSurface)
             Spacer(Modifier.height(2.dp))
-            Txt(desc, size = 11.sp, color = colors.onSurfaceVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(
+                    desc,
+                    size = 11.sp,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(8.dp))
+                Txt(
+                    link,
+                    size = 12.sp,
+                    weight = FontWeight.SemiBold,
+                    color = colors.accent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onLink)
+                        .padding(vertical = 2.dp)
+                )
+            }
         }
         Spacer(Modifier.width(12.dp))
         CouiSwitch(checked)
