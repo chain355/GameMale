@@ -2004,6 +2004,7 @@ private fun TopBar(
                     contentAlignment = Alignment.Center
                 ) { IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurface) }
             }
+            Spacer(Modifier.width(8.dp))
         }
     }
     }
