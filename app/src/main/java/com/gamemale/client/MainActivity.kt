@@ -2660,10 +2660,17 @@ class MainActivity : ComponentActivity() {
         fun attachBlood() {
             if (bloodStarted || done[1] != true) return
             bloodStarted = true
+            // 血液还没读回来前不要把抽卡标记成 Success，否则底部提示会在 10 秒后自动关掉。
+            awardPhase = DailyPhase.Running
+            awardText = awardDetail(true) + "\n正在读取血液余额…"
+            render()
             fetchText(BloodOffering.EXCHANGE_URL) { html ->
                 val blood = BloodOffering.parseBlood(html)
                 if (blood == null) {
                     Diag.log("daily", "blood not parsed")
+                    awardPhase = DailyPhase.Success
+                    awardText = awardDetail(true)
+                    render()
                     return@fetchText
                 }
                 val msg = BloodOffering.message(
@@ -2672,6 +2679,7 @@ class MainActivity : ComponentActivity() {
                 awardText = awardDetail(true) + "\n" + msg.text
                 awardActionText = msg.actionText
                 awardActionUrl = msg.actionUrl
+                awardPhase = DailyPhase.Success
                 render()
             }
         }
