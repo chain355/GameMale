@@ -75,6 +75,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.systemBars
@@ -262,6 +263,43 @@ private fun glassModifier(shape: Shape, alpha: Float = 0.86f): Modifier {
                 listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.03f))
             ),
             shape = shape
+        )
+}
+
+/** 弹窗底板：和底栏同款磨砂，白边由亮到暗收口。 */
+@Composable
+private fun Modifier.dialogPlate(shape: RoundedCornerShape = RoundedCornerShape(22.dp)): Modifier {
+    val colors = CouiTheme.colorScheme
+    return this
+        .clip(shape)
+        .frost(
+            LocalDialogBlur.current,
+            LocalDialogBlurEnabled.current,
+            radius = 30f,
+            tint = colors.container.copy(alpha = 0.66f),
+            fallback = colors.container
+        )
+        .border(
+            1.dp,
+            Brush.linearGradient(
+                listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f))
+            ),
+            shape
+        )
+}
+
+/** 弹窗输入区：透出弹窗背后的页面，而不是一块实心底。 */
+@Composable
+private fun Modifier.dialogInput(shape: Shape = RoundedCornerShape(14.dp)): Modifier {
+    val colors = CouiTheme.colorScheme
+    val darkUi = colors.onSurface.luminance() > 0.5f
+    return this
+        .clip(shape)
+        .background(if (darkUi) Color.White.copy(alpha = 0.08f) else colors.container.copy(alpha = 0.46f))
+        .border(
+            1.dp,
+            Color.White.copy(alpha = if (darkUi) 0.13f else 0.42f),
+            shape
         )
 }
 
@@ -634,50 +672,167 @@ private fun IconHistory(c: Color) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SearchDialog(onCancel: () -> Unit, onSearch: (String) -> Unit) {
+private fun SearchDialog(
+    history: List<String>,
+    onDeleteHistory: (String) -> Unit,
+    onCancel: () -> Unit,
+    onSearch: (String) -> Unit
+) {
     val colors = CouiTheme.colorScheme
     var text by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    fun submit(raw: String) {
+        val query = raw.trim()
+        if (query.isEmpty()) return
+        keyboard?.hide()
+        onSearch(query)
+    }
     LaunchedEffect(Unit) {
-        delay(80)
+        delay(120)
         runCatching { focus.requestFocus() }
+        delay(60)
         keyboard?.show()
     }
-    Dialog(onDismissRequest = onCancel) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.background)
-                .padding(18.dp)
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center
         ) {
-            DialogHead("搜索帖子", onCancel)
-            Spacer(Modifier.height(10.dp))
-            Box(
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 46.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.container)
-                    .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .widthIn(max = 342.dp)
+                    .dialogPlate()
+                    .padding(18.dp)
             ) {
-                if (text.isEmpty()) Txt("输入关键词", size = 14.sp, color = colors.onSurfaceVariant)
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus)
-                )
+                DialogHead("搜索帖子", onCancel)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(46.dp)
+                            .dialogInput(RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (text.isEmpty()) {
+                            Txt("搜索帖子、作者、关键词", size = 14.sp, color = colors.onSurfaceVariant)
+                        }
+                        BasicTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
+                            cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { submit(text) }),
+                            modifier = Modifier.fillMaxWidth().focusRequester(focus)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier
+                            .height(46.dp)
+                            .width(68.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.accent)
+                            .lightPress { submit(text) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Txt("搜索", size = 15.sp, weight = FontWeight.SemiBold, color = colors.onAccent)
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Txt("搜索历史", size = 12.sp, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.weight(1f))
+                    Txt(
+                        if (history.isEmpty()) "0 条" else "共 ${history.size} 条 · 自动换行",
+                        size = 11.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                if (history.isEmpty()) {
+                    Txt("还没有搜索记录，输入关键词开始。", size = 12.sp, color = colors.onSurfaceVariant)
+                } else {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 172.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            history.forEach { q ->
+                                SearchHistoryChip(q, { submit(it) }, onDeleteHistory)
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(colors.accent.copy(alpha = 0.7f))
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Txt("点关键词直接搜索，点 × 只删除这一条", size = 11.sp, color = colors.onSurfaceVariant)
+                }
             }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                Pill("搜索", {
-                    if (text.isNotBlank()) onSearch(text.trim())
-                }, primary = true)
+        }
+    }
+}
+
+@Composable
+private fun SearchHistoryChip(
+    text: String,
+    onSearch: (String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    Row(
+        Modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.onSurface.copy(alpha = 0.055f))
+            .clickable { onSearch(text) }
+            .padding(start = 11.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Txt(
+            text,
+            modifier = Modifier.widthIn(max = 180.dp),
+            size = 12.sp,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(4.dp))
+        Box(
+            Modifier.size(32.dp).clip(CircleShape).clickable { onDelete(text) },
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.onSurface.copy(alpha = 0.045f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Txt("×", size = 13.sp, color = colors.onSurfaceVariant)
             }
         }
     }
@@ -888,6 +1043,7 @@ fun AppUi(
     onRefresh: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     searchHistory: List<String> = emptyList(),
+    onDeleteSearchHistory: (String) -> Unit = {},
     onThumbNeeded: (ThreadItem) -> Unit = {},
     onOpenSite: () -> Unit = {},
     onAvatar: () -> Unit = {},
@@ -1097,7 +1253,11 @@ fun AppUi(
     Box(Modifier.fillMaxSize().background(colors.background)) {
         val barH = WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + 56.dp
         // 列表页让内容从顶栏下方穿过，顶栏才能采到模糊源
-        CompositionLocalProvider(LocalBarInset provides barH) {
+        CompositionLocalProvider(
+            LocalBarInset provides barH,
+            LocalDialogBlur provides menuBlur,
+            LocalDialogBlurEnabled provides blurBg
+        ) {
         Box(Modifier.fillMaxSize()) {
             @Composable
             fun BoxScope.HomeChrome(source: PageBlur) {
@@ -1282,7 +1442,7 @@ fun AppUi(
                         ),
                         CircleShape
                     )
-                    .lightPress { onOpenSearch() },
+                    .lightPress { searchOpen = true; onOpenSearch() },
                 contentAlignment = Alignment.Center
             ) {
                 IconImg(CouiIcons.Outlined.Search, 24.dp, colors.onAccent)
@@ -1531,6 +1691,12 @@ fun AppUi(
                                 ScenePage(forum) {
                                 val ui = statusOf(forum.url)
                                 val emptyList = forumPage?.threads.isNullOrEmpty()
+                                val visibleThreads = forumPage?.threads?.count {
+                                    !ContentPrefs.hit(it.title, blockedWords)
+                                } ?: 0
+                                val searchEmpty = forum.url.contains("search.php") &&
+                                    !ui.loading && !ui.refreshing &&
+                                    forumPage != null && visibleThreads == 0
                                 when {
                                     ui.error != null -> ErrorView(
                                         ui.error, onRetry, onDump, onLogin,
@@ -1543,6 +1709,14 @@ fun AppUi(
                                     ui.needLogin && emptyList ->
                                         LoginPromptView(onLogin)
                                     ui.loading && emptyList -> ForumListSkeleton()
+                                    searchEmpty -> SearchEmptyView(
+                                        query = forum.title.removePrefix("搜索：").trim(),
+                                        onRetry = {
+                                            searchOpen = true
+                                            onOpenSearch()
+                                        },
+                                        onBack = onBack
+                                    )
                                     else -> ForumView(
                                         forumPage, ui.loading, onOpenThread, onLoad, currentUrl, onImage, forumListState,
                                         ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
@@ -1776,6 +1950,8 @@ fun AppUi(
 
         if (searchOpen && !inHistorySelection) {
             SearchDialog(
+                history = searchHistory,
+                onDeleteHistory = onDeleteSearchHistory,
                 onCancel = { searchOpen = false },
                 onSearch = {
                     searchOpen = false
@@ -2284,13 +2460,14 @@ private fun IconBrowser() {
     }
 }
 
+/** 左上返回统一使用输入区同款半透明圆底，页面和弹窗保持同一层玻璃。 */
 @Composable
 private fun CircleBtn(icon: ImageVector, onClick: () -> Unit) {
     val colors = CouiTheme.colorScheme
     Box(
         Modifier
             .size(40.dp)
-            .then(glassModifier(CircleShape))
+            .dialogInput(CircleShape)
             .lightPress(onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -2628,6 +2805,10 @@ private fun ErrorView(
 }
 
 internal val LocalBarInset = compositionLocalOf { 0.dp }
+
+/** 弹窗面板、输入区共用的当前页模糊源；页面切换时由根布局更新。 */
+private val LocalDialogBlur = compositionLocalOf<PageBlur?> { null }
+private val LocalDialogBlurEnabled = compositionLocalOf { true }
 
 /**
  * 一页自己的模糊源。页面之间不能共用，否则后打开的页会画出上一页。
@@ -3379,6 +3560,54 @@ private fun ForumView(
     }
 }
 
+/** 搜索结果为空：给关键词一个明确的落点，不再留白。 */
+@Composable
+private fun SearchEmptyView(query: String, onRetry: () -> Unit, onBack: () -> Unit) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(start = 32.dp, end = 32.dp, top = LocalBarInset.current + 32.dp, bottom = 96.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.weight(0.32f))
+        Box(
+            Modifier
+                .size(72.dp)
+                .clip(CircleShape)
+                .background(colors.onSurface.copy(alpha = 0.05f)),
+            contentAlignment = Alignment.Center
+        ) {
+            IconImg(CouiIcons.Outlined.Search, 30.dp, colors.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(16.dp))
+        Txt("没有找到相关帖子", size = 20.sp, weight = FontWeight.Bold, color = colors.onSurface)
+        Spacer(Modifier.height(8.dp))
+        if (query.isNotBlank()) {
+            Txt(
+                "“$query”没有匹配到结果。",
+                size = 13.sp,
+                color = colors.onSurfaceVariant,
+                align = TextAlign.Center
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Txt(
+            "换个关键词试试，或检查是不是被屏蔽词隐藏了。",
+            size = 12.sp,
+            color = colors.onSurfaceVariant,
+            align = TextAlign.Center,
+            lineHeight = 1.55f
+        )
+        Spacer(Modifier.height(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("重新搜索", onRetry, primary = true)
+            Pill("返回", onBack, primary = false)
+        }
+        Spacer(Modifier.weight(0.42f))
+    }
+}
+
 /** 下拉距离来自列表位移，圆圈只是跟着这段位移走。 */
 private fun rubberPull(current: Float, delta: Float, max: Float): Float {
     val t = (current / max).coerceIn(0f, 1f)
@@ -3809,8 +4038,7 @@ private fun ReplyDialog(submitting: Boolean, onCancel: () -> Unit, onSend: (Stri
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.background)
+                .dialogPlate()
                 .padding(18.dp)
         ) {
             DialogHead("回复", onCancel)
@@ -3819,8 +4047,7 @@ private fun ReplyDialog(submitting: Boolean, onCancel: () -> Unit, onSend: (Stri
                 Modifier
                     .fillMaxWidth()
                     .height(168.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.container)
+                    .dialogInput(RoundedCornerShape(14.dp))
                     .padding(12.dp)
             ) {
                 if (text.isEmpty()) {
@@ -3876,8 +4103,7 @@ private fun RateDialog(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.background)
+                .dialogPlate()
                 .padding(18.dp)
                 .verticalScroll(rememberScrollState())
         ) {
@@ -3898,8 +4124,7 @@ private fun RateDialog(
                 Modifier
                     .fillMaxWidth()
                     .height(96.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.container)
+                    .dialogInput(RoundedCornerShape(14.dp))
                     .padding(12.dp)
             ) {
                 if (reason.isEmpty()) Txt("评分理由（可留空）", size = 14.sp, color = colors.onSurfaceVariant)
@@ -4057,7 +4282,7 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                     .padding(8.dp)
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.5f))
+                    .background(Color.Black.copy(alpha = 0.46f))
                     .clickable { onClose() },
                 contentAlignment = Alignment.Center
             ) { IconImg(CouiIcons.Filled.Back, 18.dp, Color.White) }
@@ -4934,8 +5159,7 @@ private fun SettingsView(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(colors.surface)
+                    .dialogPlate()
                     .padding(18.dp)
             ) {
                 DialogHead("清除全部缓存", { clearAsk = false })
@@ -5256,8 +5480,7 @@ private fun FileTextDialog(title: String, text: String, onOpen: (String) -> Unit
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
         ) {
             // 统一规范：窗口左上角返回箭头（不再用右上角叉）
@@ -5481,8 +5704,7 @@ private fun AttachInfoDialog(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(18.dp)
         ) {
             DialogHead("下载附件", onCancel)
@@ -5533,8 +5755,7 @@ private fun AttachBuyDialog(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(18.dp)
         ) {
             DialogHead("购买附件", { if (!busy) onCancel() })
@@ -5602,8 +5823,7 @@ private fun AccountDialog(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(vertical = 14.dp)
         ) {
             DialogHead(
@@ -5702,8 +5922,7 @@ private fun ContentPrefDialog(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(vertical = 14.dp)
         ) {
             DialogHead(
@@ -5720,8 +5939,7 @@ private fun ContentPrefDialog(
                         .padding(horizontal = 18.dp)
                         .fillMaxWidth()
                         .height(128.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.container)
+                        .dialogInput(RoundedCornerShape(14.dp))
                         .padding(12.dp)
                 ) {
                     if (text.isEmpty()) {
@@ -5840,8 +6058,7 @@ private fun TitlePickDialog(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(14.dp)
         ) {
             DialogHead(
@@ -6041,8 +6258,7 @@ private fun ChangelogDialog(releases: List<Changelog.Release>, onClose: () -> Un
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(vertical = 14.dp)
         ) {
             DialogHead(
@@ -6070,8 +6286,7 @@ private fun FirstRunNoticeDialog(onDismiss: () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(vertical = 14.dp)
         ) {
             DialogHead(
@@ -6116,8 +6331,7 @@ private fun UpgradeLogDialog(releases: List<Changelog.Release>, onDismiss: () ->
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(colors.surface)
+                .dialogPlate()
                 .padding(vertical = 14.dp)
         ) {
             DialogHead(

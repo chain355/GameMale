@@ -19,6 +19,17 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.3.0",
+            features = listOf(
+                "搜索改为在首页原地弹出，打开即自动弹出键盘",
+                "搜索历史支持点关键词直接搜索、逐条删除",
+                "搜索无结果时显示空状态，可重新搜索或返回"
+            ),
+            changes = listOf(
+                "所有弹窗改用磨砂底板，输入区和页面左上角返回按钮改为半透明"
+            )
+        ),
+        Release(
             "5.2.4",
             changes = listOf(
                 "抽卡奖励提示只显示获得的血液数量，不再列出抽卡时间、消耗与卡片等级",

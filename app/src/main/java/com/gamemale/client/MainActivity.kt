@@ -431,6 +431,7 @@ class MainActivity : ComponentActivity() {
                     onRefresh = { refreshCurrentForum() },
                     onOpenSearch = { openSearch() },
                     searchHistory = searchHistory,
+                    onDeleteSearchHistory = { q -> removeSearchHistory(q) },
                     onThumbNeeded = { t -> ensureThumb(t) },
                     onLogin = { openLogin() },
                     onOpenSite = { openInBrowser(SITE + "forum.php") },
@@ -1383,8 +1384,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openSearch() {
-        if (routes.top is AppRoute.Search) return
-        routes.push(AppRoute.Search)
+        // 搜索输入在首页原地弹窗，不再压一条全屏路由。
         loadSearchHistory()
     }
 
@@ -1396,6 +1396,16 @@ class MainActivity : ComponentActivity() {
     private fun pushSearchHistory(q: String) {
         val list = (listOf(q) + searchHistory.filter { it != q }).take(12)
         searchHistory = list
+        saveSearchHistory(list)
+    }
+
+    private fun removeSearchHistory(q: String) {
+        val list = searchHistory.filter { it != q }
+        searchHistory = list
+        saveSearchHistory(list)
+    }
+
+    private fun saveSearchHistory(list: List<String>) {
         getSharedPreferences("gm", MODE_PRIVATE).edit()
             .putString("searchHistory", list.joinToString("\n")).commit()
     }
@@ -1416,9 +1426,9 @@ class MainActivity : ComponentActivity() {
         if (top is AppRoute.Forum && top.url.contains("search.php")) {
             routes.replaceTop(AppRoute.Forum(url, title))
         } else if (top is AppRoute.Search) {
-            routes.push(AppRoute.Forum(url, title))
+            // 旧版本恢复出来的全屏搜索页：直接用结果页替换，不再叠一层。
+            routes.replaceTop(AppRoute.Forum(url, title))
         } else {
-            routes.push(AppRoute.Search)
             routes.push(AppRoute.Forum(url, title))
         }
         threadPage = null
