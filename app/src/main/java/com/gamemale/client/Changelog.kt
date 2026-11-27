@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.3.1",
+            changes = listOf(
+                "所有弹窗支持点弹窗外空白关闭",
+                "弹窗模糊统一为首页底栏、每日任务提示条同款"
+            )
+        ),
+        Release(
             "5.3.0",
             features = listOf(
                 "搜索改为在首页原地弹出，打开即自动弹出键盘",

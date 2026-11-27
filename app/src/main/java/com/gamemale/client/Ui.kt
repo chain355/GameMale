@@ -303,6 +303,16 @@ private fun Modifier.dialogInput(shape: Shape = RoundedCornerShape(14.dp)): Modi
         )
 }
 
+/** 统一弹窗：背景不压暗，点弹窗外任意空白都能关闭。 */
+@Composable
+private fun AppDialog(
+    onDismissRequest: () -> Unit,
+    properties: DialogProperties = DialogProperties(dismissOnClickOutside = true, scrimAlpha = 0f),
+    content: @Composable () -> Unit
+) {
+    Dialog(onDismissRequest = onDismissRequest, properties = properties, content = content)
+}
+
 /**
  * COUI 风格的按压反馈：
  * - 光纹跟随手指移动（不是只亮在按下的那一点）
@@ -696,19 +706,33 @@ private fun SearchDialog(
         delay(60)
         keyboard?.show()
     }
-    Dialog(
+    AppDialog(
         onDismissRequest = onCancel,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = true,
+            scrimAlpha = 0f
+        )
     ) {
         Box(
-            Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { onCancel() },
             contentAlignment = Alignment.Center
         ) {
+            Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
             Column(
                 Modifier
                     .fillMaxWidth()
                     .widthIn(max = 342.dp)
                     .dialogPlate()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) {}
                     .padding(18.dp)
             ) {
                 DialogHead("搜索帖子", onCancel)
@@ -791,6 +815,7 @@ private fun SearchDialog(
                     Spacer(Modifier.width(6.dp))
                     Txt("点关键词直接搜索，点 × 只删除这一条", size = 11.sp, color = colors.onSurfaceVariant)
                 }
+            }
             }
         }
     }
@@ -2241,12 +2266,18 @@ private fun AvatarMenu(
                     .frost(
                         source,
                         blur && source != null,
-                        radius = 26f,
-                        tint = colors.container.copy(alpha = 0.72f),
+                        radius = 30f,
+                        tint = colors.container.copy(alpha = 0.66f),
                         fallback = colors.container,
                         tileMode = TileMode.Clamp
                     )
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(30.dp))
+                    .border(
+                        1.dp,
+                        Brush.linearGradient(
+                            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f))
+                        ),
+                        RoundedCornerShape(30.dp)
+                    )
                     .drawBehind {
                         if (dragState.inside && dragState.hover >= 0 && dragState.pointerY > 0f) {
                             val padX = 6.dp.toPx()
@@ -4034,7 +4065,7 @@ private fun ReplyDialog(submitting: Boolean, onCancel: () -> Unit, onSend: (Stri
         runCatching { focus.requestFocus() }
         keyboard?.show()
     }
-    Dialog(onDismissRequest = onCancel) {
+    AppDialog(onDismissRequest = onCancel) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -4099,7 +4130,7 @@ private fun RateDialog(
         runCatching { focus.requestFocus() }
         keyboard?.show()
     }
-    Dialog(onDismissRequest = onCancel) {
+    AppDialog(onDismissRequest = onCancel) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -5155,7 +5186,7 @@ private fun SettingsView(
     }
 
     if (clearAsk) {
-        Dialog(onDismissRequest = { clearAsk = false }) {
+        AppDialog(onDismissRequest = { clearAsk = false }) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -5476,7 +5507,7 @@ private fun SelectableLinkText(text: String, size: androidx.compose.ui.unit.Text
 @Composable
 private fun FileTextDialog(title: String, text: String, onOpen: (String) -> Unit, onClose: () -> Unit) {
     val colors = CouiTheme.colorScheme
-    Dialog(onDismissRequest = onClose) {
+    AppDialog(onDismissRequest = onClose) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -5700,7 +5731,7 @@ private fun AttachInfoDialog(
     onCancel: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    Dialog(onDismissRequest = onCancel) {
+    AppDialog(onDismissRequest = onCancel) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -5751,7 +5782,7 @@ private fun AttachBuyDialog(
     onCancel: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    androidx.compose.ui.window.Dialog(onDismissRequest = { if (!busy) onCancel() }) {
+    AppDialog(onDismissRequest = { if (!busy) onCancel() }) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -5819,7 +5850,7 @@ private fun AccountDialog(
     onClose: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+    AppDialog(onDismissRequest = onClose) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -5918,7 +5949,7 @@ private fun ContentPrefDialog(
             keyboard?.show()
         }
     }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+    AppDialog(onDismissRequest = onClose) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -6054,7 +6085,7 @@ private fun TitlePickDialog(
     var selected by remember(title) { mutableStateOf<Set<String>>(emptySet()) }
     val enabled = selected.isNotEmpty()
 
-    Dialog(onDismissRequest = onClose) {
+    AppDialog(onDismissRequest = onClose) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -6254,7 +6285,7 @@ private fun TitlePickAction(
 @Composable
 private fun ChangelogDialog(releases: List<Changelog.Release>, onClose: () -> Unit) {
     val colors = CouiTheme.colorScheme
-    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+    AppDialog(onDismissRequest = onClose) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -6282,7 +6313,7 @@ private fun ChangelogDialog(releases: List<Changelog.Release>, onClose: () -> Un
 @Composable
 private fun FirstRunNoticeDialog(onDismiss: () -> Unit) {
     val colors = CouiTheme.colorScheme
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -6327,7 +6358,7 @@ private fun NoticeLine(text: String) {
 @Composable
 private fun UpgradeLogDialog(releases: List<Changelog.Release>, onDismiss: () -> Unit) {
     val colors = CouiTheme.colorScheme
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+    AppDialog(onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
