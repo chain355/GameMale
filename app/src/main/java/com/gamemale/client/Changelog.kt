@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.1",
+            changes = listOf(
+                "修复设置页点击上下箭头闪退"
+            )
+        ),
+        Release(
             "5.4.0",
             changes = listOf(
                 "设置页分段按钮改为当前值加箭头，点开直接选择",
