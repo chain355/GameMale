@@ -1159,25 +1159,44 @@ class MainActivity : ComponentActivity() {
      */
     private fun openInBrowser(url: String) {
         val uri = Uri.parse(url)
-        val base = Intent(Intent.ACTION_VIEW, uri)
+        // 本 App 只声明了 https 的 App Link，用 http 探测不会命中自己；
+        // 找到默认浏览器后，再把原始 https 链接交给它，避免中途跳一次 http。
+        val probeUri = if (uri.scheme?.equals("https", true) == true) {
+            uri.buildUpon().scheme("http").build()
+        } else {
+            uri
+        }
+        fun view(target: Uri, pkg: String? = null): Intent {
+            return Intent(Intent.ACTION_VIEW, target).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                if (pkg != null) setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
         fun open(pkg: String): Boolean {
-            val i = Intent(Intent.ACTION_VIEW, uri)
-                .setPackage(pkg)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            return runCatching { startActivity(i) }.isSuccess
+            return runCatching { startActivity(view(uri, pkg)) }.isSuccess
         }
 
-        // 1) 系统当前默认处理者（FV 悬浮球这类可能不声明 BROWSABLE，先认它）
-        val def = packageManager.resolveActivity(base, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        val probe = view(probeUri)
+        val def = packageManager.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
         val defPkg = def?.activityInfo?.packageName
-        Diag.log("browser", "default=" + defPkg + " candidates开始")
+        val candidates = packageManager.queryIntentActivities(probe, 0)
+            .map { it.activityInfo.packageName }
+            .filter { it != packageName }
+            .distinct()
+        Diag.log("browser", "default=" + defPkg + " candidates=" + candidates.joinToString(","))
+        // 1) 默认浏览器：直接打开原始 https，不再弹系统面板
         if (defPkg != null && defPkg != packageName && open(defPkg)) return
+        // 2) 没有默认但有唯一候选，直接交给它
+        if (candidates.size == 1 && open(candidates[0])) return
 
-        // 2) 让系统弹选择器，并把自己排除掉
-        val self = ComponentName(packageName, MainActivity::class.java.name)
-        val chooser = Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "选择浏览器")
+        // 3) 多浏览器或无默认时，只列浏览器，不列自己
+        val chooser = Intent.createChooser(view(probeUri), "选择浏览器")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(self))
+            .putExtra(
+                Intent.EXTRA_EXCLUDE_COMPONENTS,
+                arrayOf(ComponentName(packageName, MainActivity::class.java.name))
+            )
         if (runCatching { startActivity(chooser) }.isSuccess) return
         toast("没能调起浏览器，请检查默认应用设置")
     }

@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.4",
+            changes = listOf(
+                "用浏览器打开优先调用默认浏览器"
+            )
+        ),
+        Release(
             "5.4.3",
             changes = listOf(
                 "字体大小菜单按各项字号直接预览"
