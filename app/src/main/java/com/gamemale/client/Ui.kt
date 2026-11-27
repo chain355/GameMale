@@ -2718,36 +2718,151 @@ private fun DailyMarkCross(color: Color) {
     }
 }
 
-/** 等宽分段按钮：一排选项按屏幕宽度均分，窄屏也不会把最后一项挤出屏幕 */
+/** COUI alpha11 未暴露 Popup 图标，按 coui_pop_up_next 的原始几何复刻上下双箭头 */
 @Composable
-private fun SegBtn(text: String, on: Boolean, onClick: () -> Unit) {
+private fun IconPopup(tint: Color) {
+    Canvas(Modifier.size(width = 14.dp, height = 24.dp)) {
+        val sw = 1.4.dp.toPx()
+        val x = size.width / 14f
+        val y = size.height / 24f
+        fun chevron(up: Boolean) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                if (up) {
+                    moveTo(4.199f * x, 10f * y)
+                    lineTo(8.328f * x, 5.413f * y)
+                    lineTo(9.071f * x, 5.413f * y)
+                    lineTo(13.199f * x, 10f * y)
+                } else {
+                    moveTo(13.199f * x, 14f * y)
+                    lineTo(9.071f * x, 18.587f * y)
+                    lineTo(8.328f * x, 18.587f * y)
+                    lineTo(4.199f * x, 14f * y)
+                }
+            }
+            drawPath(path, color = tint, style = Stroke(width = sw, cap = StrokeCap.Round))
+        }
+        chevron(up = true)
+        chevron(up = false)
+    }
+}
+
+/** 设置页选择行：当前值 + COUI 上下双箭头，点整行弹出磨砂选择菜单 */
+private data class SettingsMenuState(
+    val key: String,
+    val anchor: androidx.compose.ui.geometry.Rect,
+    val options: List<String>,
+    val selected: Int,
+    val onPick: (Int) -> Unit
+)
+
+@Composable
+private fun SettingsChoiceRow(
+    title: String,
+    value: String,
+    open: Boolean,
+    onOpen: (androidx.compose.ui.geometry.Rect) -> Unit
+) {
     val colors = CouiTheme.colorScheme
-    Box(
+    var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (on) colors.accent else colors.container)
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        contentAlignment = Alignment.Center
+            .heightIn(min = 34.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .onGloballyPositioned { bounds = it.boundsInRoot() }
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) { if (bounds != androidx.compose.ui.geometry.Rect.Zero) onOpen(bounds) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Txt(
-            text,
-            size = 12.sp,
-            weight = FontWeight.Medium,
-            color = if (on) colors.onAccent else colors.onSurfaceVariant,
-            maxLines = 1
+        Txt(title, size = 14.sp, weight = FontWeight.Bold, color = colors.onSurface, modifier = Modifier.weight(1f))
+        Txt(value, size = 13.sp, color = colors.onSurfaceVariant, maxLines = 1)
+        Spacer(Modifier.width(6.dp))
+        IconPopup(
+            if (open) colors.accent else colors.onSurfaceVariant.copy(alpha = 0.42f)
         )
     }
 }
 
 @Composable
-private fun Pill(text: String, onClick: () -> Unit, primary: Boolean) {
+private fun SettingsChoiceMenu(
+    state: SettingsMenuState,
+    onDismiss: () -> Unit
+) {
     val colors = CouiTheme.colorScheme
+    val source = LocalDialogBlur.current
+    val blurEnabled = LocalDialogBlurEnabled.current
+    val shape = RoundedCornerShape(30.dp)
+    Column(
+        Modifier
+            .width(216.dp)
+            .shadow(24.dp, shape, clip = false)
+            .clip(shape)
+            .frost(
+                source,
+                blurEnabled && source != null,
+                radius = 30f,
+                tint = colors.container.copy(alpha = 0.66f),
+                fallback = colors.container,
+                tileMode = TileMode.Clamp
+            )
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f))
+                ),
+                shape
+            )
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) {}
+            .padding(vertical = 6.dp)
+    ) {
+        state.options.forEachIndexed { i, label ->
+            val selected = i == state.selected
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 0.dp)
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(if (selected) colors.accent.copy(alpha = 0.13f) else Color.Transparent)
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        state.onPick(i)
+                        onDismiss()
+                    }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Txt(
+                    label,
+                    size = 14.sp,
+                    weight = if (selected) FontWeight.SemiBold else null,
+                    color = if (selected) colors.accent else colors.onSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Pill(text: String, onClick: () -> Unit, primary: Boolean, tonal: Boolean = false) {
+    val colors = CouiTheme.colorScheme
+    val bg = when {
+        primary -> colors.accent
+        tonal -> colors.onSurface.copy(alpha = 0.13f)
+        else -> colors.container
+    }
     Box(
         Modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(if (primary) colors.accent else colors.container)
+            .background(bg)
             .lightPress(onClick)
             .padding(horizontal = 14.dp, vertical = 7.dp)
     ) {
@@ -4928,16 +5043,56 @@ private fun SettingsView(
         Spacer(Modifier.height(10.dp))
     }
 
-    @Composable
-    fun choices(options: List<Pair<String, Boolean>>, onPick: (Int) -> Unit) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-            options.forEachIndexed { i, (label, on) ->
-                Pill(label, { onPick(i) }, primary = on)
-            }
-        }
+    var clearAsk by remember { mutableStateOf(false) }
+    var menuState by remember { mutableStateOf<SettingsMenuState?>(null) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    androidx.activity.compose.BackHandler(enabled = menuState != null) { menuState = null }
+
+    fun openChoices(
+        key: String,
+        anchor: androidx.compose.ui.geometry.Rect,
+        options: List<String>,
+        selected: Int,
+        onPick: (Int) -> Unit
+    ) {
+        menuState = SettingsMenuState(key, anchor, options, selected, onPick)
     }
 
-    var clearAsk by remember { mutableStateOf(false) }
+    @Composable
+    fun choiceSection(
+        title: String,
+        value: String,
+        options: List<String>,
+        selected: Int,
+        desc: String? = null,
+        onPick: (Int) -> Unit
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(colors.card)
+                .padding(14.dp)
+        ) {
+            SettingsChoiceRow(
+                title = title,
+                value = value,
+                open = menuState?.key == title
+            ) { anchor -> openChoices(title, anchor, options, selected, onPick) }
+            if (!desc.isNullOrBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Txt(desc, size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.5f)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { rootOrigin = it.positionInRoot() }
+            .onSizeChanged { rootSize = it }
+    ) {
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp + LocalBarInset.current, bottom = 100.dp),
@@ -5037,34 +5192,34 @@ private fun SettingsView(
             }
         }
         item {
-            section("界面风格") {
-                choices(
-                    listOf("COUI 模糊背景" to blurBg, "经典纯色" to !blurBg)
-                ) { i -> onSetBlurBg(i == 0) }
-                Spacer(Modifier.height(6.dp))
-                Txt(
-                    "模糊背景需要页面正文作为采样源，开销略高；卡顿时可切回经典纯色。",
-                    size = 11.sp,
-                    color = colors.onSurfaceVariant
-                )
-            }
+            choiceSection(
+                title = "界面风格",
+                value = if (blurBg) "COUI 模糊背景" else "经典纯色",
+                options = listOf("COUI 模糊背景", "经典纯色"),
+                selected = if (blurBg) 0 else 1,
+                desc = "模糊背景需要页面正文作为采样源，开销略高；卡顿时可切回经典纯色。"
+            ) { i -> onSetBlurBg(i == 0) }
         }
         item {
-            section("字体大小") {
-                val scales = listOf(1.0f to "标准", 1.12f to "较大", 1.24f to "大", 1.36f to "特大")
-                choices(scales.map { it.second to (kotlin.math.abs(fontScale - it.first) < 0.02f) }) { i ->
-                    onSetFontScale(scales[i].first)
-                }
-                Spacer(Modifier.height(6.dp))
-                Txt("调大后正文、标题、按钮文字会一起放大。", size = 11.sp, color = colors.onSurfaceVariant)
-            }
+            val scales = listOf(1.0f to "标准", 1.12f to "较大", 1.24f to "大", 1.36f to "特大")
+            val selected = scales.indexOfFirst { kotlin.math.abs(fontScale - it.first) < 0.02f }.coerceAtLeast(0)
+            choiceSection(
+                title = "字体大小",
+                value = scales[selected].second,
+                options = scales.map { it.second },
+                selected = selected,
+                desc = "调大后正文、标题、按钮文字会一起放大。"
+            ) { i -> onSetFontScale(scales[i].first) }
         }
         item {
-            section("深色模式") {
-                choices(listOf("跟随系统" to (themeMode == 0), "深色" to (themeMode == 1), "浅色" to (themeMode == 2))) {
-                    onSetThemeMode(it)
-                }
-            }
+            val options = listOf("跟随系统", "深色", "浅色")
+            val selected = themeMode.coerceIn(0, 2)
+            choiceSection(
+                title = "深色模式",
+                value = options[selected],
+                options = options,
+                selected = selected
+            ) { onSetThemeMode(it) }
         }
         item {
             section("附件管理") {
@@ -5112,18 +5267,19 @@ private fun SettingsView(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Txt("存储上限", size = 12.sp, color = colors.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
                 val limits = listOf(100, 300, 500, 1000)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    limits.forEach { mb ->
-                        Box(Modifier.weight(1f)) {
-                            SegBtn("$mb MB", cacheMb == mb) { onSetCacheMb(mb) }
-                        }
+                val selected = limits.indexOf(cacheMb).coerceAtLeast(0)
+                SettingsChoiceRow(
+                    title = "存储上限",
+                    value = "${limits[selected]} MB",
+                    open = menuState?.key == "存储上限"
+                ) { anchor ->
+                    openChoices("存储上限", anchor, limits.map { "$it MB" }, selected) { i ->
+                        onSetCacheMb(limits[i])
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Pill("清除全部缓存", { clearAsk = true }, primary = false)
+                Pill("清除全部缓存", { clearAsk = true }, primary = false, tonal = true)
                 Spacer(Modifier.height(4.dp))
                 Txt(
                     "帖子缓存、正文图片、预览图、列表快照、浏览记录都算在已用容量里；附件同样计入。清理时会连已下载附件一起删除，点按钮后会再确认一次。浏览记录本身请在浏览记录页「清空」。",
@@ -5131,7 +5287,7 @@ private fun SettingsView(
                     color = colors.onSurfaceVariant
                 )
                 Spacer(Modifier.height(8.dp))
-                Pill("导出诊断日志", onExportLogs, primary = false)
+                Pill("导出诊断日志", onExportLogs, primary = false, tonal = true)
                 Spacer(Modifier.height(4.dp))
                 Txt(
                     "遇到加载异常时点这里，把日志发给我排查；日志只记录请求地址、耗时和解析结果，不含账号密码。",
@@ -5183,21 +5339,48 @@ private fun SettingsView(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                Pill("访问站点", { onExternal("https://www.gamemale.com/") }, primary = false)
+                Pill("访问站点", { onExternal("https://www.gamemale.com/") }, primary = false, tonal = true)
                 Spacer(Modifier.height(8.dp))
                 Pill("开源地址 · chain355/GameMale",
                     { onExternal("https://github.com/chain355/GameMale") }, primary = true)
-                Spacer(Modifier.height(6.dp))
-                Txt(
-                    "github.com/chain355/GameMale",
-                    size = 12.sp,
-                    color = colors.accent,
-                    modifier = Modifier.clickable { onExternal("https://github.com/chain355/GameMale") }
-                )
                 Spacer(Modifier.height(12.dp))
-                Pill("更新日志", onOpenChangelog, primary = false)
+                Pill("更新日志", onOpenChangelog, primary = false, tonal = true)
             }
         }
+    }
+
+    menuState?.let { state ->
+        val density = LocalDensity.current
+        val gap = with(density) { 8.dp.roundToPx() }
+        val menuWidth = with(density) { 216.dp.roundToPx() }
+        val menuHeight = with(density) { (state.options.size * 46 + 12).dp.roundToPx() }
+        val maxX = (rootSize.width - menuWidth - gap).coerceAtLeast(gap).toFloat()
+        val x = (state.anchor.right - rootOrigin.x - menuWidth).coerceIn(gap.toFloat(), maxX)
+        val below = state.anchor.bottom - rootOrigin.y + gap
+        val maxY = rootSize.height.toFloat() - menuHeight - gap
+        val y = if (below + menuHeight <= maxY) {
+            below
+        } else {
+            (state.anchor.top - rootOrigin.y - menuHeight - gap).coerceAtLeast(gap.toFloat())
+        }
+        // 透明遮罩：点菜单外空白收起，不复刻压暗，和头像菜单同一套层级
+        Box(
+            Modifier
+                .fillMaxSize()
+                .zIndex(4f)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { menuState = null }
+        )
+        Box(
+            Modifier
+                .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                .zIndex(5f)
+        ) {
+            SettingsChoiceMenu(state) { menuState = null }
+        }
+    }
     }
 
     if (clearAsk) {

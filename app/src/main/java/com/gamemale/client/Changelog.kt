@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.0",
+            changes = listOf(
+                "设置页分段按钮改为当前值加箭头，点开直接选择",
+                "设置页操作按钮背景加深，开源地址下方重复链接移除"
+            )
+        ),
+        Release(
             "5.3.3",
             changes = listOf("搜索弹窗的背景压暗延伸到状态栏")
         ),
