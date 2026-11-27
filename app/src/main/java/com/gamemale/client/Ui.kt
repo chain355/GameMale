@@ -303,11 +303,11 @@ private fun Modifier.dialogInput(shape: Shape = RoundedCornerShape(14.dp)): Modi
         )
 }
 
-/** 统一弹窗：背景不压暗，点弹窗外任意空白都能关闭。 */
+/** 标准弹窗：背景统一加 32% 遮罩；遮罩仍承担点外部关闭。 */
 @Composable
 private fun AppDialog(
     onDismissRequest: () -> Unit,
-    properties: DialogProperties = DialogProperties(dismissOnClickOutside = true, scrimAlpha = 0f),
+    properties: DialogProperties = DialogProperties(dismissOnClickOutside = true, scrimAlpha = 0.32f),
     content: @Composable () -> Unit
 ) {
     Dialog(onDismissRequest = onDismissRequest, properties = properties, content = content)
@@ -717,6 +717,7 @@ private fun SearchDialog(
         Box(
             Modifier
                 .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.32f))
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null
@@ -2221,6 +2222,11 @@ private fun AvatarMenu(
     blur: Boolean = false
 ) {
     val colors = CouiTheme.colorScheme
+    val pressColor = if (colors.onSurface.luminance() > 0.5f) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        colors.onSurface.copy(alpha = 0.13f)
+    }
     val dragState = remember { PressDragState() }
     dragState.onCommit = { idx ->
         onDismiss()
@@ -2285,7 +2291,7 @@ private fun AvatarMenu(
                             val top = (dragState.pointerY - dragState.panel.top - 23.dp.toPx())
                                 .coerceIn(6.dp.toPx(), size.height - 52.dp.toPx())
                             drawRoundRect(
-                                color = Color.White.copy(alpha = 0.12f),
+                                color = pressColor,
                                 topLeft = androidx.compose.ui.geometry.Offset(padX, top),
                                 size = androidx.compose.ui.geometry.Size(size.width - padX * 2f, 46.dp.toPx()),
                                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx())
@@ -2337,7 +2343,7 @@ private fun AvatarMenu(
                         val localTop = (dragState.pointerY - dragState.panel.top - 23.dp.toPx())
                             .coerceIn(6.dp.toPx(), dragState.panel.height - 52.dp.toPx())
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.14f),
+                            color = pressColor,
                             topLeft = androidx.compose.ui.geometry.Offset(
                                 dragState.panel.left + padX, dragState.panel.top + localTop
                             ),

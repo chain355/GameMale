@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.3.2",
+            changes = listOf(
+                "头像菜单按压态改为半透明浅灰",
+                "标准弹窗展示时压暗背景，点外部仍可关闭"
+            )
+        ),
+        Release(
             "5.3.1",
             changes = listOf(
                 "所有弹窗支持点弹窗外空白关闭",
