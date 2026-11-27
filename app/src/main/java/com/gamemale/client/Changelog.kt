@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.3",
+            changes = listOf(
+                "字体大小菜单按各项字号直接预览"
+            )
+        ),
+        Release(
             "5.4.2",
             changes = listOf(
                 "设置页箭头菜单与头像菜单统一动效和按压拖动",

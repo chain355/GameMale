@@ -2770,7 +2770,9 @@ private data class SettingsMenuState(
     val anchor: androidx.compose.ui.geometry.Rect,
     val options: List<String>,
     val selected: Int,
-    val onPick: (Int) -> Unit
+    val onPick: (Int) -> Unit,
+    /** 字体大小菜单用：每项按对应的全局字号倍率渲染，其余菜单为 null */
+    val labelScales: List<Float>? = null
 )
 
 @Composable
@@ -2812,6 +2814,7 @@ private fun SettingsChoiceMenu(
     blur: Boolean
 ) {
     val colors = CouiTheme.colorScheme
+    val density = LocalDensity.current
     val pressColor = if (colors.onSurface.luminance() > 0.5f) {
         Color.White.copy(alpha = 0.12f)
     } else {
@@ -2873,9 +2876,15 @@ private fun SettingsChoiceMenu(
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
+                val labelScale = state.labelScales?.getOrNull(i)
                 Txt(
                     label,
-                    size = 14.sp,
+                    size = if (labelScale != null) {
+                        // 目标字号按 dp 换算成 sp，抵消当前全局 fontScale，保证预览就是最终大小
+                        with(density) { (14.dp * labelScale).toSp() }
+                    } else {
+                        14.sp
+                    },
                     weight = if (selected) FontWeight.SemiBold else null,
                     color = if (selected) colors.accent else colors.onSurface
                 )
@@ -5207,6 +5216,7 @@ private fun SettingsView(
         options: List<String>,
         selected: Int,
         desc: String? = null,
+        labelScales: List<Float>? = null,
         onPick: (Int) -> Unit
     ) {
         Column(
@@ -5220,7 +5230,7 @@ private fun SettingsView(
                 title = title,
                 value = value,
                 open = false
-            ) { anchor -> onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick)) }
+            ) { anchor -> onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales)) }
             if (!desc.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Txt(desc, size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.5f)
@@ -5343,7 +5353,8 @@ private fun SettingsView(
                 value = scales[selected].second,
                 options = scales.map { it.second },
                 selected = selected,
-                desc = "调大后正文、标题、按钮文字会一起放大。"
+                desc = "调大后正文、标题、按钮文字会一起放大。",
+                labelScales = scales.map { it.first }
             ) { i -> onSetFontScale(scales[i].first) }
         }
         item {
@@ -5410,9 +5421,10 @@ private fun SettingsView(
                     open = false
                 ) { anchor ->
                     onOpenMenu(
-                        SettingsMenuState("存储上限", anchor, limits.map { "$it MB" }, selected) { i ->
-                            onSetCacheMb(limits[i])
-                        }
+                        SettingsMenuState(
+                            "存储上限", anchor, limits.map { "$it MB" }, selected,
+                            onPick = { i -> onSetCacheMb(limits[i]) }
+                        )
                     )
                 }
                 Spacer(Modifier.height(10.dp))
