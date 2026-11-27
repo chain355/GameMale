@@ -717,7 +717,6 @@ private fun SearchDialog(
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.32f))
                 .clickable(
                     interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                     indication = null
@@ -1975,6 +1974,16 @@ fun AppUi(
         if (busy && !rateOpen && !replyOpen) LoadingLayer("处理中…")
 
         if (searchOpen && !inHistorySelection) {
+            // Dialog 窗口不覆盖状态栏，遮罩放在页面根部，才能一直压暗到屏幕顶端
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { searchOpen = false }
+            )
             SearchDialog(
                 history = searchHistory,
                 onDeleteHistory = onDeleteSearchHistory,

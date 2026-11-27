@@ -19,6 +19,10 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.3.3",
+            changes = listOf("搜索弹窗的背景压暗延伸到状态栏")
+        ),
+        Release(
             "5.3.2",
             changes = listOf(
                 "头像菜单按压态改为半透明浅灰",
