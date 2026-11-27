@@ -20,7 +20,7 @@ class DailyRewardTest {
     }
 
     @Test
-    fun awardUsesLatestRecordAndNormalizesText() {
+    fun awardKeepsOnlyLatestBloodAmount() {
         val html = """
             <div id="myaward">
               <table>
@@ -31,19 +31,13 @@ class DailyRewardTest {
               </table>
             </div>
         """.trimIndent()
-        assertEquals(
-            "2026-11-21 00:33:22 用了 2 金币抽到 III 等卡片，积分奖励：5 血液",
-            DailyReward.latestAward(html)
-        )
+        assertEquals("5 血液", DailyReward.latestAward(html))
     }
 
     @Test
-    fun awardSupportsMultipleRewardCredits() {
+    fun awardIgnoresCoinsAndCardTier() {
         val html = """<p>2026-11-14 21:45:05 用了 （2 金币） 抽到 Ⅲ 等卡片 积分奖励：10 血液 2 金币</p>"""
-        assertEquals(
-            "2026-11-14 21:45:05 用了 2 金币抽到 Ⅲ 等卡片，积分奖励：10 血液 2 金币",
-            DailyReward.latestAward(html)
-        )
+        assertEquals("10 血液", DailyReward.latestAward(html))
     }
 
     @Test

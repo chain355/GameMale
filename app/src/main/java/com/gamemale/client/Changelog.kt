@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.2.4",
+            changes = listOf(
+                "抽卡奖励提示只显示获得的血液数量，不再列出抽卡时间、消耗与卡片等级",
+                "顶栏头像右侧留出间距，不再贴住屏幕边缘"
+            )
+        ),
+        Release(
             "5.2.3",
             changes = listOf(
                 "签到和抽卡改为底部可左右滑走的提示条，两行同时更新，不再弹窗等待",

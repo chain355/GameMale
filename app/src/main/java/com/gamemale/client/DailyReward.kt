@@ -15,24 +15,23 @@ object DailyReward {
     }
 
     /**
-     * 抽奖页「我的抽奖」最新一条记录：
+     * 抽奖页「我的抽奖」最新一条记录只取本次获得的血液数量：
      * “2026-11-14 21:45:05 用了 (2 金币) 抽到了 III 等卡片 / 积分奖励：10 血液”
+     * 返回 “10 血液”，不再展示时间、消耗与卡片等级。
      */
     fun latestAward(html: String?): String? {
         if (html.isNullOrBlank()) return null
         val text = runCatching { Jsoup.parse(html).text() }.getOrNull() ?: return null
         val flat = text.replace(Regex("\\s+"), " ").trim()
         val timeRe = Regex("\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2}")
-        val first = timeRe.find(flat) ?: return null
+        val first = timeRe.find(flat) ?: return bloodOf(flat)
         val next = timeRe.find(flat, first.range.last + 1)
         val end = next?.range?.first ?: minOf(flat.length, first.range.first + 240)
         val body = flat.substring(first.range.first, end).trim()
-        val m = Regex(
-            "(\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}:\\d{2})\\s*用了\\s*[（(]?\\s*(\\d+)\\s*金币\\s*[)）]?\\s*抽到(?:了)?\\s*(.*?)\\s*积分奖励\\s*[:：]\\s*([0-9]+\\s*[^\\d\\s]+(?:\\s+[0-9]+\\s*[^\\d\\s]+)*)"
-        ).find(body)
-        if (m != null) {
-            return "${m.groupValues[1]} 用了 ${m.groupValues[2]} 金币抽到 ${m.groupValues[3].trim()}，积分奖励：${m.groupValues[4].trim()}"
-        }
-        return body.takeIf { it.contains("抽到") || it.contains("积分奖励") }?.take(180)
+        return bloodOf(body) ?: bloodOf(flat)
     }
+
+    private fun bloodOf(text: String): String? =
+        Regex("积分奖励\\s*[:：]\\s*([0-9]+\\s*[^\\d\\s]+)")
+            .find(text)?.groupValues?.get(1)?.trim()
 }
