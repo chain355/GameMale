@@ -1229,7 +1229,10 @@ fun AppUi(
     var historyExitSignal by remember { mutableStateOf(0) }
     // 菜单盖在导航外面，采样当前页自己的模糊源
     var menuBlur by remember { mutableStateOf<PageBlur?>(null) }
-    var settingsMenu by remember { mutableStateOf<SettingsMenuState?>(null) }
+    val settingsMenuHost = remember { SettingsMenuHost() }
+    val openSettingsMenu = remember {
+        { m: SettingsMenuState -> settingsMenuHost.state = m }
+    }
     val homePage = rootPager.settledPage
     val inHistorySelection = (route == AppRoute.Home && homePage == 3 && historySelecting) ||
         (route == AppRoute.Home && homePage == 2 && watchSelecting) ||
@@ -1250,9 +1253,6 @@ fun AppUi(
     }
     if (inHistorySelection) {
         androidx.activity.compose.BackHandler(enabled = true) { historyExitSignal++ }
-    }
-    if (settingsMenu != null) {
-        androidx.activity.compose.BackHandler(enabled = true) { settingsMenu = null }
     }
     // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
     val topMenuItems = buildList {
@@ -1280,7 +1280,7 @@ fun AppUi(
     // 切换页面/弹窗时自动收起菜单
     LaunchedEffect(route, loginPage, verifyPage, accountsOpen) {
         topMenuOpen = false
-        settingsMenu = null
+        settingsMenuHost.state = null
     }
     Box(Modifier.fillMaxSize().background(colors.background)) {
         val barH = WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + 56.dp
@@ -1841,8 +1841,7 @@ fun AppUi(
                                     onExternal = onExternal,
                                     onOpenAttachManager = onOpenAttachManager,
                                     attachmentCount = attachmentCount,
-                                    openMenuKey = settingsMenu?.key,
-                                    onOpenMenu = { settingsMenu = it }
+                                    onOpenMenu = openSettingsMenu
                                 )
                                 }
                             }
@@ -2011,10 +2010,9 @@ fun AppUi(
             onDismiss = { topMenuOpen = false }
         )
         SettingsMenuOverlay(
-            state = settingsMenu,
+            host = settingsMenuHost,
             source = menuBlur,
-            blur = blurBg,
-            onDismiss = { settingsMenu = null }
+            blur = blurBg
         )
         if (accountsOpen) AccountDialog(
             accounts, currentAccountId, onSwitchAccount, onDeleteAccount, onAddAccount, onCloseAccounts
@@ -2761,6 +2759,11 @@ private fun IconPopup(tint: Color) {
     }
 }
 
+/** 设置菜单状态放在独立宿主里，避免打开菜单时让整个 AppUi 和设置页重组 */
+private class SettingsMenuHost {
+    var state by mutableStateOf<SettingsMenuState?>(null)
+}
+
 /** 设置页选择行：当前值 + COUI 上下双箭头，点整行弹出磨砂选择菜单 */
 private data class SettingsMenuState(
     val key: String,
@@ -2804,15 +2807,26 @@ private fun SettingsChoiceRow(
 @Composable
 private fun SettingsChoiceMenu(
     state: SettingsMenuState,
+    dragState: PressDragState,
     source: PageBlur?,
-    blur: Boolean,
-    onDismiss: () -> Unit
+    blur: Boolean
 ) {
     val colors = CouiTheme.colorScheme
+    val pressColor = if (colors.onSurface.luminance() > 0.5f) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        colors.onSurface.copy(alpha = 0.13f)
+    }
     val shape = RoundedCornerShape(30.dp)
     Column(
         Modifier
             .width(216.dp)
+            .onGloballyPositioned {
+                val pos = it.positionInRoot()
+                dragState.panel = androidx.compose.ui.geometry.Rect(
+                    pos, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat())
+                )
+            }
             .shadow(24.dp, shape, clip = false)
             .clip(shape)
             .frost(
@@ -2830,10 +2844,20 @@ private fun SettingsChoiceMenu(
                 ),
                 shape
             )
-            .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null
-            ) {}
+            .drawBehind {
+                if (dragState.inside && dragState.hover >= 0 && dragState.pointerY > 0f) {
+                    val padX = 6.dp.toPx()
+                    // 直接点按时高亮直接落在手指所在行，不做从上一项平移过来的动画
+                    val top = (dragState.pointerY - dragState.panel.top - 23.dp.toPx())
+                        .coerceIn(6.dp.toPx(), size.height - 52.dp.toPx())
+                    drawRoundRect(
+                        color = pressColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(padX, top),
+                        size = androidx.compose.ui.geometry.Size(size.width - padX * 2f, 46.dp.toPx()),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx())
+                    )
+                }
+            }
             .padding(vertical = 6.dp)
     ) {
         state.options.forEachIndexed { i, label ->
@@ -2845,13 +2869,7 @@ private fun SettingsChoiceMenu(
                     .height(46.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(if (selected) colors.accent.copy(alpha = 0.13f) else Color.Transparent)
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        state.onPick(i)
-                        onDismiss()
-                    }
+                    .pressDragTarget(dragState, i)
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -2872,12 +2890,29 @@ private fun SettingsChoiceMenu(
  */
 @Composable
 private fun SettingsMenuOverlay(
-    state: SettingsMenuState?,
+    host: SettingsMenuHost,
     source: PageBlur?,
-    blur: Boolean,
-    onDismiss: () -> Unit
+    blur: Boolean
 ) {
-    if (state == null) return
+    val state = host.state
+    androidx.activity.compose.BackHandler(enabled = state != null) { host.state = null }
+    // 关闭时保留最后一份状态，让退出动画有内容可画
+    var lastState by remember { mutableStateOf<SettingsMenuState?>(null) }
+    LaunchedEffect(state) { if (state != null) lastState = state }
+    val st = state ?: lastState
+    val visible = state != null
+    val dragState = remember { PressDragState() }
+    val current = rememberUpdatedState(st)
+    dragState.onCommit = { idx ->
+        current.value?.onPick(idx)
+        host.state = null
+    }
+    val scheme = CouiTheme.colorScheme
+    val pressColor = if (scheme.onSurface.luminance() > 0.5f) {
+        Color.White.copy(alpha = 0.12f)
+    } else {
+        scheme.onSurface.copy(alpha = 0.13f)
+    }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     Box(
         Modifier
@@ -2885,33 +2920,78 @@ private fun SettingsMenuOverlay(
             .onSizeChanged { rootSize = it }
             .zIndex(40f)
     ) {
+      if (st != null) {
         val density = LocalDensity.current
         val gap = with(density) { 8.dp.roundToPx() }
         val menuWidth = with(density) { 216.dp.roundToPx() }
-        val menuHeight = with(density) { (state.options.size * 46 + 12).dp.roundToPx() }
+        val menuHeight = with(density) { (st.options.size * 46 + 12).dp.roundToPx() }
         val maxX = (rootSize.width - menuWidth - gap).coerceAtLeast(gap).toFloat()
-        val x = (state.anchor.right - menuWidth).coerceIn(gap.toFloat(), maxX)
-        val below = state.anchor.bottom + gap
+        val x = (st.anchor.right - menuWidth).coerceIn(gap.toFloat(), maxX)
+        val below = st.anchor.bottom + gap
         val maxY = rootSize.height.toFloat() - menuHeight - gap
         val y = if (below + menuHeight <= maxY) {
             below
         } else {
-            (state.anchor.top - menuHeight - gap).coerceAtLeast(gap.toFloat())
+            (st.anchor.top - menuHeight - gap).coerceAtLeast(gap.toFloat())
         }
-        // 与头像菜单一致：透明遮罩，点空白收起，不额外压暗
-        Box(
-            Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null
-                ) { onDismiss() }
-        )
-        Box(
-            Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(160)),
+            exit = fadeOut(tween(140)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            SettingsChoiceMenu(state, source, blur, onDismiss)
+            // 和头像菜单一致：近乎透明的全屏遮罩，点空白收起，不额外压暗
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.001f))
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { host.state = null }
+            )
         }
+        AnimatedVisibility(
+            visible = visible,
+            enter = fadeIn(tween(180)) + scaleIn(
+                tween(220),
+                initialScale = 0.90f,
+                transformOrigin = TransformOrigin(1f, 0f)
+            ),
+            exit = fadeOut(tween(130)) + scaleOut(
+                tween(130),
+                targetScale = 0.94f,
+                transformOrigin = TransformOrigin(1f, 0f)
+            ),
+            modifier = Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+        ) {
+            SettingsChoiceMenu(st, dragState, source, blur)
+        }
+        // 手指拖出菜单后：高亮不再受菜单圆角裁剪，继续跟随手指 Y 移动
+        if (!dragState.inside && dragState.hover >= 0 && dragState.pointerY > 0f &&
+            dragState.panel != androidx.compose.ui.geometry.Rect.Zero
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val padX = 6.dp.toPx()
+                        val localTop = (dragState.pointerY - dragState.panel.top - 23.dp.toPx())
+                            .coerceIn(6.dp.toPx(), dragState.panel.height - 52.dp.toPx())
+                        drawRoundRect(
+                            color = pressColor,
+                            topLeft = androidx.compose.ui.geometry.Offset(
+                                dragState.panel.left + padX, dragState.panel.top + localTop
+                            ),
+                            size = androidx.compose.ui.geometry.Size(
+                                dragState.panel.width - padX * 2f, 46.dp.toPx()
+                            ),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx())
+                        )
+                    }
+            )
+        }
+      }
     }
 }
 
@@ -5099,7 +5179,6 @@ private fun SettingsView(
     onOpenAttachManager: () -> Unit = {},
     attachmentCount: Int = 0,
     appVersion: String = "",
-    openMenuKey: String? = null,
     onOpenMenu: (SettingsMenuState) -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
@@ -5140,7 +5219,7 @@ private fun SettingsView(
             SettingsChoiceRow(
                 title = title,
                 value = value,
-                open = openMenuKey == title
+                open = false
             ) { anchor -> onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick)) }
             if (!desc.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
@@ -5328,7 +5407,7 @@ private fun SettingsView(
                 SettingsChoiceRow(
                     title = "存储上限",
                     value = "${limits[selected]} MB",
-                    open = openMenuKey == "存储上限"
+                    open = false
                 ) { anchor ->
                     onOpenMenu(
                         SettingsMenuState("存储上限", anchor, limits.map { "$it MB" }, selected) { i ->

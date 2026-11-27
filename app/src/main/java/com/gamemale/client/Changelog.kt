@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.2",
+            changes = listOf(
+                "设置页箭头菜单与头像菜单统一动效和按压拖动",
+                "修复点击箭头时设置页闪一下"
+            )
+        ),
+        Release(
             "5.4.1",
             changes = listOf(
                 "修复设置页点击上下箭头闪退"
