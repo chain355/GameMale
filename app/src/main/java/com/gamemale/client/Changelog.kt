@@ -19,6 +19,14 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.5",
+            changes = listOf(
+                "回复和评分提交后留在原窗口，可重试或返回修改",
+                "未发送的回复和评分理由离开帖子前保留",
+                "修正帖子翻页与缓存刷新"
+            )
+        ),
+        Release(
             "5.4.4",
             changes = listOf(
                 "用浏览器打开优先调用默认浏览器"
