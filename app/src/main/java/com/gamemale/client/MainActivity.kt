@@ -18,6 +18,8 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -26,6 +28,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +39,7 @@ import com.itos.coui.theme.CouiTheme
 
 class MainActivity : ComponentActivity() {
 
+    private val main = Handler(Looper.getMainLooper())
     private lateinit var fetcher: Fetcher
     private lateinit var browserHost: FrameLayout
 
@@ -153,6 +157,23 @@ class MainActivity : ComponentActivity() {
     private var rateFields: List<Triple<String, String, String>>
         get() = threadVm.rateFields
         set(value) { threadVm.rateFields = value }
+    private var taskFlow: TaskFlow?
+        get() = threadVm.taskFlow
+        set(value) { threadVm.taskFlow = value }
+    private var replyBody: String = ""
+    private var replySiteNote: String = ""
+    private var rateReasonDraft: String = ""
+    /** 回复正文按 tid 暂存，评分理由按 tid+pid。只在内存里，离开该帖才清。 */
+    private val replyDrafts = HashMap<String, String>()
+    private val rateDrafts = HashMap<String, String>()
+    private var skipReplySave = false
+    private var skipRateSave = false
+    private var replyComposerKey by mutableStateOf(0)
+    private var editingReply by mutableStateOf(false)
+    private var replyPrefill = ""
+    private var editForm: FormDef? = null
+    private var ownReplyGen = 0
+    private var rateLoadGen = 0
     private var loginName: String?
         get() = accountVm.loginName
         set(value) { accountVm.loginName = value }
@@ -335,6 +356,13 @@ class MainActivity : ComponentActivity() {
         root.setContent {
             val navigation = key("home-pager") { rememberAppNavigation(deepAtLaunch) }
             routes = navigation
+            val aliveTids = navigation.stack().mapNotNull { key ->
+                (key as? AppRoute.Thread)?.url?.let { tidOf(it) }
+            }.toSet()
+            SideEffect {
+                replyDrafts.keys.retainAll(aliveTids)
+                rateDrafts.keys.retainAll { it.substringBefore('\u0000') in aliveTids }
+            }
             LaunchedEffect(deepAtLaunch) {
                 if (deepAtLaunch != null) {
                     // 外部分享/深链进来的帖子：先不写浏览记录，等正文解析成功后再写。
@@ -451,17 +479,39 @@ class MainActivity : ComponentActivity() {
                     onAddAccount = { addAccount() },
                     onCloseAccounts = { accountsOpen = false },
                     onAvatar = { },
-                    onReply = { replyOpen = true },
+                    onReply = {
+                        closeToken++
+                        skipReplySave = false
+                        editingReply = false
+                        editForm = null
+                        replyComposerKey = 0
+                        replyOpen = true
+                    },
                     onRate = { pid -> openRate(pid) },
                     onAttach = { at -> openAttach(at) },
                     onImage = { url -> imageUrl = url },
                     replyOpen = replyOpen,
-                    onCancelReply = { replyOpen = false },
+                    replyDraft = if (editingReply) replyPrefill else draftTid()?.let { replyDrafts[it] }.orEmpty(),
+                    replyComposerKey = replyComposerKey,
+                    editingReply = editingReply,
+                    onCancelReply = { text ->
+                        if (!editingReply) saveReplyDraft(text)
+                        editingReply = false
+                        editForm = null
+                        ownReplyGen++
+                        dismissReply()
+                    },
                     onSendReply = { text -> sendReply(text) },
-                    onCancelRate = { rateOpen = false },
+                    onCancelRate = { reason ->
+                        saveRateDraft(reason)
+                        dismissRate()
+                    },
                     rateOpen = rateOpen,
+                    rateDraft = rateDraftNow(),
                     rateFields = rateFields,
                     onSendRate = { reason -> sendRate(reason) },
+                    taskFlow = taskFlow,
+                    onFlowAction = { onFlowAction(it) },
                     imageUrl = imageUrl,
                     onCloseImage = { imageUrl = null },
                     busy = busy,
@@ -943,7 +993,7 @@ class MainActivity : ComponentActivity() {
         return raw + "&mobile=yes"
     }
 
-    private fun load(rawUrl: String) {
+    private fun load(rawUrl: String, fresh: Boolean = false) {
         var url = if (rawUrl.contains("mod=forumdisplay") && !rawUrl.contains("orderby="))
             rawUrl + "&orderby=dateline" else rawUrl
         url = mobileListUrl(url)
@@ -962,7 +1012,7 @@ class MainActivity : ComponentActivity() {
             loadedForumUrl = url
             loadedForumTitle = forumTitle()
         }
-        runCatching { fetcher.fetch(url) { r ->
+        runCatching { fetcher.fetch(url, fresh) { r ->
             runOnUiThread {
                 editPage(url) { it.copy(loading = false) }
                 r.onSuccess { html ->
@@ -1206,7 +1256,7 @@ class MainActivity : ComponentActivity() {
         Diag.log("thread", "手动刷新 " + url)
         toast("正在刷新正文…")
         val keep = threadPage
-        fetcher.fetch(url) { r ->
+        fetcher.fetch(url, fresh = true) { r ->
             runOnUiThread {
                 r.onSuccess { html ->
                     if (!looksLikeThread(html)) {
@@ -1235,27 +1285,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun reload() {
+    private fun reload(onDone: ((Boolean) -> Unit)? = null) {
+        fun report(ok: Boolean) { onDone?.invoke(ok) }
         when (val n = routes.top) {
-            AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep -> {}
-            AppRoute.Home -> when (homeTab) {
-                0 -> load(animeUrl)
-                1 -> load(gameUrl)
-                else -> {}
+            AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep -> report(false)
+            AppRoute.Home -> {
+                when (homeTab) {
+                    0 -> load(animeUrl)
+                    1 -> load(gameUrl)
+                    else -> {}
+                }
+                report(false)
             }
-            is AppRoute.Forum -> load(n.url)
+            is AppRoute.Forum -> {
+                load(n.url)
+                report(false)
+            }
             is AppRoute.Thread -> {
                 val keepThread = threadPage
                 // 首次加载就没拿到正文（例如权限不足/网络报错）点重试时，直接走完整加载流程
                 if (keepThread == null) {
                     load(n.url)
+                    report(false)
                     return
                 }
                 // 从「加载不出来」页点重试时，这一页自己进入加载；别的页面不动。
                 if (statusOf(n.url).error != null) editPage(n.url) { it.copy(loading = true) }
                 // 评分/回复后刷新正文：失败时保留当前页面，不要变成“加载失败”
-                fetcher.fetch(n.url) { r ->
+                fetcher.fetch(n.url, fresh = true) { r ->
                     runOnUiThread {
+                        var ok = false
+                        var failed: String? = null
                         r.onSuccess { html ->
                             lastHtml = html
                             runCatching {
@@ -1264,34 +1324,36 @@ class MainActivity : ComponentActivity() {
                                 if (parsed.posts.isEmpty() || Site.threadMissing(html)) {
                                     threadPage = keepThread
                                     editPage(n.url) { it.copy(loading = false) }
-                                    val notice = Site.parseThreadNotice(html)?.message
-                                    toast(notice ?: "刷新失败，页面内容没有加载出来")
-                                    return@runOnUiThread
-                                }
-                                threadPage = parsed
-                                val fresh = threadPage
-                                fresh?.let { tp ->
-                                    tidOf(n.url)?.toLongOrNull()?.let { tid ->
-                                        // 手动刷新出正文同样算成功打开：正常写浏览记录并标已读
-                                        history = HistoryStore.record(this, tid, tp.subject, n.url)
-                                        readTids = ReadStore.mark(this, tid)
-                                        // 顺手把这篇帖子的首图记成它的预览图，浏览记录/列表都能用
-                                        val imgs = tp.posts.flatMap { p ->
-                                            p.blocks.mapNotNull { (it as? Block.Image)?.url }
-                                        }.distinct()
-                                        if (imgs.isNotEmpty()) ThumbStore.put(tid.toString(), imgs.take(3))
+                                    failed = Site.parseThreadNotice(html)?.message
+                                        ?: "刷新失败，页面内容没有加载出来"
+                                } else {
+                                    threadPage = parsed
+                                    val fresh = threadPage
+                                    fresh?.let { tp ->
+                                        tidOf(n.url)?.toLongOrNull()?.let { tid ->
+                                            // 手动刷新出正文同样算成功打开：正常写浏览记录并标已读
+                                            history = HistoryStore.record(this, tid, tp.subject, n.url)
+                                            readTids = ReadStore.mark(this, tid)
+                                            // 顺手把这篇帖子的首图记成它的预览图，浏览记录/列表都能用
+                                            val imgs = tp.posts.flatMap { p ->
+                                                p.blocks.mapNotNull { (it as? Block.Image)?.url }
+                                            }.distinct()
+                                            if (imgs.isNotEmpty()) ThumbStore.put(tid.toString(), imgs.take(3))
+                                        }
                                     }
+                                    editPage(n.url) { it.copy(error = null, loading = false) }
+                                    ok = true
                                 }
-                                editPage(n.url) { it.copy(error = null, loading = false) }
                             }.onFailure {
                                 threadPage = keepThread
-                                toast("刷新正文失败，页面仍可正常阅读")
+                                failed = "刷新正文失败，页面仍可正常阅读"
                             }
                         }.onFailure {
                             threadPage = keepThread
-                            toast("刷新正文失败，页面仍可正常阅读")
+                            failed = "刷新正文失败，页面仍可正常阅读"
                         }
                         editPage(n.url) { it.copy(loading = false) }
+                        if (onDone != null) onDone(ok) else failed?.let { toast(it) }
                     }
                 }
             }
@@ -1463,6 +1525,15 @@ class MainActivity : ComponentActivity() {
     private fun canonicalThreadUrl(url: String): String {
         val tid = tidOf(url) ?: return url
         return "https://www.gamemale.com/thread-$tid-1-1.html"
+    }
+
+    /** 规范地址但保留当前页。没写页码时按第 1 页。 */
+    private fun canonicalThreadPageUrl(url: String): String {
+        val tid = tidOf(url) ?: return url
+        val page = Regex("thread-\\d+-(\\d+)-").find(url)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("[?&]page=(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull()
+            ?: 1
+        return "https://www.gamemale.com/thread-$tid-${page.coerceAtLeast(1)}-1.html"
     }
 
     private fun looksLikeThread(html: String): Boolean =
@@ -1772,47 +1843,153 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
-    /** 回复结果以“页面上真的有这条回复”为准，不依赖站点返回值文案 */
-    private fun verifyReply(text: String) {
+    /**
+     * 回复结果以“页面上真的有这条回复”为准，不依赖站点返回值文案。
+     * 核对走独立 HTTP，不改底部帖子页；先按回复前已知最后一页取内容，
+     * 未命中且分页增加后再取新最后一页。
+     */
+    private fun verifyReply(text: String, alreadyReplied: Boolean = false) {
         val url = (routes.top as? AppRoute.Thread)?.url
         if (url == null) {
-            busy = false
-            toast("回复已提交，回到帖子页刷新即可看到")
+            taskFlow = taskFlow
+                ?.finishRunning(StepMark.Warn, "当前不在帖子页")
+                ?.withResult(FlowResult(
+                    title = "回复已提交",
+                    message = "当前不在该帖子页。返回帖子后刷新即可查看。",
+                    mark = StepMark.Warn,
+                    primary = "知道了",
+                    action = FlowAction.Dismiss
+                ))
             return
         }
-        busy = true
         val probe = text.trim().take(12)
-        fetcher.fetch(url) { r ->
+        val known = threadPage
+        val knownCount = (known?.pageCount ?: 1).coerceAtLeast(1)
+        val lastUrl = known?.pages?.lastOrNull()?.second
+            ?: threadPageUrl(url, knownCount)
+        taskFlow = taskFlow?.runningDetail("读取第 " + knownCount + " 页")
+        Diag.log("reply", "核对开始 knownCount=" + knownCount + " last=" + lastUrl)
+        Thread {
+            val outcome = runCatching {
+                verifyReplyOffUi(url, lastUrl, knownCount, probe)
+            }.getOrElse { VerifyOutcome.Failed(it.message ?: "网络异常") }
             runOnUiThread {
-                busy = false
-                r.onSuccess { html ->
-                    // 帖子页也拿不到正文、且页面里没有退出链接：多半是 Cookie 过期被踢回登录页
-                    if (Site.parseThread(html).posts.isEmpty() && !html.contains("action=logout")) {
-                        promptLoginExpired()
-                        return@onSuccess
-                    }
-                    val tp = Site.parseThread(html)
-                    threadPage = tp
-                    lastHtml = html
-                    loadedThreadUrl = url
-                    val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
-                    if (tid != null) cache.save(tid, tp.subject, tp.lastEdit, html)
-                    val found = tp.posts.any { p ->
-                        p.blocks.filterIsInstance<Block.Text>().any { it.text.contains(probe) }
-                    }
-                    if (found) {
-                        toast("回复成功")
-                        replyOpen = false
-                        replyTextSatisfied()
-                    } else {
-                        toast("回复已提交，但页面里还没看到这条内容，稍后刷新确认")
-                        replyOpen = false
-                    }
-                }.onFailure {
-                    busy = false
-                    toast("回复已提交，刷新页面时网络不稳，稍后再看")
+                when (outcome) {
+                    VerifyOutcome.NeedLogin -> failNeedLogin()
+                    is VerifyOutcome.Found -> finishReplyCheck(true, alreadyReplied, outcome.detail)
+                    is VerifyOutcome.Miss -> finishReplyCheck(false, alreadyReplied, outcome.detail)
+                    is VerifyOutcome.Failed -> taskFlow = taskFlow
+                        ?.finishRunning(StepMark.Warn, outcome.detail)
+                        ?.withResult(FlowResult(
+                            title = "核对未完成",
+                            message = "没有读到可核对的页面：" + outcome.detail + "。可以处理或返回。",
+                            mark = StepMark.Warn,
+                            primary = "刷新",
+                            action = FlowAction.RecheckReply,
+                            secondary = "重试提交",
+                            secondaryAction = FlowAction.RetryReply,
+                            tertiary = "返回修改",
+                            tertiaryAction = FlowAction.Edit,
+                            trailing = "关闭",
+                            trailingAction = FlowAction.Dismiss
+                        ))
                 }
             }
+        }.start()
+    }
+
+    private sealed class VerifyOutcome {
+        data class Found(val detail: String) : VerifyOutcome()
+        data class Miss(val detail: String) : VerifyOutcome()
+        data class Failed(val detail: String) : VerifyOutcome()
+        data object NeedLogin : VerifyOutcome()
+    }
+
+    /** 后台取帖，不写入 threadPage / lastHtml，避免底部窗口翻页。 */
+    private fun verifyReplyOffUi(
+        baseUrl: String,
+        lastUrl: String,
+        knownCount: Int,
+        probe: String
+    ): VerifyOutcome {
+        val html1 = httpGet(desktopThreadUrl(lastUrl), "reply")
+        val first = Site.parseThread(html1)
+        if (first.posts.isEmpty() && !html1.contains("action=logout")) {
+            return VerifyOutcome.NeedLogin
+        }
+        if (pageHasProbe(first, probe)) {
+            return VerifyOutcome.Found("第 " + first.pageNo + " 页已包含本次回复")
+        }
+        val freshCount = first.pageCount.coerceAtLeast(1)
+        if (freshCount > knownCount) {
+            val nextUrl = first.pages.lastOrNull()?.second ?: threadPageUrl(baseUrl, freshCount)
+            main.post {
+                taskFlow = taskFlow?.runningDetail(
+                    "分页增至 " + freshCount + "，改取第 " + freshCount + " 页"
+                )
+            }
+            Diag.log("reply", "分页增加 " + knownCount + "->" + freshCount + " 再取 " + nextUrl)
+            val html2 = httpGet(desktopThreadUrl(nextUrl), "reply")
+            val second = Site.parseThread(html2)
+            if (second.posts.isEmpty() && !html2.contains("action=logout")) {
+                return VerifyOutcome.NeedLogin
+            }
+            return if (pageHasProbe(second, probe)) {
+                VerifyOutcome.Found("第 " + second.pageNo + " 页已包含本次回复")
+            } else {
+                VerifyOutcome.Miss("第 " + second.pageNo + " 页未找到本次回复")
+            }
+        }
+        return VerifyOutcome.Miss("第 " + first.pageNo + " 页未找到本次回复")
+    }
+
+    private fun pageHasProbe(page: ThreadPage, probe: String): Boolean =
+        page.posts.any { p ->
+            p.blocks.filterIsInstance<Block.Text>().any { it.text.contains(probe) }
+        }
+
+    /** 用 tid 拼出指定页；优先改写当前 thread- 地址里的页码。 */
+    private fun threadPageUrl(anyUrl: String, page: Int): String {
+        val tid = Regex("thread-(\\d+)").find(anyUrl)?.groupValues?.get(1)
+            ?: Regex("[?&]tid=(\\d+)").find(anyUrl)?.groupValues?.get(1)
+            ?: return anyUrl
+        val rewritten = anyUrl.replace(Regex("thread-$tid-\\d+-"), "thread-$tid-$page-")
+        if (rewritten != anyUrl) return rewritten
+        return SITE + "thread-$tid-$page-1.html"
+    }
+
+    private fun desktopThreadUrl(url: String): String {
+        if (!url.contains("gamemale.com") || url.contains("mobile=")) return url
+        return url + (if (url.contains("?")) "&" else "?") + "mobile=no"
+    }
+
+    private fun finishReplyCheck(found: Boolean, alreadyReplied: Boolean, detail: String = "") {
+        Diag.log("reply", "核对结束 found=" + found + " already=" + alreadyReplied + " " + detail)
+        if (found) {
+            replyTextSatisfied()
+            taskFlow = taskFlow
+                ?.finishRunning(StepMark.Done, detail.ifBlank {
+                    if (alreadyReplied) "最后一页已找到该回复" else "最后一页已找到本次回复"
+                })
+                ?.copy(cancelable = true)
+            succeedAndClose(if (alreadyReplied) "已有回帖" else "回复成功", reply = true)
+        } else {
+            val site = replySiteNote.takeIf { it.isNotBlank() }?.let { "返回：$it。" }.orEmpty()
+            taskFlow = taskFlow
+                ?.finishRunning(StepMark.Warn, detail.ifBlank { "最后一页未找到本次回复" })
+                ?.withResult(FlowResult(
+                    title = "尚未核对到",
+                    message = site + "最后一页没有匹配到本次回复。可以继续刷新，或返回修改、重新提交。",
+                    mark = StepMark.Warn,
+                    primary = "刷新",
+                    action = FlowAction.RecheckReply,
+                    secondary = "重试提交",
+                    secondaryAction = FlowAction.RetryReply,
+                    tertiary = "返回修改",
+                    tertiaryAction = FlowAction.Edit,
+                    trailing = "关闭",
+                    trailingAction = FlowAction.Dismiss
+                ))
         }
     }
 
@@ -2181,13 +2358,17 @@ class MainActivity : ComponentActivity() {
                     return@bgParse
                 }
                 dumpText("thread-empty", html)
-                val canonical = canonicalThreadUrl(url)
-                if (retryCount < 1 && canonical != url) {
+                if (retryCount < 1) {
                     retryCount++
-                    Diag.log("thread", "正文为空，改用规范地址重试 " + canonical)
-                    val curTitle = (routes.top as? AppRoute.Thread)?.title ?: "帖子"
-                    routes.replaceTop(AppRoute.Thread(canonical, tp.subject.takeIf(HistoryTitle::usable) ?: curTitle))
-                    load(canonical)
+                    val again = canonicalThreadPageUrl(url)
+                    Diag.log("thread", "正文为空，重试当前页 " + again)
+                    if (again != url) {
+                        val curTitle = (routes.top as? AppRoute.Thread)?.title ?: "帖子"
+                        routes.replaceTop(
+                            AppRoute.Thread(again, tp.subject.takeIf(HistoryTitle::usable) ?: curTitle)
+                        )
+                    }
+                    load(again, fresh = true)
                     return@bgParse
                 }
                 // 空正文视为加载失败：不覆盖当前正文，也不写浏览记录
@@ -2203,6 +2384,7 @@ class MainActivity : ComponentActivity() {
             }
             threadPage = tp
             loadedThreadUrl = url
+            retryCount = 0
             ok(url)
             prefetchThreadImages(tp)
             val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
@@ -2798,6 +2980,47 @@ class MainActivity : ComponentActivity() {
     private fun threadTid(): String? =
         Regex("thread-(\\d+)").find((routes.top as? AppRoute.Thread)?.url ?: "" )?.groupValues?.get(1)
 
+    /** 当前栈顶是帖子时用它；设置、附件盖在帖子上时仍算这篇帖。 */
+    private fun draftTid(): String? {
+        threadTid()?.let { return it }
+        val stack = routes.stack()
+        for (i in stack.lastIndex downTo 0) {
+            val route = stack[i] as? AppRoute.Thread ?: continue
+            return tidOf(route.url)
+        }
+        return null
+    }
+
+    private fun rateDraftKey(tid: String, pid: String) = tid + "\u0000" + pid
+
+    private fun rateDraftNow(): String {
+        val tid = draftTid() ?: return ""
+        val pid = ratePid ?: return ""
+        return rateDrafts[rateDraftKey(tid, pid)].orEmpty()
+    }
+
+    private fun saveReplyDraft(text: String) {
+        if (skipReplySave) {
+            skipReplySave = false
+            return
+        }
+        val tid = draftTid() ?: return
+        val body = text.trim()
+        if (body.isEmpty()) replyDrafts.remove(tid) else replyDrafts[tid] = body
+    }
+
+    private fun saveRateDraft(reason: String) {
+        if (skipRateSave) {
+            skipRateSave = false
+            return
+        }
+        val tid = draftTid() ?: return
+        val pid = ratePid ?: return
+        val key = rateDraftKey(tid, pid)
+        val body = reason.trim()
+        if (body.isEmpty()) rateDrafts.remove(key) else rateDrafts[key] = body
+    }
+
     private fun navUrl(): String = when (val n = routes.top) {
         AppRoute.Home -> when (homeTab) {
             0 -> animeUrl
@@ -2810,8 +3033,257 @@ class MainActivity : ComponentActivity() {
         else -> ""
     }
 
+    private var closeToken = 0
+
+    /** 成功后立刻提示，稍候关掉窗口。失败和需要重试的结果不走这里。 */
+    private fun succeedAndClose(message: String, reply: Boolean) {
+        toast(message)
+        draftTid()?.let { fetcher.markThreadFresh(it) }
+        if (reply) {
+            draftTid()?.let { replyDrafts.remove(it) }
+            skipReplySave = true
+        } else {
+            val tid = draftTid()
+            val pid = ratePid
+            if (tid != null && pid != null) rateDrafts.remove(rateDraftKey(tid, pid))
+            skipRateSave = true
+        }
+        val token = ++closeToken
+        main.postDelayed({
+            if (token != closeToken) return@postDelayed
+            taskFlow = null
+            if (reply) {
+                replyOpen = false
+            } else {
+                rateLoadGen++
+                rateOpen = false
+            }
+        }, 300)
+    }
+
+    private fun dismissReply() {
+        if (taskFlow?.locked == true) return
+        closeToken++
+        replyOpen = false
+        taskFlow = null
+    }
+
+    private fun dismissRate() {
+        if (taskFlow?.locked == true) return
+        closeToken++
+        rateLoadGen++
+        rateOpen = false
+        taskFlow = null
+    }
+
+    private fun closeTask(backToEdit: Boolean) {
+        closeToken++
+        taskFlow = null
+        if (!backToEdit) {
+            replyOpen = false
+            rateOpen = false
+        }
+    }
+
+    private fun onFlowAction(action: FlowAction) {
+        when (action) {
+            FlowAction.Dismiss -> closeTask(backToEdit = false)
+            FlowAction.Edit -> closeTask(backToEdit = true)
+            FlowAction.EditPrevious -> openPreviousReply()
+            FlowAction.RetryReply -> sendReply(replyBody)
+            FlowAction.RecheckReply -> {
+                taskFlow = taskFlow
+                    ?.copy(result = null, cancelable = false)
+                    ?.let { flow ->
+                        val steps = flow.steps.map { step ->
+                            when (step.title) {
+                                "核对回复" -> step.copy(
+                                    mark = StepMark.Running,
+                                    detail = "按当前最后一页重新核对"
+                                )
+                                else -> step.copy(mark = StepMark.Done)
+                            }
+                        }
+                        flow.copy(steps = steps)
+                    }
+                verifyReply(replyBody, replySiteNote.contains("已回复"))
+            }
+            FlowAction.RetryRate -> sendRate(rateReasonDraft)
+            FlowAction.Login -> {
+                closeTask(backToEdit = false)
+                openLogin()
+            }
+        }
+    }
+
+    private fun beginReplyFlow() {
+        taskFlow = TaskFlow(listOf(
+            FlowStep("提交回复", StepMark.Running, "提交中……"),
+            FlowStep("等待更新", StepMark.Pending, "等待约1秒"),
+            FlowStep("核对回复", StepMark.Pending, "按当前最后一页核对本次回复")
+        ))
+    }
+
+    /** 第一次提交没有及时回来时，单独开一步再送一次，不和上一次等待混在一起。 */
+    private fun noteSubmitRetry() {
+        Diag.log("reply", "第一次提交没有及时回来，准备换方式再送一次")
+        val flow = taskFlow ?: return
+        val steps = flow.steps.toMutableList()
+        val running = steps.indexOfFirst { it.mark == StepMark.Running }
+        if (running >= 0) {
+            steps[running] = steps[running].copy(mark = StepMark.Done, detail = "第一次没有及时响应")
+        }
+        steps.add((running + 1).coerceAtLeast(0), FlowStep("再提交一次", StepMark.Running, "改用另一种方式送到站点"))
+        taskFlow = flow.copy(steps = steps)
+    }
+
+    private fun continueReply(ok: Boolean, detail: String) {
+        if (!ok && isLoginExpired(detail)) {
+            failNeedLogin()
+            return
+        }
+        val alreadyReplied = detail.contains("已经回复过")
+        Diag.log("reply", "站点已返回 ok=" + ok + " already=" + alreadyReplied + " detail=" + detail)
+        if (alreadyReplied) {
+            showAlreadyReplied(detail.ifBlank { "已经回复过本帖" })
+            return
+        }
+        if (!ok) {
+            val reason = detail.ifBlank { "站点未说明原因" }
+            replySiteNote = reason
+            taskFlow = taskFlow
+                ?.finishRunning(StepMark.Failed, reason)
+                ?.withResult(FlowResult(
+                    title = "回复未被站点接受",
+                    message = reason + "\n内容仍保留，可稍后重试。",
+                    mark = StepMark.Failed,
+                    primary = "取消",
+                    action = FlowAction.Dismiss,
+                    secondary = "重试提交",
+                    secondaryAction = FlowAction.RetryReply,
+                    tertiary = "返回修改",
+                    tertiaryAction = FlowAction.Edit
+                ))
+            return
+        }
+        replySiteNote = ""
+        taskFlow = taskFlow
+            ?.finishRunning(StepMark.Done, "站点已收下")
+            ?.startNext("等待约1秒")
+        // 新分页有时要过一会儿才建好，这段等待单独占一步
+        main.postDelayed({
+            taskFlow = taskFlow
+                ?.finishRunning(StepMark.Done, "等待完毕")
+                ?.startNext("按当前最后一页核对本次回复")
+            verifyReply(replyBody, false)
+        }, 1000)
+    }
+
+    private fun replyNotSent(message: String) {
+        taskFlow = taskFlow
+            ?.finishRunning(StepMark.Failed, "没有送到站点")
+            ?.withResult(FlowResult(
+                title = "回复没有发出去",
+                message = "提交中断：" + message.ifBlank { "超时" } + "。写下的内容还在，可以再试一次。",
+                mark = StepMark.Failed,
+                primary = "重试",
+                action = FlowAction.RetryReply,
+                secondary = "返回修改",
+                secondaryAction = FlowAction.Edit
+            ))
+    }
+
+    /** 「已经回复过」只提供取消；找到自己的原回复后，再补上编辑。 */
+    private fun showAlreadyReplied(reason: String) {
+        replySiteNote = reason
+        editForm = null
+        val gen = ++ownReplyGen
+        taskFlow = taskFlow
+            ?.finishRunning(StepMark.Failed, reason)
+            ?.withResult(alreadyRepliedResult(reason, edit = false))
+        val tid = threadTid()
+        val uid = currentAccountId
+        if (tid == null || uid.isNullOrBlank()) return
+        Thread {
+            val ready = runCatching { loadPreviousReply(tid, uid) }.getOrNull()
+            runOnUiThread {
+                if (gen != ownReplyGen || ready == null) return@runOnUiThread
+                editForm = ready
+                taskFlow = taskFlow?.copy(result = alreadyRepliedResult(reason, edit = true))
+            }
+        }.start()
+    }
+
+    private fun alreadyRepliedResult(reason: String, edit: Boolean) = FlowResult(
+        title = "已经回复过",
+        message = reason,
+        mark = StepMark.Failed,
+        primary = "取消",
+        action = FlowAction.Dismiss,
+        secondary = if (edit) "编辑之前的回复" else null,
+        secondaryAction = FlowAction.EditPrevious
+    )
+
+    /** 用「只看该作者」定位自己的回帖，再打开编辑表单。找不到就只留取消。 */
+    private fun loadPreviousReply(tid: String, uid: String): FormDef? {
+        val pageUrl = SITE + "forum.php?mod=viewthread&tid=" + tid + "&authorid=" + uid + "&page=1"
+        val pageHtml = httpGet(desktopThreadUrl(pageUrl), "reply")
+        val pid = Regex("action=edit&(?:amp;)?[^\"']*pid=(\\d+)").findAll(pageHtml)
+            .map { it.groupValues[1] }
+            .lastOrNull()
+            ?: return null
+        val fid = Site.parseFid(pageHtml) ?: Site.parseFid(lastHtml) ?: return null
+        val editUrl = SITE + "forum.php?mod=post&action=edit&fid=" + fid + "&tid=" + tid + "&pid=" + pid
+        val editHtml = httpGet(desktopThreadUrl(editUrl), "reply")
+        val form = Site.parseForm(editHtml, "#postform")
+            ?: Site.parseFormByAction(editHtml, "action=edit")
+            ?: return null
+        if (form.get("message") == null && !editHtml.contains("name=\"message\"")) return null
+        if (!form.action.contains("editsubmit")) {
+            form.action += (if (form.action.contains("?")) "&" else "?") + "editsubmit=yes"
+        }
+        replyPrefill = form.get("message").orEmpty()
+        return form
+    }
+
+    private fun openPreviousReply() {
+        val form = editForm ?: return
+        replyPrefill = form.get("message").orEmpty()
+        editingReply = true
+        replyComposerKey++
+        closeTask(backToEdit = true)
+    }
+
+    private fun sendEdit(text: String) {
+        val form = editForm ?: return
+        form.set("message", text)
+        replyBody = text
+        taskFlow = TaskFlow(listOf(FlowStep("提交修改", StepMark.Running, "正在保存之前的回复")))
+        submit(
+            form,
+            pageFirst = false,
+            dumpKind = "edit",
+            onFallback = { },
+            onXml = { ok, detail ->
+                if (ok) {
+                    editForm = null
+                    editingReply = false
+                    replyComposerKey = 0
+                    succeedAndClose("已更新之前的回复", reply = true)
+                } else {
+                    continueReply(ok, detail)
+                }
+            },
+            onFailed = { replyNotSent(it) }
+        )
+    }
+
     /** 回复：用页面里的 #fastpostform 字段，补上 message 后 POST（带 inajax=1 拿纯文本结果） */
     private fun sendReply(text: String) {
+        if (editForm != null) {
+            sendEdit(text)
+            return
+        }
         prefetchToken++
         if (!loggedIn) {
             toast("当前会话没有登录，请点右上角账号图标登录后再试")
@@ -2822,17 +3294,24 @@ class MainActivity : ComponentActivity() {
             toast("回复内容不能为空")
             return
         }
+        replyBody = text
+        beginReplyFlow()
         val form = Site.parseForm(lastHtml, "#fastpostform")
+        Diag.log(
+            "reply",
+            "提交开始 textLen=" + text.length + " 有快速回复框=" + (form != null) +
+                " tid=" + threadTid() + " lastHtml=" + lastHtml.length
+        )
         if (form != null) {
             form.set("message", text)
             form.set("posttime", (System.currentTimeMillis() / 1000).toString())
-            busy = true
             submit(
                 form,
-                onDone = { replyOpen = false },
-                okText = "回复成功",
                 pageFirst = true,
-                verifyText = text
+                dumpKind = "reply",
+                onFallback = { noteSubmitRetry() },
+                onXml = { ok, detail -> continueReply(ok, detail) },
+                onFailed = { replyNotSent(it) }
             )
             return
         }
@@ -2840,7 +3319,15 @@ class MainActivity : ComponentActivity() {
         val tid = threadTid()
         val formhash = Site.parseFormhash(lastHtml)
         if (tid == null || formhash == null) {
-            toast("会话信息没拿到（formhash 缺失），请重新登录一次再试")
+            taskFlow = taskFlow?.finishRunning(StepMark.Failed, "缺少会话信息")?.withResult(FlowResult(
+                title = "回复没有发出去",
+                message = "页面上没有回复所需的会话信息。重新登录后再试一次。",
+                mark = StepMark.Failed,
+                primary = "去登录",
+                action = FlowAction.Login,
+                secondary = "返回修改",
+                secondaryAction = FlowAction.Edit
+            ))
             return
         }
         val fid = Site.parseFid(lastHtml).orEmpty()
@@ -2854,28 +3341,23 @@ class MainActivity : ComponentActivity() {
             "usesig" to "1",
             "message" to text
         )
-        busy = true
         fetcher.post(url, fields.joinToString("&") { (k, v) ->
             java.net.URLEncoder.encode(k, "UTF-8") + "=" + java.net.URLEncoder.encode(v, "UTF-8")
         }) { r ->
             runOnUiThread {
                 r.onSuccess { xml ->
-                    dumpText("submit-reply", xml)
-                    val (ok, detail) = judgeXml(xml)
-                    if (!ok && isLoginExpired(detail)) { promptLoginExpired(); return@onSuccess }
-                    replyOpen = false
-                    verifyReply(text)
+                    acceptSubmit("reply", xml) { ok, detail -> continueReply(ok, detail) }
                 }.onFailure {
-                    busy = false
                     dumpText("submit-reply-timeout", it.message.orEmpty())
-                    toast("提交失败：" + (it.message ?: ""))
+                    replyNotSent(it.message ?: "超时")
                 }
             }
         }
     }
 
     private fun cdataText(xml: String): String {
-        Regex("<![CDATA[(.*?)]]>", setOf(RegexOption.DOT_MATCHES_ALL))
+        ajaxScriptMessage(xml)?.let { return it }
+        Regex("<!\\[CDATA\\[(.*?)]]>", setOf(RegexOption.DOT_MATCHES_ALL))
             .find(xml)?.groupValues?.get(1)
             ?.replace(Regex("<script[^>]*>.*?</script>", setOf(RegexOption.DOT_MATCHES_ALL)), " ")
             ?.replace("<br />", " ")
@@ -2889,9 +3371,28 @@ class MainActivity : ComponentActivity() {
             val text = node?.text()?.trim()
             if (!text.isNullOrBlank()) return text.take(140)
             val title = doc.title()
-            if (!title.isNullOrBlank()) return ("站点返回：" + title).take(140)
+            if (!title.isNullOrBlank() && title != "This XML file does not appear to have any style information associated with it. The document tree is shown below.") {
+                return ("返回：" + title).take(140)
+            }
         }
-        return "站点没有返回结果（已保存返回页：下载/gamemale-submit.html）"
+        return "站点没有返回可识别的结果"
+    }
+
+    /**
+     * 成功回包往往只剩一段脚本：succeedhandle_fastpost(url, message)。
+     * 把脚本整段剥掉之后正文是空的，要先把 message 参数拿出来。
+     */
+    private fun ajaxScriptMessage(xml: String): String? {
+        fun unescape(raw: String) = raw
+            .replace("\\'", "'")
+            .replace("\\\"", "\"")
+            .replace("\\n", " ")
+            .trim()
+        val succeed = Regex("""succeedhandle_\w+\(\s*'((?:\\'|[^'])*)'\s*,\s*'((?:\\'|[^'])*)'""")
+        succeed.find(xml)?.groupValues?.get(2)?.let { unescape(it) }?.takeIf { it.isNotBlank() }
+            ?.let { return it.take(140) }
+        val error = Regex("""errorhandle_\w+\(\s*'((?:\\'|[^'])*)'""")
+        return error.find(xml)?.groupValues?.get(1)?.let { unescape(it) }?.takeIf { it.isNotBlank() }?.take(140)
     }
 
     /** 站点返回里出现"请先登录"这类文案，说明 Cookie 已经过期 */
@@ -2903,31 +3404,59 @@ class MainActivity : ComponentActivity() {
         return marks.any { text.contains(it) }
     }
 
-    /** Cookie 过期时统一提示，并直接给一个去登录的入口 */
-    private fun promptLoginExpired() {
-        busy = false
-        replyOpen = false
-        rateOpen = false
+    /** Cookie 过期：留在当前窗口里说明，并给出重新登录。窗口还没开时才用系统对话框。 */
+    private fun failNeedLogin() {
         loggedIn = false
         persistLoginState()
         Diag.log("login", "提交时发现登录已失效")
-        android.app.AlertDialog.Builder(this)
-            .setTitle("登录状态已失效")
-            .setMessage("站点那边的登录有效期到了，需要重新登录一次才能继续回复、评分和下载附件。")
-            .setPositiveButton("去登录") { d, _ -> d.dismiss(); openLogin() }
-            .setNegativeButton("稍后") { d, _ -> d.dismiss() }
-            .show()
+        val flow = taskFlow
+        if (flow == null) {
+            busy = false
+            replyOpen = false
+            rateOpen = false
+            android.app.AlertDialog.Builder(this)
+                .setTitle("登录状态已失效")
+                .setMessage("站点那边的登录有效期到了，需要重新登录一次才能继续回复、评分和下载附件。")
+                .setPositiveButton("去登录") { d, _ -> d.dismiss(); openLogin() }
+                .setNegativeButton("稍后") { d, _ -> d.dismiss() }
+                .show()
+            return
+        }
+        taskFlow = flow.finishRunning(StepMark.Failed, "登录已失效").withResult(FlowResult(
+            title = "需要重新登录",
+            message = "站点那边的登录有效期到了。重新登录后可以再发一次。",
+            mark = StepMark.Failed,
+            primary = "去登录",
+            action = FlowAction.Login,
+            secondary = "稍后",
+            secondaryAction = FlowAction.Dismiss
+        ))
     }
 
-    /** 站点 ajax 返回的统一判定：只看有没有 errorhandle_/alert_error */
+    /**
+     * 站点 ajax 返回的统一判定。
+     * errorhandle_ / alert_error 视为失败，succeedhandle_ 视为成功。
+     * 「已经回复过」是站点拒绝再发一条回复，不按成功处理。
+     */
     private fun judgeXml(xml: String): Pair<Boolean, String> {
         val clean = cdataText(xml)
         val hasErr = xml.contains("errorhandle_") || xml.contains("alert_error")
-        // 站点成功时可能附带“回复奖励”等文案，只要没有错误处理脚本就算成功
-        var ok = !hasErr || xml.contains("succeedhandle_")
-        // “已经回复过本帖”说明这条回复其实已经在站上了，按成功处理，避免重复提交
-        if (clean.contains("已经回复过")) ok = true
+        val ok = (!hasErr || xml.contains("succeedhandle_")) &&
+            !clean.contains("已经回复过") && !xml.contains("已经回复过")
         return ok to clean
+    }
+
+    /**
+     * 先判定再决定要不要导出。成功不写入下载目录。
+     * 「已经回复过」是已知的拒绝文案，界面和日志里已经有，不再落一份到下载目录。
+     */
+    private fun acceptSubmit(dumpKind: String, xml: String, onXml: (Boolean, String) -> Unit) {
+        val (ok, detail) = judgeXml(xml)
+        Diag.log("submit", "判定 kind=" + dumpKind + " ok=" + ok + " detail=" + detail)
+        if (!ok && !detail.contains("已经回复过") && !xml.contains("已经回复过")) {
+            dumpText("submit-$dumpKind", xml)
+        }
+        onXml(ok, detail)
     }
 
     private fun isSuccess(msg: String): Boolean {
@@ -2954,17 +3483,33 @@ class MainActivity : ComponentActivity() {
             SITE + "forum.php?mod=misc&action=rate&tid=" + tid + "&pid=" + pid,
             SITE + "forum.php?mod=misc&action=rate&tid=" + tid + "&pid=" + pid + "&infloat=yes&handlekey=rate&inajax=1"
         )
-        tryRate(urls, 0)
+        skipRateSave = false
+        rateOpen = true
+        closeToken++
+        val gen = ++rateLoadGen
+        taskFlow = TaskFlow(
+            steps = listOf(FlowStep("读取评分项", StepMark.Running, "正在打开评分页")),
+            cancelable = true
+        )
+        tryRate(urls, 0, gen)
     }
 
-    private fun tryRate(urls: List<String>, index: Int) {
+    private fun tryRate(urls: List<String>, index: Int, gen: Int) {
+        if (gen != rateLoadGen || !rateOpen) return
         prefetchToken++
         if (index >= urls.size) {
             // 评分页解析不到时，按本站真实表单结构直接拼一份可提交的表单（不再跳网页）
-            val tid = threadTid() ?: run { toast("拿不到帖子 ID"); return }
-            val pid = ratePid ?: run { toast("拿不到楼层 ID"); return }
-            val hash = Site.parseFormhash(lastHtml) ?: run {
-                toast("会话信息缺失（formhash），请重新登录后再试")
+            val tid = threadTid()
+            val pid = ratePid
+            val hash = lastHtml.let { Site.parseFormhash(it) }
+            if (tid == null || pid == null || hash == null) {
+                taskFlow = taskFlow?.finishRunning(StepMark.Failed, "没有读到评分项")?.withResult(FlowResult(
+                    title = "打不开评分",
+                    message = if (hash == null) "页面上没有会话信息，重新登录后再试。" else "没有拿到这层楼的评分信息。",
+                    mark = StepMark.Failed,
+                    primary = if (hash == null) "去登录" else "关闭",
+                    action = if (hash == null) FlowAction.Login else FlowAction.Dismiss
+                ))
                 return
             }
             rateFormDef = FormDef(
@@ -2983,19 +3528,19 @@ class MainActivity : ComponentActivity() {
                 Triple("score4", "追随", "1"),
                 Triple("score8", "堕落", "1")
             )
-            rateOpen = true
+            taskFlow = null
             return
         }
-        busy = true
+        if (index > 0) taskFlow = taskFlow?.runningDetail("这一页没有评分表，正在再找")
         fetcher.fetch(urls[index]) { r ->
             runOnUiThread {
-                busy = false
+                if (gen != rateLoadGen || !rateOpen) return@runOnUiThread
                 r.onSuccess { raw ->
                     val html = Site.unwrapCdata(raw)
                     val sels = listOf("#rateform", "form[name=rateform]", "#fwin_rate form", "form[action*=rate]")
                     val form = Site.parseFormAny(html, sels)
                     if (form == null) {
-                        tryRate(urls, index + 1)
+                        tryRate(urls, index + 1, gen)
                         return@onSuccess
                     }
                     rateFormDef = form
@@ -3004,14 +3549,15 @@ class MainActivity : ComponentActivity() {
                     rateFields = sels.firstNotNullOfOrNull { s2 ->
                         Site.scoreOptions(html, s2).ifEmpty { null }
                     } ?: emptyList()
-                    rateOpen = true
-                }.onFailure { tryRate(urls, index + 1) }
+                    taskFlow = null
+                }.onFailure { tryRate(urls, index + 1, gen) }
             }
         }
     }
 
     private fun sendRate(reason: String) {
         val form = rateFormDef ?: return
+        rateReasonDraft = reason
         rateReasonName?.let { form.set(it, reason) }
         // 每个分值字段只取“数值最大且非空”的那一档，避免把空值/请选择提交上去
         for ((name, opts) in rateFields.groupBy { it.first }) {
@@ -3023,100 +3569,115 @@ class MainActivity : ComponentActivity() {
         if (form.action.contains("action=rate") && !form.action.contains("ratesubmit=yes")) {
             form.action = form.action + (if (form.action.contains("?")) "&" else "?") + "ratesubmit=yes"
         }
-        submit(form, onDone = { rateOpen = false })
+        taskFlow = TaskFlow(listOf(
+            FlowStep("提交评分", StepMark.Running, "正在把分数送到站点"),
+            FlowStep("刷新帖子", StepMark.Pending, "记下之后再打开帖子，确认分数已经写上")
+        ))
+        submit(
+            form,
+            pageFirst = false,
+            dumpKind = "rate",
+            onFallback = { taskFlow = taskFlow?.runningDetail("站点没有及时响应，正在再试一次") },
+            onXml = { ok, detail ->
+                if (!ok && isLoginExpired(detail)) {
+                    failNeedLogin()
+                    return@submit
+                }
+                if (!ok) {
+                    taskFlow = taskFlow
+                        ?.finishRunning(StepMark.Failed, detail.ifBlank { "站点没有收下" })
+                        ?.withResult(FlowResult(
+                            title = "评分没有记下",
+                            message = detail.ifBlank { "站点拒绝了这次评分。" },
+                            mark = StepMark.Failed,
+                            primary = "返回修改",
+                            action = FlowAction.Edit
+                        ))
+                    return@submit
+                }
+                taskFlow = taskFlow
+                    ?.finishRunning(StepMark.Done, "站点已收下")
+                    ?.startNext("正在重新打开帖子")
+                reload { refreshed ->
+                    if (refreshed) {
+                        taskFlow = taskFlow
+                            ?.finishRunning(StepMark.Done, "帖子已更新")
+                            ?.copy(cancelable = true)
+                        succeedAndClose("评分成功", reply = false)
+                    } else {
+                        taskFlow = taskFlow
+                            ?.finishRunning(StepMark.Warn, "帖子暂时没刷新出来")
+                            ?.copy(cancelable = true)
+                        succeedAndClose("评分已提交", reply = false)
+                    }
+                }
+            },
+            onFailed = { message ->
+                taskFlow = taskFlow
+                    ?.finishRunning(StepMark.Failed, "没有送到站点")
+                    ?.withResult(FlowResult(
+                        title = "评分没有发出去",
+                        message = "提交中断：" + message.ifBlank { "超时" } + "。可以再试一次。",
+                        mark = StepMark.Failed,
+                        primary = "重试",
+                        action = FlowAction.RetryRate,
+                        secondary = "返回修改",
+                        secondaryAction = FlowAction.Edit
+                    ))
+            }
+        )
     }
 
-    /** 提交一个表单并解析 XML 结果 */
-    private var submitOkText: String = "提交成功"
-
+    /**
+     * 把表单交给隐藏 WebView。
+     * 回复先在当前页里提交，失败再改用直接 POST；评分相反。
+     * 第一次没送出去时，由调用方另开「再提交一次」。
+     */
     private fun submit(
         form: FormDef,
-        onDone: () -> Unit,
-        okText: String = "评分成功",
-        pageFirst: Boolean = false,
-        verifyText: String? = null
+        pageFirst: Boolean,
+        dumpKind: String,
+        onFallback: () -> Unit,
+        onXml: (ok: Boolean, detail: String) -> Unit,
+        onFailed: (String) -> Unit
     ) {
-        submitOkText = okText
         prefetchToken++
-        busy = true
         val raw = form.action
         val url = (if (raw.startsWith("http")) raw else SITE + raw) +
             (if (raw.contains("?")) "&" else "?") + "inajax=1"
-        val pageCb: ((Result<String>) -> Unit) = { r ->
-            runOnUiThread {
-                busy = false
-                r.onSuccess { xml ->
-                    dumpText("submit-" + if (submitOkText == "回复成功") "reply" else "rate", xml)
-                    val (ok, detail) = judgeXml(xml)
-                    if (!ok && isLoginExpired(detail)) { promptLoginExpired(); return@onSuccess }
-                    if (verifyText != null) {
-                        onDone()
-                        verifyReply(verifyText)
-                        return@onSuccess
+        val body = form.body()
+        fun take(xml: String) {
+            acceptSubmit(dumpKind, xml, onXml)
+        }
+        fun giveUp(message: String) {
+            Diag.log("submit", "提交放弃 kind=" + dumpKind + " " + message)
+            fetcher.snapshotHtml { snap -> runOnUiThread { dumpText("submit-timeout", snap) } }
+            onFailed(message.ifBlank { "超时" })
+        }
+        if (pageFirst) {
+            fetcher.submitOnPage(url, body) { r ->
+                runOnUiThread {
+                    r.onSuccess { take(it) }.onFailure {
+                        Diag.log("submit", "页内提交失败 kind=" + dumpKind + " err=" + it.message + "，改用直接 POST")
+                        onFallback()
+                        fetcher.post(url, body) { r2 ->
+                            runOnUiThread {
+                                r2.onSuccess { take(it) }.onFailure { giveUp(it.message ?: "超时") }
+                            }
+                        }
                     }
-                    val msg = if (ok) submitOkText else detail.ifEmpty { "提交失败" }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                    if (ok) {
-                        onDone()
-                        reload()
-                    }
-                }.onFailure {
-                    fetcher.snapshotHtml { snap -> runOnUiThread { dumpText("submit-timeout", snap) } }
-                    toast("提交失败：" + (it.message ?: "") + "，返回页已存到下载/gamemale-submit-timeout.html")
                 }
             }
-        }
-        val post = { fetcher.post(url, form.body(), pageCb) }
-        if (pageFirst) fetcher.submitOnPage(url, form.body()) { r ->
-            runOnUiThread {
-                busy = false
-                r.onSuccess { xml ->
-                    dumpText("submit-" + if (submitOkText == "回复成功") "reply" else "rate", xml)
-                    val (ok, detail) = judgeXml(xml)
-                    if (!ok && isLoginExpired(detail)) { promptLoginExpired(); return@onSuccess }
-                    if (verifyText != null) {
-                        onDone()
-                        verifyReply(verifyText)
-                        return@onSuccess
-                    }
-                    toast(if (ok) submitOkText else detail.ifEmpty { "提交失败" })
-                    if (ok) { onDone(); reload() }
-                }.onFailure { post() }
-            }
-        } else fetcher.post(url, form.body()) { r ->
-            runOnUiThread {
-                busy = false
-                r.onSuccess { xml ->
-                    dumpText("submit-" + if (submitOkText == "回复成功") "reply" else "rate", xml)
-                    val (ok, detail) = judgeXml(xml)
-                    if (!ok && isLoginExpired(detail)) { promptLoginExpired(); return@onSuccess }
-                    val msg = if (ok) submitOkText else detail.ifEmpty { "提交失败" }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                    if (ok) {
-                        onDone()
-                        reload()
-                    } else {
-                        // 失败就保留窗口，别让用户以为提交成功
-                        busy = false
-                    }
-                }.onFailure {
-                    rateSourceHtml?.let { dumpText("rate-form", it) }
-                    // postUrl 没走通时，回退到页内表单提交再试一次
-                    fetcher.submitOnPage(url, form.body()) { r2 ->
-                        runOnUiThread {
-                            r2.onSuccess { xml2 ->
-                                dumpText("submit-rate", xml2)
-                                val (ok2, detail2) = judgeXml(xml2)
-                                if (!ok2 && isLoginExpired(detail2)) { promptLoginExpired(); return@onSuccess }
-                                val msg = if (ok2) submitOkText else detail2.ifEmpty { "提交失败" }
-                                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                                if (ok2) {
-                                    onDone()
-                                    reload()
-                                }
-                            }.onFailure {
-                                fetcher.snapshotHtml { snap -> runOnUiThread { dumpText("submit-timeout", snap) } }
-                                toast("提交失败：" + (it.message ?: "") + "，返回页已存到下载/gamemale-submit-timeout.html")
+        } else {
+            fetcher.post(url, body) { r ->
+                runOnUiThread {
+                    r.onSuccess { take(it) }.onFailure {
+                        Diag.log("submit", "直接 POST 失败 kind=" + dumpKind + " err=" + it.message + "，改用页内提交")
+                        rateSourceHtml?.let { dumpText("rate-form", it) }
+                        onFallback()
+                        fetcher.submitOnPage(url, body) { r2 ->
+                            runOnUiThread {
+                                r2.onSuccess { take(it) }.onFailure { giveUp(it.message ?: "超时") }
                             }
                         }
                     }
@@ -3217,8 +3778,8 @@ class MainActivity : ComponentActivity() {
         return runCatching { URL(URL(base), raw).toString() }.getOrNull()
     }
 
-    /** 带登录 Cookie 的 GET，专供购买页这类不该占用隐藏 WebView 的请求 */
-    private fun httpGet(url: String): String {
+    /** 带登录 Cookie 的 GET，供附件购买、回复核对等不占用隐藏 WebView 的请求 */
+    private fun httpGet(url: String, tag: String = "http"): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
@@ -3236,7 +3797,7 @@ class MainActivity : ComponentActivity() {
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val html = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-        Diag.log("attach", "http get pay code=" + code + " len=" + html.length + " url=" + url)
+        Diag.log(tag, "GET code=" + code + " len=" + html.length + " url=" + url)
         if (code !in 200..299) throw java.io.IOException("HTTP " + code)
         if (html.isBlank()) throw java.io.IOException("空页面")
         return html

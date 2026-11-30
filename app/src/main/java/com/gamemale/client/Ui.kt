@@ -1033,12 +1033,18 @@ fun AppUi(
     onAttach: (AttachItem) -> Unit,
     onImage: (String) -> Unit,
     replyOpen: Boolean,
-    onCancelReply: () -> Unit,
+    replyDraft: String = "",
+    replyComposerKey: Int = 0,
+    editingReply: Boolean = false,
+    onCancelReply: (String) -> Unit,
     onSendReply: (String) -> Unit,
-    onCancelRate: () -> Unit,
+    onCancelRate: (String) -> Unit,
     rateOpen: Boolean,
+    rateDraft: String = "",
     rateFields: List<Triple<String, String, String>>,
     onSendRate: (String) -> Unit,
+    taskFlow: TaskFlow? = null,
+    onFlowAction: (FlowAction) -> Unit = {},
     imageUrl: String?,
     onCloseImage: () -> Unit,
     busy: Boolean,
@@ -2082,8 +2088,16 @@ fun AppUi(
                 )
             }
         }
-        if (replyOpen) ReplyDialog(busy, onCancelReply, onSendReply)
-        if (rateOpen) RateDialog(rateFields, busy, onCancelRate, onSendRate)
+        if (replyOpen) ReplyDialog(
+            replyComposerKey,
+            replyDraft,
+            editingReply,
+            taskFlow,
+            onCancelReply,
+            onSendReply,
+            onFlowAction
+        )
+        if (rateOpen) RateDialog(rateDraft, rateFields, taskFlow, onCancelRate, onSendRate, onFlowAction)
         if (imageUrl != null) {
             val allImages = remember(threadPage) {
                 threadPage?.posts?.flatMap { p -> collectImageUrls(p.blocks) }?.distinct().orEmpty()
@@ -4349,59 +4363,75 @@ private fun ThreadView(
 }
 
 @Composable
-private fun ReplyDialog(submitting: Boolean, onCancel: () -> Unit, onSend: (String) -> Unit) {
+private fun ReplyDialog(
+    seed: Int,
+    initial: String,
+    editing: Boolean,
+    flow: TaskFlow?,
+    onCancel: (String) -> Unit,
+    onSend: (String) -> Unit,
+    onAction: (FlowAction) -> Unit
+) {
     val colors = CouiTheme.colorScheme
-    var text by remember { mutableStateOf("") }
+    var text by remember(seed) { mutableStateOf(initial) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) {
-        runCatching { focus.requestFocus() }
-        keyboard?.show()
+    val locked = flow?.locked == true
+    fun close() { if (!locked) onCancel(text) }
+    LaunchedEffect(flow == null) {
+        if (flow == null) {
+            runCatching { focus.requestFocus() }
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+        }
     }
-    AppDialog(onDismissRequest = onCancel) {
+    AppDialog(
+        onDismissRequest = { close() },
+        properties = DialogProperties(
+            dismissOnClickOutside = !locked,
+            dismissOnBackPress = !locked,
+            scrimAlpha = 0.32f
+        )
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .dialogPlate()
                 .padding(18.dp)
         ) {
-            DialogHead("回复", onCancel)
+            DialogHead(if (editing) "编辑回复" else "回复", { close() })
             Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(168.dp)
-                    .dialogInput(RoundedCornerShape(14.dp))
-                    .padding(12.dp)
-            ) {
-                if (text.isEmpty()) {
-                    Txt("说点什么…", size = 14.sp, color = colors.onSurfaceVariant)
+            if (flow != null) {
+                TaskFlowView(flow) { action ->
+                    if (action == FlowAction.Dismiss || action == FlowAction.Login) close()
+                    if (action != FlowAction.Dismiss) onAction(action)
                 }
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.fillMaxSize().focusRequester(focus)
-                )
-            }
-            if (submitting) {
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(168.dp)
+                        .dialogInput(RoundedCornerShape(14.dp))
+                        .padding(12.dp)
                 ) {
-                    MiniSpinner()
-                    Spacer(Modifier.width(10.dp))
-                    Txt("回复提交中…", size = 13.sp, color = colors.onSurfaceVariant)
+                    if (text.isEmpty()) {
+                        Txt("说点什么…", size = 14.sp, color = colors.onSurfaceVariant)
+                    }
+                    BasicTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
+                        cursorBrush = SolidColor(colors.accent),
+                        modifier = Modifier.fillMaxSize().focusRequester(focus)
+                    )
                 }
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                Pill(if (submitting) "提交中…" else "发送", {
-                    if (!submitting && text.isNotBlank()) onSend(text.trim())
-                }, primary = true)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    Pill(if (editing) "保存" else "发送", {
+                        if (text.isNotBlank()) onSend(text.trim())
+                    }, primary = true)
+                }
             }
         }
     }
@@ -4409,21 +4439,37 @@ private fun ReplyDialog(submitting: Boolean, onCancel: () -> Unit, onSend: (Stri
 
 @Composable
 private fun RateDialog(
+    initial: String,
     fields: List<Triple<String, String, String>>,
-    submitting: Boolean,
-    onCancel: () -> Unit,
-    onSend: (String) -> Unit
+    flow: TaskFlow?,
+    onCancel: (String) -> Unit,
+    onSend: (String) -> Unit,
+    onAction: (FlowAction) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    var reason by remember { mutableStateOf("") }
+    var reason by remember { mutableStateOf(initial) }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) {
+    val locked = flow?.locked == true
+    val editing = flow == null
+    fun close() { if (!locked) onCancel(reason) }
+    LaunchedEffect(editing) {
+        if (!editing) {
+            keyboard?.hide()
+            return@LaunchedEffect
+        }
         delay(80)
         runCatching { focus.requestFocus() }
         keyboard?.show()
     }
-    AppDialog(onDismissRequest = onCancel) {
+    AppDialog(
+        onDismissRequest = { close() },
+        properties = DialogProperties(
+            dismissOnClickOutside = !locked,
+            dismissOnBackPress = !locked,
+            scrimAlpha = 0.32f
+        )
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -4431,51 +4477,160 @@ private fun RateDialog(
                 .padding(18.dp)
                 .verticalScroll(rememberScrollState())
         ) {
-            DialogHead("评分", onCancel, subtitle = "默认给最高档，需要细分请在网页端调整")
+            DialogHead(
+                "评分",
+                { close() },
+                subtitle = if (editing) "默认给最高档，需要细分请在网页端调整" else null
+            )
             Spacer(Modifier.height(10.dp))
-            // 每个维度展示：默认最高档
-            fields.groupBy { it.first }.forEach { (name, opts) ->
-                val chosen = opts.lastOrNull()
-                if (chosen != null) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Txt(name, size = 13.sp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                        Txt(chosen.second, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
+            if (flow != null) {
+                TaskFlowView(flow) { action ->
+                    if (action == FlowAction.Dismiss || action == FlowAction.Login) close()
+                    if (action != FlowAction.Dismiss) onAction(action)
+                }
+            } else {
+                fields.groupBy { it.first }.forEach { (name, opts) ->
+                    val chosen = opts.lastOrNull()
+                    if (chosen != null) {
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Txt(name, size = 13.sp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                            Txt(chosen.second, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(96.dp)
+                        .dialogInput(RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                ) {
+                    if (reason.isEmpty()) Txt("评分理由（可留空）", size = 14.sp, color = colors.onSurfaceVariant)
+                    BasicTextField(
+                        value = reason,
+                        onValueChange = { reason = it },
+                        textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
+                        cursorBrush = SolidColor(colors.accent),
+                        modifier = Modifier.fillMaxSize().focusRequester(focus)
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                    Pill("提交评分", { onSend(reason.trim()) }, primary = true)
+                }
+            }
+        }
+    }
+}
+
+/** 同一窗口里的步骤：未开始、进行中、完成、存疑、失败，结局和按钮跟在最后一步下面。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TaskFlowView(flow: TaskFlow, onAction: (FlowAction) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        flow.steps.forEachIndexed { index, step ->
+            Row(Modifier.fillMaxWidth()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    StepMarkIcon(step.mark)
+                    if (index != flow.steps.lastIndex) {
+                        Box(
+                            Modifier
+                                .padding(vertical = 3.dp)
+                                .width(1.dp)
+                                .height(16.dp)
+                                .background(colors.onSurfaceVariant.copy(alpha = 0.35f))
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(bottom = if (index == flow.steps.lastIndex) 0.dp else 8.dp)
+                ) {
+                    Txt(
+                        step.title,
+                        size = 14.sp,
+                        weight = FontWeight.Medium,
+                        color = when (step.mark) {
+                            StepMark.Failed -> Color(0xFFE25C4A)
+                            StepMark.Warn -> Color(0xFFC48A2A)
+                            StepMark.Pending -> colors.onSurfaceVariant
+                            else -> colors.onSurface
+                        }
+                    )
+                    if (step.detail.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Txt(step.detail, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f)
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(96.dp)
-                    .dialogInput(RoundedCornerShape(14.dp))
-                    .padding(12.dp)
-            ) {
-                if (reason.isEmpty()) Txt("评分理由（可留空）", size = 14.sp, color = colors.onSurfaceVariant)
-                BasicTextField(
-                    value = reason,
-                    onValueChange = { reason = it },
-                    textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.fillMaxSize().focusRequester(focus)
+        }
+        val result = flow.result ?: return@Column
+        Spacer(Modifier.height(14.dp))
+        Txt(
+            result.title,
+            size = 15.sp,
+            weight = FontWeight.Bold,
+            color = when (result.mark) {
+                StepMark.Failed -> Color(0xFFE25C4A)
+                StepMark.Warn -> Color(0xFFC48A2A)
+                else -> colors.onSurface
+            }
+        )
+        Spacer(Modifier.height(4.dp))
+        Txt(result.message, size = 13.sp, color = colors.onSurface, lineHeight = 1.45f)
+        Spacer(Modifier.height(14.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val tertiary = result.tertiary
+            if (!tertiary.isNullOrBlank()) {
+                Pill(tertiary, { onAction(result.tertiaryAction) }, primary = false, tonal = true)
+            }
+            val secondary = result.secondary
+            if (!secondary.isNullOrBlank()) {
+                Pill(secondary, { onAction(result.secondaryAction) }, primary = false, tonal = true)
+            }
+            Pill(result.primary, { onAction(result.action) }, primary = true)
+            val trailing = result.trailing
+            if (!trailing.isNullOrBlank()) {
+                Pill(trailing, { onAction(result.trailingAction) }, primary = false, tonal = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StepMarkIcon(mark: StepMark) {
+    val colors = CouiTheme.colorScheme
+    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+        when (mark) {
+            StepMark.Running -> MiniSpinner(14.dp, colors.accent)
+            StepMark.Done -> DailyMarkCheck(colors.accent)
+            StepMark.Failed -> DailyMarkCross(Color(0xFFE25C4A))
+            StepMark.Warn -> Canvas(Modifier.size(14.dp)) {
+                val c = Color(0xFFC48A2A)
+                val sw = 1.7.dp.toPx()
+                drawLine(
+                    c,
+                    Offset(size.width * 0.5f, size.height * 0.16f),
+                    Offset(size.width * 0.5f, size.height * 0.62f),
+                    strokeWidth = sw,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round
                 )
+                drawCircle(c, radius = sw * 0.55f, center = Offset(size.width * 0.5f, size.height * 0.82f))
             }
-            Spacer(Modifier.height(14.dp))
-            if (submitting) {
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MiniSpinner()
-                    Spacer(Modifier.width(10.dp))
-                    Txt("评分提交中…", size = 13.sp, color = colors.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                Pill(if (submitting) "提交中…" else "提交评分", { if (!submitting) onSend(reason.trim()) }, primary = true)
+            StepMark.Pending -> Canvas(Modifier.size(14.dp)) {
+                drawCircle(
+                    color = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                    radius = size.minDimension * 0.28f,
+                    style = Stroke(width = 1.4.dp.toPx())
+                )
             }
         }
     }

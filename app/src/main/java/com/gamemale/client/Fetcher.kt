@@ -63,7 +63,6 @@ class Fetcher(private val ctx: Context) {
                     path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".mp3") ||
                     (!request.isForMainFrame && request.requestHeaders["Accept"]?.contains("image/") == true)
                 if (!block) return null
-                blocked += 1
                 return android.webkit.WebResourceResponse(
                     "text/plain", "utf-8", java.io.ByteArrayInputStream(ByteArray(0))
                 )
@@ -72,6 +71,27 @@ class Fetcher(private val ctx: Context) {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 if (done) return
                 Diag.log("fetch", "开始 " + url)
+            }
+
+            override fun onReceivedError(
+                view: WebView,
+                request: android.webkit.WebResourceRequest,
+                error: android.webkit.WebResourceError
+            ) {
+                if (!request.isForMainFrame) return
+                Diag.log(
+                    "fetch",
+                    "主框架错误 code=" + error.errorCode + " " + error.description + " url=" + request.url
+                )
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: android.webkit.WebResourceRequest,
+                errorResponse: android.webkit.WebResourceResponse
+            ) {
+                if (!request.isForMainFrame) return
+                Diag.log("fetch", "HTTP " + errorResponse.statusCode + " url=" + request.url)
             }
 
             /**
@@ -89,7 +109,6 @@ class Fetcher(private val ctx: Context) {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (done) return
-                Diag.log("fetch", "finish 事件 " + url)
                 if (url == null || currentUrl == null) return
                 if (!matchesRequest(url)) return
                 main.postDelayed({
@@ -123,8 +142,16 @@ class Fetcher(private val ctx: Context) {
     private val jobs = ArrayDeque<() -> Unit>()
     private var running = false
 
+    private var jobStartedAt = 0L
+
     private fun enqueue(start: () -> Unit) {
-        jobs.addLast(start)
+        val queuedAt = System.currentTimeMillis()
+        jobs.addLast {
+            jobStartedAt = System.currentTimeMillis()
+            val wait = jobStartedAt - queuedAt
+            if (wait >= 300) Diag.log("fetch", "排队结束 等待ms=" + wait + " 剩余=" + jobs.size)
+            start()
+        }
         if (!running) {
             val next = jobs.removeFirstOrNull() ?: return
             running = true
@@ -141,30 +168,75 @@ class Fetcher(private val ctx: Context) {
 
     /** 丢掉排队中的请求（刷新/换页时清掉积压的预览图抓取） */
     fun dropPending() {
+        if (jobs.isNotEmpty()) Diag.log("fetch", "丢弃排队 " + jobs.size + " 当前请求仍在跑=" + running)
         jobs.clear()
     }
 
-    /** 回包的地址必须真是这次请求的目标：帖子看 tid、版块看 fid，否则一律当成上一页的迟到事件 */
+    /** 刚回复或评分过的帖子，下一次打开它的页面时不走缓存。换到别的帖子则作废。 */
+    private var freshTid: String? = null
+    private var bypassCache = false
+
+    fun markThreadFresh(tid: String) { freshTid = tid }
+
+    private fun threadId(url: String): String? =
+        Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
+            ?: Regex("[?&]tid=(\\d+)").find(url)?.groupValues?.get(1)
+
+    /** 没写页码的帖子地址按第 1 页。thread-tid-页- 和 page= 都认。 */
+    private fun threadPageNo(url: String): Int {
+        Regex("thread-\\d+-(\\d+)-").find(url)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        Regex("[?&]page=(\\d+)").find(url)?.groupValues?.get(1)?.toIntOrNull()?.let { return it }
+        return 1
+    }
+
+    private fun takeFresh(url: String, explicit: Boolean): Boolean {
+        val tid = threadId(url)
+        if (tid != null && freshTid != null && tid != freshTid) freshTid = null
+        if (explicit) return true
+        if (tid == null || tid != freshTid) return false
+        freshTid = null
+        return true
+    }
+
+    private fun applyCacheMode() {
+        web.settings.cacheMode = if (bypassCache) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
+    }
+
+    /** 回包的地址必须真是这次请求的目标：帖子看 tid 和页码、版块看 fid，否则一律当成上一页的迟到事件 */
     private fun matchesRequest(loaded: String?): Boolean {
         val target = currentUrl ?: return false
         if (loaded == null) return false
         if (!samePage(loaded, target)) return false
-        val tid = Regex("thread-(\\d+)").find(target)?.groupValues?.get(1)
-            ?: Regex("tid=(\\d+)").find(target)?.groupValues?.get(1)
-        if (tid != null) return loaded.contains("thread-$tid") || loaded.contains("tid=$tid")
+        val tid = threadId(target)
+        if (tid != null) {
+            if (!(loaded.contains("thread-$tid") || loaded.contains("tid=$tid"))) return false
+            return threadPageNo(loaded) == threadPageNo(target)
+        }
         val fid = Regex("fid=(\\d+)").find(target)?.groupValues?.get(1)
         if (fid != null) return loaded.contains("fid=$fid") || loaded.contains("forum-$fid-")
         return true
     }
 
+    private fun armTimeout(g: Int, kind: String) {
+        main.postDelayed({
+            if (g == gen && !done) {
+                Diag.log(
+                    "fetch",
+                    "计时到 kind=" + kind + " 已等待ms=" + (System.currentTimeMillis() - jobStartedAt) +
+                        " gen=" + g + " web=" + web.url + " target=" + currentUrl
+                )
+                finish(Result.failure(IllegalStateException("超时")))
+            }
+        }, 30_000)
+    }
+
     /** 每次请求一个代号：旧请求残留的定时器/回调一律作废，避免把新请求判成超时 */
     private var gen = 0
-    private var blocked = 0
     private var challengeWait = 0
 
     private fun newGen(): Int { gen++; challengeWait = 0; return gen }
 
-    fun fetch(url: String, cb: (Result<String>) -> Unit) {
+    fun fetch(url: String, fresh: Boolean = false, cb: (Result<String>) -> Unit) {
         if (running && jobs.size >= 5) {
             Diag.log("fetch", "队列已满，丢弃 " + url)
             cb(Result.failure(IllegalStateException("请求太密集，稍后再试")))
@@ -177,9 +249,10 @@ class Fetcher(private val ctx: Context) {
             done = false
             attempt = 0
             val g = newGen()
-            main.postDelayed({
-                if (g == gen && !done) finish(Result.failure(IllegalStateException("超时")))
-            }, 30_000)
+            armTimeout(g, "fetch")
+            bypassCache = takeFresh(url, fresh)
+            applyCacheMode()
+            if (bypassCache) Diag.log("fetch", "绕过缓存 " + url)
             runCatching { web.stopLoading() }
             web.loadUrl(forceDesktop(url))
         }
@@ -208,6 +281,7 @@ class Fetcher(private val ctx: Context) {
     fun submitOnPage(url: String, body: String, cb: (Result<String>) -> Unit) {
         val cur = web.url
         if (cur == null || !cur.contains("gamemale.com")) {
+            Diag.log("fetch", "页内提交不可用，改走直接POST")
             post(url, body, cb)
             return
         }
@@ -220,9 +294,7 @@ class Fetcher(private val ctx: Context) {
         done = false
         attempt = 0
         val g = newGen()
-        main.postDelayed({
-            if (g == gen && !done) finish(Result.failure(IllegalStateException("超时")))
-        }, 30_000)
+        armTimeout(g, "submitOnPage")
         val pairs = body.split("&").mapNotNull { kv ->
             val i = kv.indexOf('=')
             if (i < 0) null else URLDecoder.decode(kv.substring(0, i), "UTF-8") to
@@ -258,6 +330,7 @@ class Fetcher(private val ctx: Context) {
 
     /** 直接 POST 表单串（Content-Type 由 WebView 按 x-www-form-urlencoded 处理） */
     fun post(url: String, body: String, cb: (Result<String>) -> Unit) {
+        Diag.log("fetch", "直接POST 字节=" + body.length)
         enqueue { doPost(url, body, cb) }
     }
 
@@ -267,9 +340,7 @@ class Fetcher(private val ctx: Context) {
         done = false
         attempt = 0
         val g = newGen()
-        main.postDelayed({
-            if (g == gen && !done) finish(Result.failure(IllegalStateException("超时")))
-        }, 30_000)
+        armTimeout(g, "post")
         web.postUrl(url, body.toByteArray(Charsets.UTF_8))
     }
 
@@ -287,9 +358,7 @@ class Fetcher(private val ctx: Context) {
         done = false
         attempt = 0
         val g = newGen()
-        main.postDelayed({
-            if (g == gen && !done) finish(Result.failure(IllegalStateException("超时")))
-        }, 30_000)
+        armTimeout(g, "postForm")
         val sb = StringBuilder()
         sb.append("<html><head><meta charset=\"utf-8\"></head><body>")
         sb.append("<form id=\"f\" method=\"post\" action=\"").append(htmlEscape(action)).append("\">")
@@ -341,6 +410,8 @@ class Fetcher(private val ctx: Context) {
                 mobileListReady
             when {
                 html.isBlank() -> if (early) return@evaluateJavascript else retryOrFail("页面为空")
+                // 只收 WebView 展示的 ajax XML。帖子页脚本里也会出现 succeedhandle_，不能靠这个词判断。
+                isAjaxResult(html) -> finish(Result.success(html))
                 // Cloudflare 的验证页是"活的"：它要靠页面里的 JS 自己算完再跳转。
                 // 之前一见验证页就失败重载，等于每次把验证重新开始一遍，永远过不去。
                 // 这里改成原地等它自己跳走。
@@ -376,6 +447,17 @@ class Fetcher(private val ctx: Context) {
         }
     }
 
+    /** Discuz 的 inajax 回包经 WebView 会变成 XML 查看页，和带快速回复脚本的帖子页不是一类。 */
+    private fun isAjaxResult(html: String): Boolean {
+        if (!html.contains("succeedhandle_") && !html.contains("errorhandle_")) return false
+        if (html.contains("id=\"postlist\"") || html.contains("id=\"threadlist\"") ||
+            html.contains("normalthread_") || html.contains("fastpostform") ||
+            html.contains("threadListTit")
+        ) return false
+        return html.contains("xml-viewer-style") || html.contains("<root") ||
+            html.trimStart().startsWith("<?xml")
+    }
+
     private fun isChallenge(html: String): Boolean =
         html.contains("challenges.cloudflare.com") ||
             html.contains("challenge-running") ||
@@ -383,11 +465,11 @@ class Fetcher(private val ctx: Context) {
             html.contains("cf-browser-verification") ||
             html.contains("验证组件") ||
             html.contains("Just a moment") ||
-            html.contains("请稍候") ||
             html.contains("Verifying you are human")
 
     private fun retryOrFail(reason: String) {
         val g = gen
+        Diag.log("fetch", "retryOrFail attempt=" + attempt + " reason=" + reason + " url=" + currentUrl)
         if (attempt >= 2) {
             finish(Result.failure(IllegalStateException(reason)))
             return
@@ -398,16 +480,26 @@ class Fetcher(private val ctx: Context) {
             finish(Result.failure(IllegalStateException(reason)))
         } else {
             main.postDelayed({
-                if (g == gen && !done) web.loadUrl(forceDesktop(url))
+                if (g == gen && !done) {
+                    Diag.log("fetch", "重载 第" + attempt + "次 " + url)
+                    applyCacheMode()
+                    web.loadUrl(forceDesktop(url))
+                }
             }, 1200)
         }
     }
 
     private fun finish(result: Result<String>) {
         if (done) return
-        result.onSuccess { Diag.log("fetch", "完成 bytes=" + it.length + " 拦截资源=" + blocked + " url=" + currentUrl) }
-            .onFailure { Diag.log("fetch", "失败 " + it.message + " url=" + currentUrl) }
+        val ms = if (jobStartedAt == 0L) -1 else System.currentTimeMillis() - jobStartedAt
+        result.onSuccess {
+            Diag.log("fetch", "完成 ms=" + ms + " bytes=" + it.length + " url=" + currentUrl)
+        }.onFailure {
+            Diag.log("fetch", "失败 ms=" + ms + " " + it.message + " url=" + currentUrl)
+        }
         done = true
+        bypassCache = false
+        web.settings.cacheMode = WebSettings.LOAD_DEFAULT
         val cb = callback
         callback = null
         running = false

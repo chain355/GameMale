@@ -92,6 +92,64 @@ class ThreadViewModel : ViewModel() {
     var rateReasonName: String? = null
     var rateSourceHtml: String? = null
     var ratePid: String? = null
+    var taskFlow by mutableStateOf<TaskFlow?>(null)
+}
+
+/** 回复、评分这种要分几步才知道结果的操作，步骤和结局都留在同一个窗口里。 */
+enum class StepMark { Pending, Running, Done, Warn, Failed }
+
+enum class FlowAction { Dismiss, Edit, EditPrevious, RetryReply, RecheckReply, RetryRate, Login }
+
+data class FlowStep(val title: String, val mark: StepMark, val detail: String = "")
+
+data class FlowResult(
+    val title: String,
+    val message: String,
+    val mark: StepMark,
+    val primary: String,
+    val action: FlowAction,
+    val secondary: String? = null,
+    val secondaryAction: FlowAction = FlowAction.Dismiss,
+    val tertiary: String? = null,
+    val tertiaryAction: FlowAction = FlowAction.Dismiss,
+    /** 排在主按钮右侧，样式仍是次要按钮。 */
+    val trailing: String? = null,
+    val trailingAction: FlowAction = FlowAction.Dismiss
+)
+
+data class TaskFlow(
+    val steps: List<FlowStep>,
+    val result: FlowResult? = null,
+    /** 读取评分项这类还没真正提交的步骤，允许直接关掉。 */
+    val cancelable: Boolean = false
+) {
+    val locked: Boolean get() = result == null && !cancelable
+
+    fun runningDetail(detail: String): TaskFlow {
+        val i = steps.indexOfFirst { it.mark == StepMark.Running }
+        if (i < 0) return this
+        val next = steps.toMutableList()
+        next[i] = next[i].copy(detail = detail)
+        return copy(steps = next)
+    }
+
+    fun finishRunning(mark: StepMark, detail: String): TaskFlow {
+        val i = steps.indexOfFirst { it.mark == StepMark.Running }
+        if (i < 0) return this
+        val next = steps.toMutableList()
+        next[i] = next[i].copy(mark = mark, detail = detail)
+        return copy(steps = next)
+    }
+
+    fun startNext(detail: String): TaskFlow {
+        val i = steps.indexOfFirst { it.mark == StepMark.Pending }
+        if (i < 0) return this
+        val next = steps.toMutableList()
+        next[i] = next[i].copy(mark = StepMark.Running, detail = detail)
+        return copy(steps = next)
+    }
+
+    fun withResult(result: FlowResult): TaskFlow = copy(result = result, cancelable = true)
 }
 
 /**
