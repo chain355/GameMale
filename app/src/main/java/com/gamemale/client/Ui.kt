@@ -3,6 +3,7 @@ package com.gamemale.client
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.ui.layout.onSizeChanged
@@ -13,9 +14,10 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.navigationevent.NavigationEvent
 import androidx.compose.animation.core.snap
 import androidx.navigation3.runtime.entryProvider
-import androidx.navigation3.scene.SinglePaneSceneStrategy
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import androidx.navigation3.ui.NavDisplay
 import androidx.compose.animation.core.animateFloatAsState
@@ -38,6 +40,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
@@ -92,11 +95,15 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -897,6 +904,20 @@ internal object NavMotion {
     var popping = false
     /** 这次推入还没把新页从点击区域展开。过渡开始前新页不能先铺满屏幕。 */
     var enterHeld by mutableStateOf(false)
+    /** 系统侧滑返回进行中。点击位置的缩放先让开。 */
+    var predictive = false
+    /** 这次弹出是从侧滑手势来的。松手后的过渡不再套点击位置的缩放。 */
+    var gestureCommit = false
+    /** NavigationEvent.EDGE_LEFT = 0，EDGE_RIGHT = 1。 */
+    var gestureEdge = 0
+    /** 当前页正在跟手指走，或松手后的回位/滑出还没结束。 */
+    var dragging by mutableStateOf(false)
+    /** 被拖动的那一页。松手弹出后栈顶已经换成上一页，位移还要留在这一页上。 */
+    var dragPage: String? = null
+    /** 手指按下时的横坐标。位移是相对它的，避免一开始就跳一截。 */
+    var dragOrigin = 0f
+    /** 手指当前的横坐标。只在绘制时读取，滑动过程中不重组帖子内容。 */
+    var dragX by mutableFloatStateOf(0f)
 }
 
 private val openSpots = mutableStateMapOf<String, Rect>()
@@ -934,6 +955,19 @@ private fun pageBoundsTransform(incomingOnTop: Boolean) = ContentTransform(
     sizeTransform = null,
 )
 
+/**
+ * 预测性返回的场景切换本身不位移。系统给的 progress 会先冲再停，
+ * 再套一层先快后慢，页面就会窜一下然后卡住。位置改由手指坐标直接驱动。
+ * 这里只把离场页多留一会儿，好让松手后的滑出画完。
+ */
+private fun predictivePopTransform(@Suppress("UNUSED_PARAMETER") edge: Int): ContentTransform =
+    ContentTransform(
+        targetContentEnter = EnterTransition.None,
+        initialContentExit = fadeOut(tween(220, easing = LinearEasing), targetAlpha = 0.999f),
+        targetContentZIndex = -1f,
+        sizeTransform = null,
+    )
+
 /** 记下点击区域在屏幕上的位置，供目标页展开和返回时使用。 */
 @Composable
 private fun Modifier.markSpot(key: String?): Modifier {
@@ -952,8 +986,19 @@ private fun Modifier.markSpot(key: String?): Modifier {
 @Composable
 private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifier {
     if (key == null || inPlace) return this
-    val spot = openSpots[key] ?: return this
+    val spot = openSpots[key]
+    if (spot == null) return this
     val transition = LocalNavAnimatedContentScope.current.transition
+    // 取消侧滑时，当前页会从 PostExit 被拉回 Visible。这不是一次新的打开。
+    // 如果还挂上 420ms 的点击展开，帖子会从头再播一遍，看起来像刷新。
+    val restoring = transition.currentState == EnterExitState.PostExit &&
+        transition.targetState == EnterExitState.Visible
+    if (restoring) {
+        NavMotion.enterHeld = false
+        return this
+    }
+    // 侧滑的位移由手指坐标负责。这里再挂 420ms 缩放会把上一页盖住，也会拖长整场过渡。
+    if (NavMotion.predictive || NavMotion.gestureCommit || NavMotion.dragging) return this
     val popping = NavMotion.popping
     val leaving = popping && transition.targetState == EnterExitState.PostExit
     val arriving = !popping && transition.targetState == EnterExitState.Visible
@@ -965,8 +1010,12 @@ private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifie
         if (state == EnterExitState.Visible) 1f else 0f
     }
     val t = progress.coerceIn(0f, 1f)
-    // 只有正在进入的这一页能解除隐藏。离开的页面进度也会小于 1，不能提前放行。
-    if (arriving && NavMotion.enterHeld && running && t < 1f) NavMotion.enterHeld = false
+    // 只有「还没进场」的新页能先藏起来。预测性返回取消时，当前页会从 PostExit 被拉回 Visible，
+    // 进度已经是 1，再藏就会一直白屏。
+    val freshEnter = transition.currentState == EnterExitState.PreEnter
+    if (arriving && NavMotion.enterHeld && (!freshEnter || (running && t < 1f))) {
+        NavMotion.enterHeld = false
+    }
     // 过渡还停在终点时，新页会先被画成整屏。这段时间不画，底下仍是上一页。
     // 不用 graphicsLayer(alpha=0)：那会建一张离屏层，第一帧清成白色。
     if (arriving && NavMotion.enterHeld) {
@@ -992,6 +1041,15 @@ private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifie
         translationX = cx - w / 2f
         translationY = cy - h / 2f
         alpha = t * t
+    }
+}
+
+/** 当前页跟着手指的横坐标走。只在绘制阶段读位移，避免每一帧都重组帖子。 */
+@Composable
+private fun Modifier.gestureSlide(page: AppRoute): Modifier {
+    if (!NavMotion.dragging || NavMotion.dragPage != page.toString()) return this
+    return graphicsLayer {
+        translationX = NavMotion.dragX - NavMotion.dragOrigin
     }
 }
 
@@ -1256,9 +1314,6 @@ fun AppUi(
         route == AppRoute.Attachments && attachSelecting ->
             attachSelectionCount > 0 && attachSelectionCount >= attachments.size
         else -> false
-    }
-    if (inHistorySelection) {
-        androidx.activity.compose.BackHandler(enabled = true) { historyExitSignal++ }
     }
     // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
     val topMenuItems = buildList {
@@ -1562,8 +1617,15 @@ fun AppUi(
                 // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
                 val inPlace = nav.arrivalOf(page) == NavArrival.InPlace
+                DisposableEffect(page) {
+                    onDispose {
+                        NavMotion.gestureCommit = false
+                        NavMotion.predictive = false
+                    }
+                }
                 Box(
                     Modifier
+                        .gestureSlide(page)
                         .motionFrom(pageBoundsKey(page), inPlace)
                         .fillMaxSize()
                         .background(colors.background)
@@ -1857,12 +1919,13 @@ fun AppUi(
             NavDisplay(
                 entries = entries,
                 modifier = Modifier.fillMaxSize(),
-                sceneStrategies = listOf(SinglePaneSceneStrategy()),
                 transitionSpec = {
                     val inPlace = nav.arrivalOf(nav.top) == NavArrival.InPlace
+                    val gestureReturn = NavMotion.dragging || NavMotion.predictive || NavMotion.gestureCommit
                     NavMotion.popping = false
-                    NavMotion.enterHeld = !inPlace
-                    if (inPlace) {
+                    if (gestureReturn) {
+                        // 侧滑取消会被当成一次正向过渡。不能再置 enterHeld，否则当前页会从点击位置重新展开。
+                        NavMotion.enterHeld = false
                         ContentTransform(
                             targetContentEnter = fadeIn(snap()),
                             initialContentExit = fadeOut(snap()),
@@ -1870,21 +1933,113 @@ fun AppUi(
                             sizeTransform = null,
                         )
                     } else {
-                        pageBoundsTransform(incomingOnTop = true)
+                        NavMotion.predictive = false
+                        NavMotion.gestureCommit = false
+                        NavMotion.enterHeld = !inPlace
+                        if (inPlace) {
+                            ContentTransform(
+                                targetContentEnter = fadeIn(snap()),
+                                initialContentExit = fadeOut(snap()),
+                                targetContentZIndex = 1f,
+                                sizeTransform = null,
+                            )
+                        } else {
+                            pageBoundsTransform(incomingOnTop = true)
+                        }
                     }
                 },
                 popTransitionSpec = {
                     NavMotion.popping = true
                     NavMotion.enterHeld = false
-                    pageBoundsTransform(incomingOnTop = false)
+                    if (NavMotion.gestureCommit) {
+                        NavMotion.predictive = true
+                        predictivePopTransform(NavMotion.gestureEdge)
+                    } else {
+                        NavMotion.predictive = false
+                        pageBoundsTransform(incomingOnTop = false)
+                    }
                 },
-                predictivePopTransitionSpec = { _ ->
+                predictivePopTransitionSpec = { edge ->
                     NavMotion.popping = true
+                    NavMotion.predictive = true
+                    NavMotion.gestureCommit = true
+                    NavMotion.gestureEdge = edge
                     NavMotion.enterHeld = false
-                    pageBoundsTransform(incomingOnTop = false)
+                    predictivePopTransform(edge)
                 },
-                onBack = onBack,
+                onBack = { onBack() },
             )
+            // 后注册的返回处理优先。选择模式下退出选择，而不是把整个页面弹出。
+            androidx.activity.compose.BackHandler(enabled = inHistorySelection) {
+                historyExitSignal++
+            }
+            val dispatcher = androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner.current
+                ?.navigationEventDispatcher
+            LaunchedEffect(dispatcher) {
+                var gestureTop = nav.top
+                var settle: Job? = null
+                dispatcher?.transitionState?.collect { state ->
+                    if (state is androidx.navigationevent.NavigationEventTransitionState.InProgress &&
+                        state.direction == androidx.navigationevent.NavigationEventTransitionState.TRANSITIONING_BACK
+                    ) {
+                        val event = state.latestEvent
+                        val fresh = !NavMotion.dragging || settle != null
+                        settle?.cancel()
+                        settle = null
+                        if (fresh) {
+                            gestureTop = nav.top
+                            NavMotion.dragPage = nav.top.toString()
+                            NavMotion.dragOrigin = event.touchX
+                        }
+                        NavMotion.predictive = true
+                        NavMotion.gestureCommit = true
+                        NavMotion.gestureEdge = event.swipeEdge
+                        NavMotion.dragX = event.touchX
+                        NavMotion.dragging = true
+                    } else if (NavMotion.dragging) {
+                        NavMotion.predictive = false
+                        val started = gestureTop
+                        val from = NavMotion.dragX
+                        val origin = NavMotion.dragOrigin
+                        val edge = NavMotion.gestureEdge
+                        withFrameNanos { }
+                        val cancelled = nav.top == started
+                        val to = if (cancelled) {
+                            origin
+                        } else {
+                            val dir = if (edge == NavigationEvent.EDGE_RIGHT) -1f else 1f
+                            from + dir * 4000f
+                        }
+                        settle?.cancel()
+                        settle = launch {
+                            try {
+                                if (kotlin.math.abs(to - from) > 0.5f) {
+                                    animate(
+                                        initialValue = from,
+                                        targetValue = to,
+                                        animationSpec = tween(
+                                            if (cancelled) 160 else 200,
+                                            easing = LinearEasing,
+                                        ),
+                                    ) { value, _ ->
+                                        NavMotion.dragX = value
+                                    }
+                                }
+                            } finally {
+                                if (isActive) {
+                                    NavMotion.dragging = false
+                                    NavMotion.dragX = 0f
+                                    NavMotion.dragPage = null
+                                    if (cancelled) {
+                                        NavMotion.gestureCommit = false
+                                        NavMotion.popping = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         if (verifyPage && verifyWeb != null) {

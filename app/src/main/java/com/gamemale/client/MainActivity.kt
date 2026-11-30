@@ -277,6 +277,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
+        // 部分机型要等窗口属性写回一次，系统才会把侧滑进度交给预测性返回。
+        if (Build.VERSION.SDK_INT >= 34) {
+            window.decorView.post {
+                if (!isDestroyed) window.attributes = window.attributes
+            }
+        }
 
         showLastCrash()
 
