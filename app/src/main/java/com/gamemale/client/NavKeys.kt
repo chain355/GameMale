@@ -16,7 +16,7 @@ import kotlinx.serialization.Serializable
 
 /**
  * 导航键。首页四个标签是同一个 Home 里的横向 Pager，不各占一条栈。
- * 帖子、版块、搜索、设置压在首页栈上。深链单独一条栈，返回即离开应用。
+ * 帖子、版块、搜索、设置压在首页栈上。冷启动的深链单独一条栈，返回先回到首页。
  */
 /**
  * 一次栈顶替换怎么出现。
@@ -78,7 +78,7 @@ class AppNavigation(
     val showBottomBar: Boolean
         get() = top == AppRoute.Home
 
-    /** 栈里还有上一页，或当前是深链帖子（返回应退出应用） */
+    /** 栈里还有上一页，或当前是深链帖子（返回应先回到首页）。 */
     val canGoBack: Boolean
         get() = stack().size > 1 || activeStack == AppRoute.Deep
 
@@ -102,7 +102,15 @@ class AppNavigation(
     }
 
     /**
-     * 弹出当前栈顶。已经在首页或深链帖子上时返回 null，调用方结束 Activity。
+     * 从深链帖子回到首页栈。首页栈仍保持进入深链之前的内容。
+     */
+    fun showHome(): AppRoute {
+        activeId = AppRoute.Home.stackId()
+        return top
+    }
+
+    /**
+     * 弹出当前栈顶。已经在首页，或深链栈只剩占位时返回 null，调用方结束 Activity。
      * 弹出成功时返回新的栈顶，供缓存还原。
      */
     fun pop(): AppRoute? {

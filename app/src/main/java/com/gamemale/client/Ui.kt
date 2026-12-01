@@ -101,9 +101,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -910,14 +908,6 @@ internal object NavMotion {
     var gestureCommit = false
     /** NavigationEvent.EDGE_LEFT = 0，EDGE_RIGHT = 1。 */
     var gestureEdge = 0
-    /** 当前页正在跟手指走，或松手后的回位/滑出还没结束。 */
-    var dragging by mutableStateOf(false)
-    /** 被拖动的那一页。松手弹出后栈顶已经换成上一页，位移还要留在这一页上。 */
-    var dragPage: String? = null
-    /** 手指按下时的横坐标。位移是相对它的，避免一开始就跳一截。 */
-    var dragOrigin = 0f
-    /** 手指当前的横坐标。只在绘制时读取，滑动过程中不重组帖子内容。 */
-    var dragX by mutableFloatStateOf(0f)
 }
 
 private val openSpots = mutableStateMapOf<String, Rect>()
@@ -956,17 +946,25 @@ private fun pageBoundsTransform(incomingOnTop: Boolean) = ContentTransform(
 )
 
 /**
- * 预测性返回的场景切换本身不位移。系统给的 progress 会先冲再停，
- * 再套一层先快后慢，页面就会窜一下然后卡住。位置改由手指坐标直接驱动。
- * 这里只把离场页多留一会儿，好让松手后的滑出画完。
+ * 侧滑返回的那一场过渡。导航库按系统进度把离场页滑到屏幕外，
+ * 松手确认后同一场滑出播完，页面离开时被移除。上一页从头到尾停在底下。
+ * 手势过程中进度要线性对应位移；松手后的收尾再先快后慢。
  */
-private fun predictivePopTransform(@Suppress("UNUSED_PARAMETER") edge: Int): ContentTransform =
-    ContentTransform(
+private fun backSlideTransform(edge: Int, release: Boolean): ContentTransform {
+    val easing = if (release) FastOutSlowInEasing else LinearEasing
+    val duration = if (release) 280 else 300
+    return ContentTransform(
         targetContentEnter = EnterTransition.None,
-        initialContentExit = fadeOut(tween(220, easing = LinearEasing), targetAlpha = 0.999f),
+        initialContentExit = slideOutHorizontally(
+            animationSpec = tween(duration, easing = easing),
+            targetOffsetX = { width ->
+                if (edge == NavigationEvent.EDGE_RIGHT) -width else width
+            },
+        ),
         targetContentZIndex = -1f,
         sizeTransform = null,
     )
+}
 
 /** 记下点击区域在屏幕上的位置，供目标页展开和返回时使用。 */
 @Composable
@@ -997,8 +995,8 @@ private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifie
         NavMotion.enterHeld = false
         return this
     }
-    // 侧滑的位移由手指坐标负责。这里再挂 420ms 缩放会把上一页盖住，也会拖长整场过渡。
-    if (NavMotion.predictive || NavMotion.gestureCommit || NavMotion.dragging) return this
+    // 侧滑的位移由导航库那一场滑出负责。这里再挂点击位置的缩放会叠上去。
+    if (NavMotion.predictive || NavMotion.gestureCommit) return this
     val popping = NavMotion.popping
     val leaving = popping && transition.targetState == EnterExitState.PostExit
     val arriving = !popping && transition.targetState == EnterExitState.Visible
@@ -1044,20 +1042,12 @@ private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifie
     }
 }
 
-/** 当前页跟着手指的横坐标走。只在绘制阶段读位移，避免每一帧都重组帖子。 */
-@Composable
-private fun Modifier.gestureSlide(page: AppRoute): Modifier {
-    if (!NavMotion.dragging || NavMotion.dragPage != page.toString()) return this
-    return graphicsLayer {
-        translationX = NavMotion.dragX - NavMotion.dragOrigin
-    }
-}
-
 @Composable
 fun AppUi(
     nav: AppNavigation,
     forumPage: ForumPage?,
     threadPage: ThreadPage?,
+    threadOf: (String) -> ThreadPage?,
     statusOf: (String) -> PageUi,
     dark: Boolean,
     host: android.view.View,
@@ -1609,7 +1599,7 @@ fun AppUi(
                     AppRoute.Search -> "搜索"
                     AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
                     is AppRoute.Forum -> page.title.ifEmpty { "版块" }
-                    is AppRoute.Thread -> threadPage?.subject?.takeIf { it.isNotBlank() }
+                    is AppRoute.Thread -> threadOf(page.url)?.subject?.takeIf { it.isNotBlank() }
                         ?: page.title.ifEmpty { "帖子" }
                     AppRoute.Deep -> "帖子"
                 }
@@ -1625,7 +1615,6 @@ fun AppUi(
                 }
                 Box(
                     Modifier
-                        .gestureSlide(page)
                         .motionFrom(pageBoundsKey(page), inPlace)
                         .fillMaxSize()
                         .background(colors.background)
@@ -1839,6 +1828,7 @@ fun AppUi(
                                 }
                                 ScenePage(thread) {
                                 val ui = statusOf(thread.url)
+                                val page = threadOf(thread.url)
                                 if (ui.error != null) {
                                     ErrorView(
                                         ui.error, onRetry, onDump, onLogin,
@@ -1847,11 +1837,11 @@ fun AppUi(
                                         onOpenAccounts = onOpenAccounts,
                                         onOpenBrowser = onOpenBrowser
                                     )
-                                } else if (threadPage == null) {
+                                } else if (page == null) {
                                     ThreadPageSkeleton()
                                 } else {
                                     ThreadView(
-                                        page = threadPage, loading = ui.loading, onLoad = onLoad, onExternal = onExternal,
+                                        page = page, loading = ui.loading, onLoad = onLoad, onExternal = onExternal,
                                         onReply = onReply, onRate = onRate, onAttach = onAttach, onImage = onImage,
                                         listState = threadListState, threadTid = threadTid,
                                         attachments = attachments, attachLoads = attachLoads, attachTexts = attachTexts,
@@ -1921,7 +1911,7 @@ fun AppUi(
                 modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
                     val inPlace = nav.arrivalOf(nav.top) == NavArrival.InPlace
-                    val gestureReturn = NavMotion.dragging || NavMotion.predictive || NavMotion.gestureCommit
+                    val gestureReturn = NavMotion.predictive || NavMotion.gestureCommit
                     NavMotion.popping = false
                     if (gestureReturn) {
                         // 侧滑取消会被当成一次正向过渡。不能再置 enterHeld，否则当前页会从点击位置重新展开。
@@ -1952,8 +1942,7 @@ fun AppUi(
                     NavMotion.popping = true
                     NavMotion.enterHeld = false
                     if (NavMotion.gestureCommit) {
-                        NavMotion.predictive = true
-                        predictivePopTransform(NavMotion.gestureEdge)
+                        backSlideTransform(NavMotion.gestureEdge, release = true)
                     } else {
                         NavMotion.predictive = false
                         pageBoundsTransform(incomingOnTop = false)
@@ -1965,7 +1954,7 @@ fun AppUi(
                     NavMotion.gestureCommit = true
                     NavMotion.gestureEdge = edge
                     NavMotion.enterHeld = false
-                    predictivePopTransform(edge)
+                    backSlideTransform(edge, release = false)
                 },
                 onBack = { onBack() },
             )
@@ -1977,65 +1966,17 @@ fun AppUi(
                 ?.navigationEventDispatcher
             LaunchedEffect(dispatcher) {
                 var gestureTop = nav.top
-                var settle: Job? = null
                 dispatcher?.transitionState?.collect { state ->
                     if (state is androidx.navigationevent.NavigationEventTransitionState.InProgress &&
                         state.direction == androidx.navigationevent.NavigationEventTransitionState.TRANSITIONING_BACK
                     ) {
-                        val event = state.latestEvent
-                        val fresh = !NavMotion.dragging || settle != null
-                        settle?.cancel()
-                        settle = null
-                        if (fresh) {
-                            gestureTop = nav.top
-                            NavMotion.dragPage = nav.top.toString()
-                            NavMotion.dragOrigin = event.touchX
-                        }
-                        NavMotion.predictive = true
-                        NavMotion.gestureCommit = true
-                        NavMotion.gestureEdge = event.swipeEdge
-                        NavMotion.dragX = event.touchX
-                        NavMotion.dragging = true
-                    } else if (NavMotion.dragging) {
+                        gestureTop = nav.top
+                    } else if (NavMotion.gestureCommit) {
                         NavMotion.predictive = false
-                        val started = gestureTop
-                        val from = NavMotion.dragX
-                        val origin = NavMotion.dragOrigin
-                        val edge = NavMotion.gestureEdge
-                        withFrameNanos { }
-                        val cancelled = nav.top == started
-                        val to = if (cancelled) {
-                            origin
-                        } else {
-                            val dir = if (edge == NavigationEvent.EDGE_RIGHT) -1f else 1f
-                            from + dir * 4000f
-                        }
-                        settle?.cancel()
-                        settle = launch {
-                            try {
-                                if (kotlin.math.abs(to - from) > 0.5f) {
-                                    animate(
-                                        initialValue = from,
-                                        targetValue = to,
-                                        animationSpec = tween(
-                                            if (cancelled) 160 else 200,
-                                            easing = LinearEasing,
-                                        ),
-                                    ) { value, _ ->
-                                        NavMotion.dragX = value
-                                    }
-                                }
-                            } finally {
-                                if (isActive) {
-                                    NavMotion.dragging = false
-                                    NavMotion.dragX = 0f
-                                    NavMotion.dragPage = null
-                                    if (cancelled) {
-                                        NavMotion.gestureCommit = false
-                                        NavMotion.popping = false
-                                    }
-                                }
-                            }
+                        if (nav.top == gestureTop) {
+                            // 松手取消，栈没变。确认返回时栈已经弹出，滑出还留在弹出过渡上。
+                            NavMotion.gestureCommit = false
+                            NavMotion.popping = false
                         }
                     }
                 }

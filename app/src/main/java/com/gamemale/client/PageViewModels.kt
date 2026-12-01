@@ -81,6 +81,8 @@ class ForumViewModel : ViewModel() {
 /** 帖子页：正文、回复、评分、看图。WebView 仍留在 Activity。 */
 class ThreadViewModel : ViewModel() {
     var threadPage by mutableStateOf<ThreadPage?>(null)
+    /** 栈里每一篇帖子各自的正文。预测性返回要同时画出上一篇，不能只留当前这一份。 */
+    var shownThreads by mutableStateOf<Map<String, ThreadPage>>(emptyMap())
     var replyOpen by mutableStateOf(false)
     var rateOpen by mutableStateOf(false)
     var rateFields by mutableStateOf<List<Triple<String, String, String>>>(emptyList())

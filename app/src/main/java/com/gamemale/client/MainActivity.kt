@@ -135,6 +135,31 @@ class MainActivity : ComponentActivity() {
     private var threadPage: ThreadPage?
         get() = threadVm.threadPage
         set(value) { threadVm.threadPage = value }
+
+    /** 记下这篇帖子的正文，返回时底下那一页仍能画出它，而不是当前这篇。 */
+    private fun keepShown(url: String, page: ThreadPage) {
+        val key = pageKey(url)
+        val cur = threadVm.shownThreads
+        if (cur[key] === page) return
+        val next = LinkedHashMap(cur)
+        next.remove(key)
+        next[key] = page
+        while (next.size > 8) {
+            val oldest = next.keys.firstOrNull() ?: break
+            if (oldest == key) break
+            next.remove(oldest)
+        }
+        threadVm.shownThreads = next
+    }
+
+    private fun showThread(url: String, page: ThreadPage) {
+        keepShown(url, page)
+        threadPage = page
+        loadedThreadUrl = url
+    }
+
+    private fun threadFor(url: String): ThreadPage? = threadVm.shownThreads[pageKey(url)]
+
     /**
      * 每个页面地址一份加载状态。
      * 搜索列表、某一页版块、某一页帖子各记各的，后打开的页面不会把前面的转圈或报错盖掉。
@@ -389,6 +414,7 @@ class MainActivity : ComponentActivity() {
                     nav = navigation,
                     forumPage = forumPage,
                     threadPage = threadPage,
+                    threadOf = { threadFor(it) },
                     statusOf = { statusOf(it) },
                     dark = darkMode,
                     host = browserHost,
@@ -674,6 +700,15 @@ class MainActivity : ComponentActivity() {
         fetcher.attach(browserHost)
     }
 
+    /** 文本里的本站帖子链接。其他网站即使路径里有 thread- 也不接管。 */
+    private fun threadUrlFromText(raw: String?): String? {
+        if (raw.isNullOrBlank() || !raw.contains("gamemale.com", ignoreCase = true)) return null
+        val tid = Regex("thread-(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: Regex("tid=(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: return null
+        return SITE + "thread-" + tid + "-1-1.html"
+    }
+
     /** 从 VIEW / SEND intent 里取出帖子 URL（外部分享进来的 gamemale 帖子链接） */
     private fun threadUrlFromIntent(intent: Intent?): String? {
         if (intent == null) return null
@@ -681,11 +716,20 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> intent.data?.toString()
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
             else -> null
-        } ?: return null
-        val tid = Regex("thread-(\\d+)").find(raw)?.groupValues?.get(1)
-            ?: Regex("tid=(\\d+)").find(raw)?.groupValues?.get(1)
-            ?: return null
-        return SITE + "thread-" + tid + "-1-1.html"
+        }
+        return threadUrlFromText(raw)
+    }
+
+    private fun navTrace(): String {
+        if (!::routes.isInitialized) return "?"
+        val pages = routes.stack().joinToString(" > ") { route ->
+            when (route) {
+                is AppRoute.Thread -> "Thread(" + (tidOf(route.url) ?: route.url) + ")"
+                is AppRoute.Forum -> "Forum"
+                else -> route.toString()
+            }
+        }
+        return routes.activeId + " [" + pages + "]"
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -693,13 +737,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         val url = threadUrlFromIntent(intent) ?: return
         if (!::routes.isInitialized) return
-        // 同样推迟到解析成功后再写，避免删帖/审核页留下空记录
-        routes.openDeepLink(AppRoute.Thread(url, "帖子"))
-        openThreadTid = tidOf(url)
-        threadPage = null
-        loadedThreadUrl = null
-        lastHtml = ""
-        load(url)
+        // 应用已经在前台或后台：压到当前栈上，保留首页和上一篇。
+        Diag.log("nav", "onNewIntent push " + url + " from " + navTrace())
+        openThreadUrl(url, "帖子")
     }
 
     override fun onResume() {
@@ -1156,7 +1196,7 @@ class MainActivity : ComponentActivity() {
                                 if (fp.threads.isEmpty()) {
                                     val tp = Site.parseThread(html)
                                     if (tp.posts.isNotEmpty()) {
-                                        threadPage = tp
+                                        showThread(url, tp)
                                         showAsThread(url, tp.subject)
                                     }
                                 }
@@ -1276,7 +1316,7 @@ class MainActivity : ComponentActivity() {
                         toast(if (notice != null) "刷新失败：$notice" else "刷新失败：页面里没有楼层")
                         return@onSuccess
                     }
-                    threadPage = tp
+                    showThread(url, tp)
                     lastHtml = html
                     editPage(url) { it.copy(error = null) }
                     tidOf(url)?.let { cache.save(it, tp.subject, tp.lastEdit, html) }
@@ -1284,7 +1324,7 @@ class MainActivity : ComponentActivity() {
                     prefetchThreadImages(tp)
                     toast("正文已刷新")
                 }.onFailure {
-                    threadPage = keep
+                    if (keep != null) showThread(url, keep) else threadPage = null
                     toast("刷新失败：" + (it.message ?: ""))
                 }
             }
@@ -1328,12 +1368,12 @@ class MainActivity : ComponentActivity() {
                                 refreshLogin(html)
                                 val parsed = Site.parseThread(html)
                                 if (parsed.posts.isEmpty() || Site.threadMissing(html)) {
-                                    threadPage = keepThread
+                                    showThread(n.url, keepThread)
                                     editPage(n.url) { it.copy(loading = false) }
                                     failed = Site.parseThreadNotice(html)?.message
                                         ?: "刷新失败，页面内容没有加载出来"
                                 } else {
-                                    threadPage = parsed
+                                    showThread(n.url, parsed)
                                     val fresh = threadPage
                                     fresh?.let { tp ->
                                         tidOf(n.url)?.toLongOrNull()?.let { tid ->
@@ -1351,11 +1391,11 @@ class MainActivity : ComponentActivity() {
                                     ok = true
                                 }
                             }.onFailure {
-                                threadPage = keepThread
+                                showThread(n.url, keepThread)
                                 failed = "刷新正文失败，页面仍可正常阅读"
                             }
                         }.onFailure {
-                            threadPage = keepThread
+                            showThread(n.url, keepThread)
                             failed = "刷新正文失败，页面仍可正常阅读"
                         }
                         editPage(n.url) { it.copy(loading = false) }
@@ -1555,6 +1595,7 @@ class MainActivity : ComponentActivity() {
         // 帖子被删/审核中时不应该留下一条「帖子」这种空标题记录。
         // 历史里已经存成「网页无法打开」的脏标题也先收起来，等正文解析出真标题再换。
         routes.push(AppRoute.Thread(url, title.takeIf(HistoryTitle::usable) ?: "帖子"))
+        Diag.log("nav", "push thread " + url + " -> " + navTrace())
         val tid = tidOf(url)
         val disk = tid?.let { cache.read(it) }
         val cached = tid?.let { threadCache[it] } ?: disk?.first
@@ -1568,9 +1609,8 @@ class MainActivity : ComponentActivity() {
             // 本地已有整页，立即还原；随后后台核对标题/编辑时间，有变化才替换
             runCatching {
                 val tp = Site.parseThread(cached)
-                threadPage = tp
+                showThread(url, tp)
                 lastHtml = cached
-                loadedThreadUrl = url
                 refreshLogin(cached)
                 rememberThread(url, tp)
             }
@@ -1620,8 +1660,7 @@ class MainActivity : ComponentActivity() {
                             val fallbackTitle = (routes.top as? AppRoute.Thread)?.title ?: "帖子"
                             showAsThread(url, tp.subject.takeIf(HistoryTitle::usable) ?: fallbackTitle, arrival)
                             if (tp.posts.isNotEmpty()) {
-                                threadPage = tp
-                                loadedThreadUrl = url
+                                showThread(url, tp)
                                 ok(url)
                             } else {
                                 applyThreadHtml(html, url)
@@ -1706,7 +1745,12 @@ class MainActivity : ComponentActivity() {
                             fresh.lastEdit != old.lastEdit ||
                             fresh.posts.size != old.posts.size
                         ) {
-                            threadPage = fresh
+                            keepShown(url, fresh)
+                            val top = routes.top as? AppRoute.Thread
+                            if (top != null && pageKey(top.url) == pageKey(url)) {
+                                threadPage = fresh
+                                loadedThreadUrl = url
+                            }
                             lastHtml = html
                             refreshLogin(html)
                             if (tid != null) cache.save(tid, fresh.subject, fresh.lastEdit, html)
@@ -2132,7 +2176,12 @@ class MainActivity : ComponentActivity() {
 
     private fun goBack() {
         if (loginPage) { closeLogin(); return }
-        val revealed = routes.pop() ?: run {
+        val revealed = routes.pop() ?: if (routes.activeStack == AppRoute.Deep) {
+            routes.showHome().also { Diag.log("nav", "deep back -> " + navTrace()) }
+        } else {
+            null
+        }
+        if (revealed == null) {
             finish()
             return
         }
@@ -2149,19 +2198,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
             is AppRoute.Thread -> {
-                // 设置页返回帖子详情：本地已有同一帖就直接还原，不重新抓取
-                if (threadPage != null && loadedThreadUrl == revealed.url) {
+                // 预测性返回时这一页已经在底下画着。直接用那一份，避免松手后再换成另一份正文。
+                val kept = threadFor(revealed.url)
+                if (kept != null) {
+                    threadPage = kept
+                    loadedThreadUrl = revealed.url
                     editPage(revealed.url) { it.copy(error = null) }
                 } else {
                     val tid = Regex("thread-(\\d+)").find(revealed.url)?.groupValues?.get(1)
                     val disk = tid?.let { cache.read(it) }
                     if (disk != null) {
                         runCatching {
-                            threadPage = Site.parseThread(disk.first)
+                            showThread(revealed.url, Site.parseThread(disk.first))
                             lastHtml = disk.first
-                            loadedThreadUrl = revealed.url
                         }
                     } else load(revealed.url)
+                }
+            }
+            AppRoute.Home -> {
+                if (animePage == null) {
+                    SnapshotStore.get(ANIME_URL)?.let { animePage = it.copy(title = "和谐动漫") }
+                    SnapshotStore.get(GAME_URL)?.let { gamePage = it.copy(title = "和谐游戏") }
+                    load(animeUrl)
                 }
             }
             else -> {}
@@ -2388,8 +2446,7 @@ class MainActivity : ComponentActivity() {
                 })
                 return@bgParse
             }
-            threadPage = tp
-            loadedThreadUrl = url
+            showThread(url, tp)
             retryCount = 0
             ok(url)
             prefetchThreadImages(tp)
@@ -2411,7 +2468,8 @@ class MainActivity : ComponentActivity() {
         val tid = tidOf(url)?.toLongOrNull()
         val cur = routes.top as? AppRoute.Thread
         if (cur != null && tid != null && tidOf(cur.url)?.toLongOrNull() == tid) {
-            if (cur.title != subject) routes.replaceTop(cur.copy(title = subject))
+            // 只换顶栏标题。按打开新页来替换会再播一次进入动画，看起来像又弹出一篇。
+            if (cur.title != subject) routes.replaceTop(cur.copy(title = subject), NavArrival.InPlace)
         }
         if (tid != null) watchLater = WatchStore.rename(this, tid, subject)
     }
@@ -4246,6 +4304,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternal(url: String) {
+        val thread = threadUrlFromText(url)
+        if (thread != null) {
+            Diag.log("nav", "in-app link " + url)
+            openThreadUrl(thread, "帖子")
+            return
+        }
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
