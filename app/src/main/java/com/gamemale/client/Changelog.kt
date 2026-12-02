@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.6",
+            changes = listOf(
+                "侧滑返回跟随手指，取消后不再重播页面打开动画",
+                "侧滑松手返回时不再闪一下"
+            )
+        ),
+        Release(
             "5.4.5",
             changes = listOf(
                 "回复和评分提交后留在原窗口，可重试或返回修改",
