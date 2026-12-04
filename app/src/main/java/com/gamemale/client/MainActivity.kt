@@ -211,6 +211,9 @@ class MainActivity : ComponentActivity() {
     private var imageUrl: String?
         get() = threadVm.imageUrl
         set(value) { threadVm.imageUrl = value }
+    private var imageGroup: List<String>
+        get() = threadVm.imageGroup
+        set(value) { threadVm.imageGroup = value }
     private lateinit var cache: ThreadCache
     private var themeMode: Int
         get() = settingsVm.themeMode
@@ -521,7 +524,10 @@ class MainActivity : ComponentActivity() {
                     },
                     onRate = { pid -> openRate(pid) },
                     onAttach = { at -> openAttach(at) },
-                    onImage = { url -> imageUrl = url },
+                    onImage = { url ->
+                        imageGroup = previewImagesFor(url)
+                        imageUrl = url
+                    },
                     replyOpen = replyOpen,
                     replyDraft = if (editingReply) replyPrefill else draftTid()?.let { replyDrafts[it] }.orEmpty(),
                     replyComposerKey = replyComposerKey,
@@ -545,7 +551,8 @@ class MainActivity : ComponentActivity() {
                     taskFlow = taskFlow,
                     onFlowAction = { onFlowAction(it) },
                     imageUrl = imageUrl,
-                    onCloseImage = { imageUrl = null },
+                    imageGroup = imageGroup,
+                    onCloseImage = { imageUrl = null; imageGroup = emptyList() },
                     busy = busy,
                     onDump = { dumpHtml("debug") },
                     onQuickForum = { url, title -> openQuick(url, title) },
@@ -652,6 +659,7 @@ class MainActivity : ComponentActivity() {
                     animeUrl = animeUrl,
                     gameUrl = gameUrl,
                     onRootTab = { selectRootTab(it) },
+                    onMarkAllRead = { markAllRead(it) },
                     homeJump = homeJump,
                     homeJumpGen = homeJumpGen,
                     blockedWords = blockedWords,
@@ -1018,6 +1026,32 @@ class MainActivity : ComponentActivity() {
                 logHistoryView()
             }
         }
+    }
+
+    /** 长按底栏「和谐动漫 / 和谐游戏」：把对应列表里已加载的未读帖一次标为已读。 */
+    private fun markAllRead(tab: Int) {
+        val page = when (tab) {
+            0 -> animePage
+            1 -> gamePage
+            else -> return
+        }
+        val ids = page?.threads
+            ?.filter { !ContentPrefs.hit(it.title, blockedWords) }
+            ?.mapNotNull { it.tid.toLongOrNull() }
+            ?.filter { it > 0 }
+            ?.toSet()
+            .orEmpty()
+        if (ids.isEmpty()) {
+            toast("列表还没加载好")
+            return
+        }
+        val unread = ids - readTids
+        if (unread.isEmpty()) {
+            toast("当前列表没有未读帖子")
+            return
+        }
+        readTids = ReadStore.markAll(this, unread)
+        toast("已标记 " + unread.size + " 篇为已读")
     }
 
     /** 切到动漫或游戏根页面：有缓存就铺上，没有再去拉。 */
@@ -1805,6 +1839,9 @@ class MainActivity : ComponentActivity() {
                         )
                         showForum(url, merged)
                         forumCache[url] = merged
+                        // 首次切到某个板块时的后台刷新也要落快照；
+                        // 否则新帖只留在内存里，重启后刷新前只能看到更早的一版。
+                        SnapshotStore.put(url, merged)
                         prefetchToken++
                         prefetchThumbs(merged)
                     }.onFailure { e ->
@@ -1823,6 +1860,17 @@ class MainActivity : ComponentActivity() {
                 if (r.isSuccess) editPage(url) { it.copy(refreshing = false) }
             }
         }
+    }
+
+    /** 列表里点某张预览图时，把同一篇帖子的预览图作为查看器图集，支持左右滑。 */
+    private fun previewImagesFor(url: String): List<String> {
+        if (routes.top is AppRoute.Thread) return emptyList()
+        val pages = listOfNotNull(forumPage, animePage, gamePage)
+        for (page in pages) {
+            val hit = page.threads.firstOrNull { t -> t.thumbs.any { it == url } } ?: continue
+            return hit.thumbs.distinct()
+        }
+        return emptyList()
     }
 
     /** 图片交给系统相册/看图应用：先下载到应用缓存，再用 FileProvider 授权打开 */

@@ -87,6 +87,8 @@ class ThreadViewModel : ViewModel() {
     var rateOpen by mutableStateOf(false)
     var rateFields by mutableStateOf<List<Triple<String, String, String>>>(emptyList())
     var imageUrl by mutableStateOf<String?>(null)
+    /** 首页/版块列表点预览图时，查看器里可左右滑动的这一组图；帖子页为空时用正文图集。 */
+    var imageGroup by mutableStateOf<List<String>>(emptyList())
     var openThreadTid by mutableStateOf<String?>(null)
 
     var loadedThreadUrl: String? = null

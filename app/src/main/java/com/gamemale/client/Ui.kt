@@ -508,6 +508,12 @@ internal class PressDragState {
     var pointerX by mutableStateOf(-1f)
     var inside by mutableStateOf(true)
     var onCommit: ((Int) -> Unit)? = null
+    /** 当前这组导航/菜单项的长按回调；没有设置时不影响原有点按与拖动。 */
+    var onLongPress: ((Int) -> Unit)? = null
+    /** 哪些项支持长按。其余项按久一点仍然只算点按，不吞掉原操作。 */
+    var allowLongPress: ((Int) -> Boolean)? = null
+    /** 这一次按压已经触发过长按，松手时不再当成点按。 */
+    var longPressed by mutableStateOf(false)
 
     fun reset() {
         hover = -1
@@ -516,12 +522,27 @@ internal class PressDragState {
         inside = true
         dragging = false
         moved = false
+        longPressed = false
     }
 }
 
 /** 按住后手指可以滑到同组其它项：高亮跟着走，松手执行所在项 */
 private fun Modifier.pressDragTarget(state: PressDragState, index: Int): Modifier = composed {
     var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val handler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val longPress = remember(index, state) {
+        Runnable {
+            if (!state.moved && state.hover == index && state.onLongPress != null &&
+                state.allowLongPress?.invoke(index) != false
+            ) {
+                state.longPressed = true
+                state.onLongPress?.invoke(index)
+            }
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(handler, longPress) {
+        onDispose { handler.removeCallbacks(longPress) }
+    }
     this
         .onGloballyPositioned {
             origin = it.positionInRoot()
@@ -540,6 +561,10 @@ private fun Modifier.pressDragTarget(state: PressDragState, index: Int): Modifie
                 state.inside = state.panel == androidx.compose.ui.geometry.Rect.Zero ||
                     state.panel.contains(absDown)
                 state.dragging = false
+                state.longPressed = false
+                if (state.onLongPress != null) {
+                    handler.postDelayed(longPress, viewConfiguration.longPressTimeoutMillis)
+                }
                 var last = index
                 while (true) {
                     val e = awaitPointerEvent()
@@ -552,6 +577,7 @@ private fun Modifier.pressDragTarget(state: PressDragState, index: Int): Modifie
                     // 手指要真的滑出一段距离才算拖动；直接点按时轻微抖动不算
                     if ((ch.position - start).getDistance() > viewConfiguration.touchSlop) {
                         state.moved = true
+                        handler.removeCallbacks(longPress)
                         val hit = state.bounds.entries
                             .sortedBy { it.value.top }
                             .firstOrNull { it.value.contains(pt) }
@@ -565,10 +591,13 @@ private fun Modifier.pressDragTarget(state: PressDragState, index: Int): Modifie
                     }
                     if (!ch.pressed) break
                 }
+                handler.removeCallbacks(longPress)
                 // 松手时手指在菜单外：不执行任何功能，高亮直接复位消失
                 val onRow = state.bounds[state.hover]
                     ?.contains(androidx.compose.ui.geometry.Offset(state.pointerX, state.pointerY)) == true
-                if (state.inside && state.hover >= 0 && onRow) state.onCommit?.invoke(last)
+                if (state.inside && state.hover >= 0 && onRow && !state.longPressed) {
+                    state.onCommit?.invoke(last)
+                }
                 state.reset()
             }
         }
@@ -1094,6 +1123,7 @@ fun AppUi(
     taskFlow: TaskFlow? = null,
     onFlowAction: (FlowAction) -> Unit = {},
     imageUrl: String?,
+    imageGroup: List<String> = emptyList(),
     onCloseImage: () -> Unit,
     busy: Boolean,
     currentUrl: String,
@@ -1150,6 +1180,7 @@ fun AppUi(
     animeUrl: String = ANIME_URL,
     gameUrl: String = GAME_URL,
     onRootTab: (Int) -> Unit = {},
+    onMarkAllRead: (Int) -> Unit = {},
     homeJump: Int = -1,
     homeJumpGen: Int = 0,
     blockedWords: List<String> = emptyList(),
@@ -1346,6 +1377,15 @@ fun AppUi(
             fun BoxScope.HomeChrome(source: PageBlur) {
         // 底部三个 tab，跟首页 pager 同一页；按住可以滑到旁边的项
         val navDrag = remember { PressDragState() }
+        val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+        // 长按动漫/游戏按钮：把该列表当前已加载的未读帖一次标为已读。
+        navDrag.allowLongPress = { idx -> idx <= 1 }
+        navDrag.onLongPress = { idx ->
+            if (idx <= 1) {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                onMarkAllRead(idx)
+            }
+        }
         // 「和谐动漫 / 和谐游戏」：单击在顶部时刷新，否则回顶；300ms 内双击刷新当前列表。
         // 按压拖动（超过 touchSlop）只执行原来的切页，不触发回顶或刷新。
         var navTapIndex by remember { mutableIntStateOf(-1) }
@@ -2195,8 +2235,9 @@ fun AppUi(
         )
         if (rateOpen) RateDialog(rateDraft, rateFields, taskFlow, onCancelRate, onSendRate, onFlowAction)
         if (imageUrl != null) {
-            val allImages = remember(threadPage) {
-                threadPage?.posts?.flatMap { p -> collectImageUrls(p.blocks) }?.distinct().orEmpty()
+            val allImages = remember(threadPage, imageGroup) {
+                if (imageGroup.isNotEmpty()) imageGroup.distinct()
+                else threadPage?.posts?.flatMap { p -> collectImageUrls(p.blocks) }?.distinct().orEmpty()
             }
             ImageDialog(allImages, imageUrl, onCloseImage)
         }

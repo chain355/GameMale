@@ -19,6 +19,14 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "5.4.7",
+            changes = listOf(
+                "首页预览图可在查看器内左右切换",
+                "长按底栏动漫/游戏可一键标记当前列表已读",
+                "修正重启后板块列表未显示上次刷新内容"
+            )
+        ),
+        Release(
             "5.4.6",
             changes = listOf(
                 "侧滑返回跟随手指，取消后不再重播页面打开动画",

@@ -48,6 +48,22 @@ object ReadStore {
         return LinkedHashSet(trimmed)
     }
 
+    /** 批量标记已读：长按底栏时只写一次盘，避免一页几十条逐个重写。 */
+    fun markAll(ctx: Context, tids: Collection<Long>): Set<Long> {
+        val valid = tids.filter { it > 0 }
+        if (valid.isEmpty()) return load(ctx)
+        val old = load(ctx)
+        val next = LinkedHashSet(old)
+        var changed = false
+        for (tid in valid) {
+            if (next.add(tid)) changed = true
+        }
+        if (!changed) return old
+        val trimmed = if (next.size > MAX) next.toList().takeLast(MAX) else next.toList()
+        save(ctx, trimmed)
+        return LinkedHashSet(trimmed)
+    }
+
     fun clear(ctx: Context) {
         runCatching { file(ctx).delete() }
     }

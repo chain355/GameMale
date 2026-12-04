@@ -299,11 +299,16 @@ object SnapshotStore {
                         .put("avatar", t.avatar)
                 )
             }
-            f.writeText(
-                JSONObject().put("url", url).put("title", page.title)
-                    .put("pageNo", page.pageNo).put("pageCount", page.pageCount)
-                    .put("threads", arr).toString()
-            )
+            val json = JSONObject().put("url", url).put("title", page.title)
+                .put("pageNo", page.pageNo).put("pageCount", page.pageCount)
+                .put("threads", arr).toString()
+            // 先写临时文件再替换：刷新刚回来就被系统杀掉时，不会留下半截 JSON。
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(json)
+            if (!tmp.renameTo(f)) {
+                f.writeText(json)
+                tmp.delete()
+            }
             // 最多留 8 个列表快照
             dir?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(8)?.forEach { it.delete() }
         }
