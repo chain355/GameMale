@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.navigationevent.NavigationEvent
 import androidx.compose.animation.core.snap
 import androidx.navigation3.runtime.entryProvider
@@ -44,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.unit.Density
 import coil.compose.SubcomposeAsyncImage
 import androidx.compose.foundation.background
@@ -60,6 +63,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -104,6 +108,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -123,6 +128,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.text.LinkAnnotation
@@ -158,6 +169,7 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -199,6 +211,23 @@ import androidx.compose.ui.unit.IntSize
 import android.view.ViewTreeObserver
 import kotlin.math.ceil
 import com.itos.coui.icons.CouiIcons
+import android.graphics.Paint
+import android.graphics.PathMeasure
+import android.graphics.Typeface
+import com.itos.coui.effect.CouiContour
+import com.itos.coui.effect.CouiContourStyle
+import com.itos.coui.effect.LocalCouiContourGlowEnabled
+import com.itos.coui.effect.SpotlightPreset
+import com.itos.coui.effect.couiButtonFeedback
+import com.itos.coui.effect.rememberCouiSpotlight
+import com.itos.coui.motion.couiPressMotion
+import com.itos.coui.motion.couiTouchMotion
+import com.itos.coui.motion.rememberCouiPressMotion
+import com.itos.coui.motion.rememberCouiTouchMotion
+import com.itos.coui.shape.CouiCapsuleShape
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.semantics.Role
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
 import com.itos.coui.theme.CouiTheme
@@ -215,6 +244,44 @@ import androidx.compose.ui.unit.Velocity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.yield
 import kotlin.math.roundToInt
+import android.os.Build
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalConfiguration
+import com.itos.coui.backdrop.CouiBackdrop
+import com.itos.coui.backdrop.couiBackdrop
+import com.itos.coui.backdrop.drawCouiBackdrop
+import com.itos.coui.backdrop.rememberCouiBackdrop
+import com.itos.coui.menu.rememberCouiWindowBackdrop
+import com.itos.coui.chip.ChipTab
+import com.itos.coui.chip.CouiChipTabDefaults
+import com.itos.coui.dialog.CouiDialogAction
+import com.itos.coui.dialog.CouiDialogActionColors
+import com.itos.coui.dialog.CouiDialogActionStyle
+import com.itos.coui.dialog.CouiDialogDefaults
+import com.itos.coui.dialog.LoadingDialog
+import com.itos.coui.floatingactionbutton.Fab as CouiFab
+import com.itos.coui.menu.CouiMenuItem
+import com.itos.coui.menu.Menu as CouiMenu
+import com.itos.coui.menu.ProvideCouiMenuBackdrop
+import com.itos.coui.menu.couiMenuAnchor
+import com.itos.coui.menu.rememberCouiMenuAnchor
+import com.itos.coui.navigation.CouiNavigationItem
+import com.itos.coui.navigation.CouiNavigationBarAction
+import com.itos.coui.navigation.NavigationBar as CouiNavigationBar
+import com.itos.coui.search.SearchBar as CouiSearchBar
+import com.itos.coui.messageinput.CouiMessageInputAction
+import com.itos.coui.messageinput.MessageInputBar
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import com.itos.coui.search.rememberCouiSearchBarState
+import com.itos.coui.switch.Switch as CouiNativeSwitch
+import com.itos.coui.topappbar.TopAppBar as CouiTopAppBar
+import com.itos.coui.topappbar.TopAppBarButton as CouiTopAppBarButton
+import com.itos.coui.topappbar.CouiTopAppBarDefaults
+import com.itos.coui.sheet.BottomSheet as CouiBottomSheet
+import com.itos.coui.sheet.CouiSheetButton
+import androidx.compose.ui.unit.DpOffset
 
 /** 列表的“阅读”图标：眼睛轮廓 + 瞳孔（COUI 图标集没有合适的，这里自绘） */
 private val ViewVector: ImageVector by lazy {
@@ -251,6 +318,22 @@ private val ReplyVector: ImageVector by lazy {
             lineTo(6f, 21f)
             lineTo(6f, 17f)
             lineTo(4f, 14f)
+            close()
+        }
+    }.build()
+}
+
+/** 消息输入栏的发送箭头，与系统消息输入栏同形。 */
+private val SendUpVector: ImageVector by lazy {
+    ImageVector.Builder("SendUp", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.White)) {
+            moveTo(12f, 3.2f)
+            lineTo(20.6f, 12.2f)
+            lineTo(14.4f, 12.2f)
+            lineTo(14.4f, 20.6f)
+            lineTo(9.6f, 20.6f)
+            lineTo(9.6f, 12.2f)
+            lineTo(3.4f, 12.2f)
             close()
         }
     }.build()
@@ -481,6 +564,189 @@ private val ShareVector: ImageVector by lazy {
         .dot(5f, 12f, 2.7f)
         .dot(18.4f, 6.2f, 2.7f)
         .dot(18.4f, 17.8f, 2.7f)
+        .build()
+}
+
+private val StarVector: ImageVector by lazy {
+    ImageVector.Builder("Star", 24.dp, 24.dp, 24f, 24f)
+        .path(fill = SolidColor(Color.White)) {
+            moveTo(12f, 2.6f)
+            lineTo(14.9f, 8.5f)
+            lineTo(21.4f, 9.4f)
+            lineTo(16.7f, 14f)
+            lineTo(17.8f, 20.5f)
+            lineTo(12f, 17.4f)
+            lineTo(6.2f, 20.5f)
+            lineTo(7.3f, 14f)
+            lineTo(2.6f, 9.4f)
+            lineTo(9.1f, 8.5f)
+            close()
+        }
+        .build()
+}
+
+/** 头像菜单常用图标：复制链接、刷新、浏览器打开、字号示例。 */
+private val CopyVector: ImageVector by lazy {
+    ImageVector.Builder("Copy", 24.dp, 24.dp, 24f, 24f)
+        .path(stroke = SolidColor(Color.White), strokeLineWidth = 1.7f) {
+            moveTo(8.5f, 7.5f); lineTo(19f, 7.5f); lineTo(19f, 20f); lineTo(8.5f, 20f); close()
+        }
+        .path(stroke = SolidColor(Color.White), strokeLineWidth = 1.7f) {
+            moveTo(5f, 16.5f); lineTo(5f, 4f); lineTo(15f, 4f); lineTo(15f, 7.5f)
+        }
+        .build()
+}
+
+private val RefreshVector: ImageVector by lazy {
+    ImageVector.Builder("Refresh", 24.dp, 24.dp, 24f, 24f)
+        .path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f) {
+            val cx = 12f; val cy = 12f; val r = 7.2f
+            for (i in 0..15) {
+                val a = Math.toRadians(35.0 + i * 18.0)
+                val x = cx + r * kotlin.math.cos(a).toFloat()
+                val y = cy + r * kotlin.math.sin(a).toFloat()
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+        }
+        .path(fill = SolidColor(Color.White)) {
+            moveTo(17.4f, 4.2f); lineTo(19.6f, 10.1f); lineTo(13.5f, 8.0f); close()
+        }
+        .build()
+}
+
+private val BrowserVector: ImageVector by lazy {
+    ImageVector.Builder("Browser", 24.dp, 24.dp, 24f, 24f)
+        .path(stroke = SolidColor(Color.White), strokeLineWidth = 1.6f) {
+            val cx = 12f; val cy = 12f; val r = 7.6f
+            for (i in 0..31) {
+                val a = Math.PI * 2 * i / 32.0
+                val x = cx + r * kotlin.math.cos(a).toFloat()
+                val y = cy + r * kotlin.math.sin(a).toFloat()
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+        }
+        .path(stroke = SolidColor(Color.White), strokeLineWidth = 1.4f) {
+            moveTo(4.6f, 12f); lineTo(19.4f, 12f)
+            moveTo(12f, 4.4f)
+            lineTo(7.6f, 12f)
+            lineTo(12f, 19.6f)
+            lineTo(16.4f, 12f)
+            lineTo(12f, 4.4f)
+        }
+        .build()
+}
+
+/** 字体大小菜单的 Aa 示例：取系统字体的真实字形轮廓生成矢量，按目标字号缩放，边缘不会失真。 */
+private val aaVectorCache = HashMap<Int, ImageVector>()
+
+private fun aaVector(scale: Float): ImageVector {
+    val bucket = (scale.coerceIn(0.78f, 1.5f) * 100).roundToInt()
+    return aaVectorCache.getOrPut(bucket) { buildAaVector(bucket / 100f) }
+}
+
+private fun buildAaVector(scale: Float): ImageVector {
+    val typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    // 用最大档位算固定缩放系数，小档位才会真的比大档位小；不能每档各自铺满图标框。
+    val refPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = typeface
+        textSize = 13f * 1.5f
+    }
+    val refGlyph = android.graphics.Path()
+    refPaint.getTextPath("Aa", 0, 2, 0f, 0f, refGlyph)
+    val refBounds = android.graphics.RectF()
+    refGlyph.computeBounds(refBounds, true)
+    val fit = minOf(
+        19.2f / refBounds.width().coerceAtLeast(0.01f),
+        19.2f / refBounds.height().coerceAtLeast(0.01f)
+    )
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = typeface
+        textSize = 13f * scale
+    }
+    val glyph = android.graphics.Path()
+    paint.getTextPath("Aa", 0, 2, 0f, 0f, glyph)
+    val bounds = android.graphics.RectF()
+    glyph.computeBounds(bounds, true)
+    val dx = 12f - (bounds.left + bounds.width() / 2f) * fit
+    val dy = 12f - (bounds.top + bounds.height() / 2f) * fit
+    val builder = ImageVector.Builder("Aa_${scale}", 24.dp, 24.dp, 24f, 24f)
+    builder.path(
+        fill = SolidColor(Color.White),
+        pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+    ) {
+        val measure = PathMeasure(glyph, false)
+        var contour = 0
+        do {
+            val len = measure.length
+            if (len > 0.1f) {
+                val steps = (len / 0.28f).toInt().coerceIn(24, 720)
+                val pos = FloatArray(2)
+                val tan = FloatArray(2)
+                for (i in 0..steps) {
+                    if (measure.getPosTan(len * i / steps, pos, tan)) {
+                        val x = pos[0] * fit + dx
+                        val y = pos[1] * fit + dy
+                        if (i == 0) moveTo(x, y) else lineTo(x, y)
+                    }
+                }
+                close()
+                contour++
+            }
+        } while (measure.nextContour())
+    }
+    return builder.build()
+}
+
+private val AaVector: ImageVector by lazy { aaVector(1f) }
+
+/** 删除图标走矢量，才能直接交给 COUI 导航胶囊的 icon 槽。 */
+private val TrashVector: ImageVector by lazy {
+    ImageVector.Builder("Trash", 24.dp, 24.dp, 24f, 24f)
+        .path(fill = null, stroke = SolidColor(Color.White), strokeLineWidth = 2f) {
+            moveTo(5f, 7f)
+            lineTo(19f, 7f)
+            moveTo(9f, 7f)
+            lineTo(9f, 4f)
+            lineTo(15f, 4f)
+            lineTo(15f, 7f)
+            moveTo(6.6f, 7f)
+            lineTo(7.7f, 21f)
+            lineTo(16.3f, 21f)
+            lineTo(17.4f, 7f)
+            moveTo(10f, 10f)
+            lineTo(10.4f, 18f)
+            moveTo(14f, 10f)
+            lineTo(13.6f, 18f)
+        }
+        .build()
+}
+
+private val HistoryVector: ImageVector by lazy {
+    ImageVector.Builder("History", 24.dp, 24.dp, 24f, 24f)
+        .path(fill = SolidColor(Color.White), pathFillType = androidx.compose.ui.graphics.PathFillType.EvenOdd) {
+            val cx = 12f
+            val cy = 12f
+            fun ring(radius: Float) {
+                for (i in 0 until 24) {
+                    val a = Math.PI * 2 * i / 24.0
+                    val x = cx + radius * kotlin.math.cos(a).toFloat()
+                    val y = cy + radius * kotlin.math.sin(a).toFloat()
+                    if (i == 0) moveTo(x, y) else lineTo(x, y)
+                }
+                close()
+            }
+            ring(9f)
+            ring(7f)
+        }
+        .path(fill = SolidColor(Color.White)) {
+            moveTo(11.1f, 7.2f)
+            lineTo(12.9f, 7.2f)
+            lineTo(12.9f, 12.4f)
+            lineTo(17.2f, 12.4f)
+            lineTo(17.2f, 14.2f)
+            lineTo(11.1f, 14.2f)
+            close()
+        }
         .build()
 }
 
@@ -716,186 +982,217 @@ private fun IconHistory(c: Color) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchDialog(
     history: List<String>,
     onDeleteHistory: (String) -> Unit,
     onCancel: () -> Unit,
-    onSearch: (String) -> Unit
+    onSearch: (String) -> Unit,
+    backdrop: CouiBackdrop?
 ) {
     val colors = CouiTheme.colorScheme
     var text by remember { mutableStateOf("") }
-    val focus = remember { FocusRequester() }
+    // 首帧先保持不可见，再切到可见，才能让遮罩和输入栏真正播放入场动画。
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    var barRect by remember { mutableStateOf(Rect.Zero) }
+    val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun dismiss(after: () -> Unit = onCancel) {
+        if (!shown) return
+        keyboard?.hide()
+        focusManager.clearFocus()
+        shown = false
+        scope.launch {
+            delay(260)
+            after()
+        }
+    }
     fun submit(raw: String) {
         val query = raw.trim()
         if (query.isEmpty()) return
-        keyboard?.hide()
-        onSearch(query)
+        // 搜索结果是整页展开：把输入栏的位置留给页面转场，进入和退出都从这颗搜索胶囊长出来。
+        if (barRect.width > 1f && barRect.height > 1f) {
+            openSpots["search-result"] = barRect
+        }
+        dismiss { onSearch(query) }
     }
-    LaunchedEffect(Unit) {
-        delay(120)
-        runCatching { focus.requestFocus() }
-        delay(60)
-        keyboard?.show()
-    }
-    AppDialog(
-        onDismissRequest = onCancel,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            dismissOnClickOutside = true,
-            scrimAlpha = 0f
-        )
-    ) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null
-                ) { onCancel() },
-            contentAlignment = Alignment.Center
+
+    Box(Modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = shown,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier.fillMaxSize()
         ) {
-            Box(Modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
-            Column(
+            Box(
                 Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 342.dp)
-                    .dialogPlate()
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.32f))
                     .clickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                         indication = null
-                    ) {}
-                    .padding(18.dp)
+                    ) { dismiss() }
+            )
+        }
+        AnimatedVisibility(
+            visible = shown,
+            enter = slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeIn(tween(220, delayMillis = 20)),
+            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { }
             ) {
-                DialogHead("搜索帖子", onCancel)
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .height(46.dp)
-                            .dialogInput(RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.CenterStart
+                if (history.isNotEmpty()) {
+                    // 搜索历史支持换行，不再只横向排一行；每颗胶囊仍保留独立模糊材质和删除键。
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (text.isEmpty()) {
-                            Txt("搜索帖子、作者、关键词", size = 14.sp, color = colors.onSurfaceVariant)
-                        }
-                        BasicTextField(
-                            value = text,
-                            onValueChange = { text = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
-                            cursorBrush = SolidColor(colors.accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { submit(text) }),
-                            modifier = Modifier.fillMaxWidth().focusRequester(focus)
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        Modifier
-                            .height(46.dp)
-                            .width(68.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.accent)
-                            .lightPress { submit(text) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Txt("搜索", size = 15.sp, weight = FontWeight.SemiBold, color = colors.onAccent)
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Txt("搜索历史", size = 12.sp, color = colors.onSurfaceVariant)
-                    Spacer(Modifier.weight(1f))
-                    Txt(
-                        if (history.isEmpty()) "0 条" else "共 ${history.size} 条 · 自动换行",
-                        size = 11.sp,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                if (history.isEmpty()) {
-                    Txt("还没有搜索记录，输入关键词开始。", size = 12.sp, color = colors.onSurfaceVariant)
-                } else {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 172.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            history.forEach { q ->
-                                SearchHistoryChip(q, { submit(it) }, onDeleteHistory)
-                            }
+                        history.forEach { q ->
+                            HistoryChip(q, backdrop, { submit(q) }, { onDeleteHistory(q) })
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(4.dp)
-                            .clip(CircleShape)
-                            .background(colors.accent.copy(alpha = 0.7f))
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { barRect = it.boundsInRoot() }) {
+                    CouiMessageField(
+                        value = text,
+                        onValueChange = { text = it },
+                        placeholder = "搜索帖子、作者、关键词",
+                        onSubmit = { submit(it) },
+                        backdrop = backdrop
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Txt("点关键词直接搜索，点 × 只删除这一条", size = 11.sp, color = colors.onSurfaceVariant)
                 }
-            }
             }
         }
     }
 }
 
+/** 横向搜索历史胶囊：文字和 ✕ 在同一颗模糊材质胶囊里，✕ 不单独占位。 */
 @Composable
-private fun SearchHistoryChip(
+private fun HistoryChip(
     text: String,
-    onSearch: (String) -> Unit,
-    onDelete: (String) -> Unit
+    backdrop: CouiBackdrop?,
+    onSearch: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val shape = RoundedCornerShape(18.dp)
+    val glass = if (BackdropSupportsChip(backdrop)) {
+        Modifier.drawCouiBackdrop(
+            backdrop = backdrop!!,
+            shape = { shape },
+            effects = { blur(16.dp.toPx()) },
+            onDrawSurface = { drawRect(colors.container.copy(alpha = if (dark) 0.62f else 0.78f)) }
+        )
+    } else {
+        Modifier.background(colors.container.copy(alpha = 0.90f))
+    }
     Row(
         Modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.onSurface.copy(alpha = 0.055f))
-            .clickable { onSearch(text) }
-            .padding(start = 11.dp, end = 4.dp),
+            .height(36.dp)
+            .clip(shape)
+            .then(glass)
+            .border(1.dp, colors.onSurface.copy(alpha = 0.10f), shape)
+            .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Txt(
             text,
-            modifier = Modifier.widthIn(max = 180.dp),
-            size = 12.sp,
+            modifier = Modifier
+                .widthIn(max = 220.dp)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { onSearch() },
+            size = 13.sp,
             color = colors.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(6.dp))
         Box(
-            Modifier.size(32.dp).clip(CircleShape).clickable { onDelete(text) },
+            Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { onDelete() },
             contentAlignment = Alignment.Center
         ) {
-            Box(
-                Modifier
-                    .size(22.dp)
-                    .clip(CircleShape)
-                    .background(colors.onSurface.copy(alpha = 0.045f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Txt("×", size = 13.sp, color = colors.onSurfaceVariant)
-            }
+            Txt("✕", size = 12.sp, color = colors.onSurfaceVariant)
         }
     }
 }
+
+@Composable
+private fun CouiFallbackSearchBar(
+    text: String,
+    onTextChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    var focused by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { focusRequester.requestFocus() }
+        keyboard?.show()
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            Modifier
+                .weight(1f)
+                .height(48.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(colors.container.copy(alpha = 0.92f))
+                .border(1.dp, colors.onSurface.copy(alpha = 0.10f), RoundedCornerShape(24.dp))
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconImg(CouiIcons.Outlined.Search, 18.dp, colors.onSurfaceVariant)
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f)) {
+                if (text.isEmpty()) {
+                    Txt("搜索帖子、作者、关键词", size = 13.sp, color = colors.onSurfaceVariant)
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = onTextChange,
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
+                    cursorBrush = SolidColor(colors.accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Txt("取消", Modifier.pressMorph(onCancel).padding(8.dp), size = 14.sp, color = colors.accent)
+    }
+}
+
+private fun BackdropSupportsChip(backdrop: CouiBackdrop?): Boolean =
+    backdrop != null && Build.VERSION.SDK_INT >= 34
 
 @Composable
 fun Txt(
@@ -1307,6 +1604,7 @@ fun AppUi(
     }
     var searchOpen by remember { mutableStateOf(false) }
     var topMenuOpen by remember { mutableStateOf(false) }
+    val topMenuAnchor = rememberCouiMenuAnchor()
     // 右上角「全选」按钮给当前选择页发信号；页面自己把可见条目全部勾上
     var selectAllSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var clearSelectionSignal by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -1314,6 +1612,8 @@ fun AppUi(
     var historyExitSignal by remember { mutableStateOf(0) }
     // 菜单盖在导航外面，采样当前页自己的模糊源
     var menuBlur by remember { mutableStateOf<PageBlur?>(null) }
+    // 搜索/回复输入栏要采样当前页正文，而不是包含浮层的整窗。
+    var chromeBackdrop by remember { mutableStateOf<CouiBackdrop?>(null) }
     val settingsMenuHost = remember { SettingsMenuHost() }
     val openSettingsMenu = remember {
         { m: SettingsMenuState -> settingsMenuHost.state = m }
@@ -1364,7 +1664,8 @@ fun AppUi(
         topMenuOpen = false
         settingsMenuHost.state = null
     }
-    Box(Modifier.fillMaxSize().background(colors.background)) {
+    ProvideCouiMenuBackdrop { windowBackdropModifier ->
+    Box(Modifier.fillMaxSize().then(windowBackdropModifier).background(colors.background)) {
         val barH = WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + 56.dp
         // 列表页让内容从顶栏下方穿过，顶栏才能采到模糊源
         CompositionLocalProvider(
@@ -1374,234 +1675,180 @@ fun AppUi(
         ) {
         Box(Modifier.fillMaxSize()) {
             @Composable
-            fun BoxScope.HomeChrome(source: PageBlur) {
-        // 底部三个 tab，跟首页 pager 同一页；按住可以滑到旁边的项
-        val navDrag = remember { PressDragState() }
+            fun BoxScope.HomeChrome(source: PageBlur, contentBackdrop: CouiBackdrop?, solidNav: Boolean = false) {
         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
-        // 长按动漫/游戏按钮：把该列表当前已加载的未读帖一次标为已读。
-        navDrag.allowLongPress = { idx -> idx <= 1 }
-        navDrag.onLongPress = { idx ->
-            if (idx <= 1) {
-                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                onMarkAllRead(idx)
-            }
+        val switchTab: (Int) -> Unit = { idx ->
+            scope.launch { rootPager.animateScrollToPage(idx.coerceIn(0, 3)) }
         }
-        // 「和谐动漫 / 和谐游戏」：单击在顶部时刷新，否则回顶；300ms 内双击刷新当前列表。
-        // 按压拖动（超过 touchSlop）只执行原来的切页，不触发回顶或刷新。
+        // 单击已选中的动漫/游戏：顶部刷新、否则回顶；300ms 内双击刷新。
         var navTapIndex by remember { mutableIntStateOf(-1) }
         var navTapAt by remember { mutableLongStateOf(0L) }
         val navListState: (Int) -> androidx.compose.foundation.lazy.LazyListState = { idx ->
             if (idx == 0) animeListState else gameListState
         }
-        val switchTab: (Int) -> Unit = { idx ->
-            scope.launch { rootPager.animateScrollToPage(idx) }
-        }
-        navDrag.onCommit = { idx ->
-            val wasDrag = navDrag.moved
-            if (wasDrag || rootPager.settledPage != idx) {
-                navTapIndex = -1
-                switchTab(idx)
+        val handleTap: (Int) -> Unit = { idx ->
+            val settled = rootPager.settledPage
+            val now = android.os.SystemClock.uptimeMillis()
+            if (idx != settled) {
+                navTapIndex = idx
+                navTapAt = now
             } else if (idx <= 1) {
-                val now = android.os.SystemClock.uptimeMillis()
                 val st = navListState(idx)
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (navTapIndex == idx && now - navTapAt <= 300L) {
-                    // 第二次点击落在 300ms 内：按双击处理，刷新当前列表
                     navTapIndex = -1
                     onRefresh()
                 } else {
                     navTapIndex = idx
                     navTapAt = now
-                    if (atTop) onRefresh() else scope.launch { st.animateScrollToItem(0) }
+                    if (!atTop) scope.launch { st.animateScrollToItem(0) }
                 }
             } else {
-                // 「收藏 / 浏览记录」：单击只回顶，列表已在顶部就什么都不做（不刷新）
                 navTapIndex = -1
                 val st = if (idx == 2) watchListState else historyListState
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (!atTop) scope.launch { st.animateScrollToItem(0) }
-                // 浏览记录再读一次磁盘：刚看完的帖子即使是被外部分享打开的，也不会因为
-                // 页面还停在旧快照而看起来「没记录」。收藏仍保持原行为。
                 if (idx == 3) onOpenHistoryTab()
             }
         }
-        if (!inHistorySelection) {
-            // 导航栏 + 搜索 FAB 作为一整组，底部居中；两者之间留 8dp
-            Row(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.systemBars)
-                    .padding(bottom = 10.dp)
-                    .height(56.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-            Box(
-                Modifier
-                    .height(56.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .frost(
-                        source,
-                        blurBg,
-                        radius = 30f,
-                        tint = colors.container.copy(alpha = 0.66f),
-                        fallback = colors.container
-                    )
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f))
-                        ),
-                        RoundedCornerShape(26.dp)
-                    )
-            ) {
-                var navRowOrigin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-                val tabPosition = (rootPager.currentPage + rootPager.currentPageOffsetFraction).coerceIn(0f, 3f)
-                val navHover = navDrag.bounds[navDrag.hover]
-                val navHL by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = navHover?.let { it.left - navRowOrigin.x } ?: 0f,
-                    animationSpec = tween(150, easing = LinearEasing),
-                    label = "navHl"
-                )
-                val navHW by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = navHover?.width ?: 0f,
-                    animationSpec = tween(150, easing = LinearEasing),
-                    label = "navHw"
-                )
-                Row(
-                    Modifier
-                        .fillMaxHeight()
-                        .padding(horizontal = 4.dp)
-                        .onGloballyPositioned { navRowOrigin = it.positionInRoot() }
-                        .drawBehind {
-                            val widths = floatArrayOf(
-                                62.dp.toPx(), 62.dp.toPx(), 68.dp.toPx(), 68.dp.toPx()
-                            )
-                            val pos = tabPosition.coerceIn(0f, 3f)
-                            val i = pos.toInt().coerceAtMost(3)
-                            val t = pos - i
-                            var left = 0f
-                            for (k in 0 until i) left += widths[k]
-                            left += if (i == 3) 0f else widths[i] * t
-                            val width = if (i == 3) widths[3]
-                            else widths[i] * (1f - t) + widths[(i + 1).coerceAtMost(3)] * t
-                            val inset = 4.dp.toPx()
-                            drawRoundRect(
-                                color = colors.accent.copy(alpha = 0.16f),
-                                topLeft = androidx.compose.ui.geometry.Offset(left, inset),
-                                size = androidx.compose.ui.geometry.Size(width, size.height - inset * 2),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx())
-                            )
-                            if (navDrag.hover >= 0 && navHW > 1f) {
-                                drawRoundRect(
-                                    color = colors.accent.copy(alpha = 0.16f),
-                                    topLeft = androidx.compose.ui.geometry.Offset(navHL, 0f),
-                                    size = androidx.compose.ui.geometry.Size(navHW, size.height),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx())
-                                )
-                            }
-                        },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                val tab = rootPager.currentPage
-                NavButton(
-                    icon = CouiIcons.Outlined.Album,
-                    label = "和谐动漫",
-                    active = tab == 0,
-                    modifier = Modifier.width(62.dp),
-                    dragState = navDrag,
-                    dragIndex = 0,
-                    showActiveBg = false
-                ) { switchTab(0) }
-                NavButton(
-                    icon = CouiIcons.Filled.Gamepad,
-                    label = "和谐游戏",
-                    active = tab == 1,
-                    modifier = Modifier.width(62.dp),
-                    dragState = navDrag,
-                    dragIndex = 1,
-                    showActiveBg = false
-                ) { switchTab(1) }
-                NavButtonSlot(
-                    label = "收藏",
-                    active = tab == 2,
-                    modifier = Modifier.width(68.dp),
-                    dragState = navDrag,
-                    dragIndex = 2,
-                    showActiveBg = false,
-                    icon = { IconStar(20.dp, if (tab == 2) CouiTheme.colorScheme.accent else CouiTheme.colorScheme.onSurfaceVariant) },
-                    onClick = { switchTab(2) }
-                )
-                NavButtonSlot(
-                    label = "浏览记录",
-                    active = tab == 3,
-                    modifier = Modifier.width(68.dp),
-                    dragState = navDrag,
-                    dragIndex = 3,
-                    showActiveBg = false,
-                    icon = { IconHistory(if (tab == 3) CouiTheme.colorScheme.accent else CouiTheme.colorScheme.onSurfaceVariant) },
-                    onClick = { switchTab(3) }
-                )
-                }
-            }
-
-            Spacer(Modifier.width(8.dp))
-            // 搜索 FAB 与导航栏并排，同属底部那一组
-            Box(
-                Modifier
-                    .size(56.dp)
-                    .markSpot("search")
-                    .clip(CircleShape)
-                    .frost(
-                        source,
-                        blurBg,
-                        radius = 28f,
-                        tint = colors.accent.copy(alpha = 0.82f),
-                        fallback = colors.accent.copy(alpha = 0.92f)
-                    )
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.05f))
-                        ),
-                        CircleShape
-                    )
-                    .lightPress { searchOpen = true; onOpenSearch() },
-                contentAlignment = Alignment.Center
-            ) {
-                IconImg(CouiIcons.Outlined.Search, 24.dp, colors.onAccent)
-            }
+        val handleLongPress: (Int) -> Unit = { idx ->
+            if (idx <= 1) {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                onMarkAllRead(idx)
             }
         }
+        // 进入多选时整条底栏向下退出，退出多选时再滑回来，和删除胶囊的进退场衔接。
+        AnimatedVisibility(
+            visible = !inHistorySelection,
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+            enter = slideInVertically(
+                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(180)),
+            exit = slideOutVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(150))
+        ) {
+            if (Build.VERSION.SDK_INT >= 34 && contentBackdrop != null) {
+                val items = listOf(
+                    CouiNavigationItem("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
+                    CouiNavigationItem("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
+                    CouiNavigationItem("收藏", StarVector, StarVector),
+                    CouiNavigationItem("记录", HistoryVector, HistoryVector)
+                )
+                CouiNavigationBar(
+                    modifier = Modifier.fillMaxWidth().couiHomeNavGestures(onLongPress = handleLongPress),
+                    backdrop = contentBackdrop,
+                    items = items,
+                    selectedIndex = rootPager.currentPage.coerceIn(0, 3),
+                    unselectedColor = colors.onSurface.copy(alpha = 0.52f),
+                    rightAction = CouiNavigationBarAction(
+                        icon = CouiIcons.Outlined.Search,
+                        contentDescription = "搜索",
+                        onClick = { searchOpen = true; onOpenSearch() }
+                    ),
+                    onSelection = { idx ->
+                        handleTap(idx)
+                        if (idx != rootPager.settledPage) switchTab(idx)
+                    }
+                )
+            } else {
+                // 低版本或经典纯色没有三主体混合材质，保留同尺寸导航骨架与点按/长按契约。
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.systemBars)
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                        .height(56.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(if (solidNav) colors.container else colors.container.copy(alpha = 0.88f))
+                            .couiHomeNavGestures(onLongPress = handleLongPress),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(
+                            "动漫" to CouiIcons.Filled.Album,
+                            "游戏" to CouiIcons.Filled.Gamepad,
+                            "收藏" to StarVector,
+                            "记录" to HistoryVector
+                        ).forEachIndexed { idx, (label, icon) ->
+                            val active = rootPager.currentPage == idx
+                            Column(
+                                Modifier.weight(1f).fillMaxHeight()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(if (active) colors.accent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .pressMorph {
+                                        handleTap(idx)
+                                        if (idx != rootPager.settledPage) switchTab(idx)
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                IconImg(icon, 18.dp, if (active) colors.accent else colors.onSurfaceVariant)
+                                Spacer(Modifier.height(2.dp))
+                                Txt(label, size = 10.sp, color = if (active) colors.accent else colors.onSurfaceVariant, maxLines = 1)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    CouiActionFab(
+                        onClick = { searchOpen = true; onOpenSearch() },
+                        backdrop = contentBackdrop,
+                        contentDescription = "搜索"
+                    ) {
+                        IconImg(CouiIcons.Outlined.Search, 24.dp, colors.onAccent)
+                    }
+                }
             }
+        }
+    }
 
             @Composable
-            fun BoxScope.ReplyChrome(source: PageBlur) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .windowInsetsPadding(WindowInsets.systemBars)
-                    .padding(end = 16.dp, bottom = 10.dp)
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .frost(
-                        source,
-                        blurBg,
-                        radius = 28f,
-                        tint = colors.accent.copy(alpha = 0.82f),
-                        fallback = colors.accent.copy(alpha = 0.92f)
-                    )
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0.05f))
-                        ),
-                        CircleShape
-                    )
-                    .lightPress { onReply() },
-                contentAlignment = Alignment.Center
-            ) {
-                IconImg(ReplyVector, 24.dp, colors.onAccent)
-            }
+            fun BoxScope.ReplyChrome(source: PageBlur, contentBackdrop: CouiBackdrop?) {
+                // 页面点击展开过渡还在跑时先不画悬浮按钮，避免材质首帧在按钮位置闪一块白底；
+                // 过渡结束后再让按钮从底部往上滑入，而不是直接跳出来。
+                val navTransition = LocalNavAnimatedContentScope.current.transition
+                val settled = navTransition.currentState == navTransition.targetState
+                var shown by remember { mutableStateOf(false) }
+                LaunchedEffect(settled) {
+                    if (settled) {
+                        delay(90)
+                        shown = true
+                    } else {
+                        shown = false
+                    }
+                }
+                Box(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visible = shown,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .windowInsetsPadding(WindowInsets.systemBars)
+                            .padding(end = 16.dp, bottom = 16.dp),
+                        enter = slideInVertically(
+                            animationSpec = tween(280, easing = FastOutSlowInEasing),
+                            initialOffsetY = { it }
+                        ) + fadeIn(tween(180, delayMillis = 40)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            targetOffsetY = { it }
+                        ) + fadeOut(tween(160))
+                    ) {
+                        CouiActionFab(
+                            onClick = { onReply() },
+                            backdrop = contentBackdrop,
+                            contentDescription = "回复"
+                        ) {
+                            IconImg(ReplyVector, 24.dp, colors.onAccent)
+                        }
+                    }
+                }
             }
 
             @Composable
@@ -1627,7 +1874,14 @@ fun AppUi(
                     }
                 }
                 val pageBlur = rememberPageBlur()
-                if (page == nav.top) SideEffect { menuBlur = pageBlur }
+                // 顶栏与菜单单独采样正文录制层，不把自身或浮层录进去，避免自引用。
+                val contentBackdrop = rememberCouiBackdrop(drawSource = {
+                    if (pageBlur.ready) drawLayer(pageBlur.layer)
+                })
+                if (page == nav.top) SideEffect {
+                    menuBlur = pageBlur
+                    chromeBackdrop = contentBackdrop
+                }
                 val title = when (page) {
                     AppRoute.Home -> when (rootPager.currentPage) {
                         0 -> "和谐动漫"
@@ -1659,6 +1913,9 @@ fun AppUi(
                         .fillMaxSize()
                         .background(colors.background)
                 ) {
+                    // 这个节点不显示内容，只负责把当前页录制层登记成 COUI 顶栏/底栏/浮动按钮的采样源。
+                    // 之前只 remember 了 backdrop 却没挂到节点上，导致顶栏渐变模糊失效、底栏材质发白。
+                    Box(Modifier.matchParentSize().couiBackdrop(contentBackdrop))
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -1674,6 +1931,9 @@ fun AppUi(
                         selectionAllSelected = selectionAllSelected,
                         source = pageBlur,
                         blur = blurBg,
+                        backdrop = if (blurBg) contentBackdrop else null,
+                        menuAnchor = topMenuAnchor,
+                        showMenu = pageMenu.isNotEmpty() && page !is AppRoute.Settings && page != AppRoute.Attachments,
                         menuOpen = topMenuOpen && page == nav.top,
                         onToggleMenu = {
                             if (page is AppRoute.Settings || page == AppRoute.Attachments) return@TopBar
@@ -1700,8 +1960,8 @@ fun AppUi(
                         onLogin = onLogin
                     )
                     when (page) {
-                        AppRoute.Home -> HomeChrome(pageBlur)
-                        is AppRoute.Thread -> if (!replyOpen) ReplyChrome(pageBlur)
+                        AppRoute.Home -> HomeChrome(pageBlur, if (blurBg) contentBackdrop else null, solidNav = !blurBg)
+                        is AppRoute.Thread -> if (!replyOpen) ReplyChrome(pageBlur, if (blurBg) contentBackdrop else null)
                         else -> Unit
                     }
                 }
@@ -1786,7 +2046,9 @@ fun AppUi(
                                             onDeleteSelected = onDeleteWatch,
                                             emptyText = "还没有收藏",
                                             deleteText = "移除",
-                                            markBounds = rootPager.currentPage == 2
+                                            markBounds = rootPager.currentPage == 2,
+                                            backdrop = if (blurBg) chromeBackdrop else null,
+                                            blur = blurBg
                                         )
                                         else -> HistoryView(
                                             history, historyListState, onOpenHistory, onClearHistory,
@@ -1801,7 +2063,9 @@ fun AppUi(
                                             onSelectionCount = onHistorySelectionCount,
                                             onSelectionMode = onHistorySelecting,
                                             onDeleteSelected = onDeleteHistory,
-                                            markBounds = rootPager.currentPage == 3
+                                            markBounds = rootPager.currentPage == 3,
+                                            backdrop = if (blurBg) chromeBackdrop else null,
+                                            blur = blurBg
                                         )
                                     }
                                 }
@@ -1906,6 +2170,8 @@ fun AppUi(
                                     exitSignal = historyExitSignal,
                                     selectAllSignal = selectAllSignal,
                                     clearSelectionSignal = clearSelectionSignal,
+                                    backdrop = if (blurBg) chromeBackdrop else null,
+                                    blur = blurBg
                                 )
                                 }
                             }
@@ -2044,7 +2310,7 @@ fun AppUi(
                         )
                     }
                     Txt(
-                        "站点要求先确认你是真人，正在自动通过验证。一般几秒就好，通过后会自动返回列表。",
+                        "正在自动验证，请稍候。",
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
                         size = 12.sp,
                         color = colors.onSurfaceVariant
@@ -2121,19 +2387,11 @@ fun AppUi(
         // 隐藏的取数 WebView（1dp，不渲染任何可见内容）
         AndroidView(factory = { host }, modifier = Modifier.size(1.dp))
 
-        if (busy && !rateOpen && !replyOpen) LoadingLayer("处理中…")
+        if (busy && !rateOpen && !replyOpen) CouiLoadingDialog("处理中…", chromeBackdrop)
 
         if (searchOpen && !inHistorySelection) {
-            // Dialog 窗口不覆盖状态栏，遮罩放在页面根部，才能一直压暗到屏幕顶端
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.32f))
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) { searchOpen = false }
-            )
+            // 遮罩由 SearchDialog 自己负责淡入淡出；这里再垫一层实色会把它压住，
+            // 关闭时看起来就是遮罩瞬间消失、输入栏硬切。
             SearchDialog(
                 history = searchHistory,
                 onDeleteHistory = onDeleteSearchHistory,
@@ -2141,7 +2399,8 @@ fun AppUi(
                 onSearch = {
                     searchOpen = false
                     onSearch(it)
-                }
+                },
+                backdrop = if (blurBg) chromeBackdrop else null
             )
         }
         AvatarMenu(
@@ -2149,6 +2408,7 @@ fun AppUi(
             items = topMenuItems,
             source = menuBlur,
             blur = blurBg,
+            anchor = topMenuAnchor,
             onDismiss = { topMenuOpen = false }
         )
         SettingsMenuOverlay(
@@ -2231,9 +2491,13 @@ fun AppUi(
             taskFlow,
             onCancelReply,
             onSendReply,
-            onFlowAction
+            onFlowAction,
+            if (blurBg) chromeBackdrop else null
         )
-        if (rateOpen) RateDialog(rateDraft, rateFields, taskFlow, onCancelRate, onSendRate, onFlowAction)
+        if (rateOpen) RateDialog(
+            rateDraft, rateFields, taskFlow, onCancelRate, onSendRate, onFlowAction,
+            if (blurBg) chromeBackdrop else null
+        )
         if (imageUrl != null) {
             val allImages = remember(threadPage, imageGroup) {
                 if (imageGroup.isNotEmpty()) imageGroup.distinct()
@@ -2244,6 +2508,369 @@ fun AppUi(
     }
     }
     }
+    }
+}
+
+/** 原生导航没有长按/重复点击回调，在 Initial 阶段旁路观察，不抢选中与拖动。 */
+private fun Modifier.couiHomeNavGestures(
+    onLongPress: (Int) -> Unit
+): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        val idx = (down.position.x / (size.width / 4f)).toInt().coerceIn(0, 3)
+        val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+            waitForUpOrCancellation()
+        }
+        if (up == null) {
+            val change = currentEvent.changes.firstOrNull { it.id == down.id }
+            if (change != null && change.pressed && !change.isConsumed) {
+                onLongPress(idx)
+                // 长按已提交后吃掉后续移动与抬起，避免原生导航再触发一次切页。
+                while (true) {
+                    val event = awaitPointerEvent()
+                    event.changes.forEach { it.consume() }
+                    if (event.changes.none { it.pressed }) break
+                }
+            }
+        }
+    }
+}
+
+/** 首页搜索、帖子回复共用 COUI 悬浮按钮；低版本退回同尺寸胶囊。 */
+@Composable
+private fun CouiActionFab(
+    onClick: () -> Unit,
+    backdrop: CouiBackdrop?,
+    contentDescription: String? = null,
+    content: @Composable () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    if (Build.VERSION.SDK_INT >= 34 && backdrop != null) {
+        CouiFab(
+            backdrop = backdrop,
+            onClick = onClick,
+            dark = colors.onSurface.luminance() > 0.5f,
+            contentColor = colors.onAccent,
+        ) { content() }
+    } else {
+        Box(
+            Modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .background(colors.accent)
+                .pressMorph(onClick),
+            contentAlignment = Alignment.Center
+        ) { content() }
+    }
+}
+
+/** 与 COUI 顶栏返回键一致的 40dp 圆形按钮；有背景源时使用实时模糊和轮廓光。 */
+@Composable
+private fun CouiCircleButton(
+    icon: ImageVector,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    backdrop: CouiBackdrop? = rememberCouiWindowBackdrop(),
+    tint: Color? = null,
+    containerColor: Color? = null
+) {
+    val colors = CouiTheme.colorScheme
+    val shape = CircleShape
+    val dark = colors.onSurface.luminance() > 0.5f
+    val glass = if (containerColor != null) {
+        Modifier.background(containerColor)
+    } else if (Build.VERSION.SDK_INT >= 33 && backdrop != null) {
+        Modifier.drawCouiBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = { blur(16.dp.toPx()) },
+            onDrawSurface = {
+                drawRect(colors.container.copy(alpha = if (dark) 0.18f else 0.52f))
+            },
+        )
+    } else {
+        Modifier.background(colors.container.copy(alpha = if (dark) 0.22f else 0.88f))
+    }
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(shape)
+            .then(glass)
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = if (dark) 0.18f else 0.50f), Color.White.copy(alpha = 0.03f))
+                ),
+                shape
+            )
+            .pressMorph(onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        IconImg(icon, 20.dp, (tint ?: colors.onSurface).copy(alpha = if (enabled) 1f else 0.38f))
+    }
+}
+
+/**
+ * COUI 确认弹窗同款操作胶囊：直接复用 CouiDialog 的 44dp 高度、16sp 按钮字重、
+ * 圆角、描边轮廓、跟手光与按压位移；主键取主题色，取消键取半透明白材质。
+ */
+@Composable
+private fun CouiCapsuleButton(
+    text: String,
+    onClick: () -> Unit,
+    primary: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
+    actionColors: CouiDialogActionColors? = null
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val primaryColors = actionColors ?: CouiDialogDefaults.primaryActionColors(colors.accent)
+    val secondarySurface = if (dark) Color(0x33FFFFFF) else Color(0xCDD8D8D8)
+    val secondaryContent = if (dark) Color(0xE6FFFFFF) else Color(0xE6000000)
+    val secondaryDisabledSurface = if (dark) Color(0x1AFFFFFF) else Color(0x14000000)
+    val secondaryDisabledContent = if (dark) Color(0x28FFFFFF) else Color(0x42000000)
+    val surface = when {
+        !enabled -> if (primary) primaryColors.disabledSurface else secondaryDisabledSurface
+        primary -> primaryColors.surface
+        else -> secondarySurface
+    }
+    val content = when {
+        !enabled -> if (primary) primaryColors.disabledContent else secondaryDisabledContent
+        primary -> primaryColors.content
+        else -> secondaryContent
+    }
+    val shape = CouiCapsuleShape
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val motion = rememberCouiTouchMotion(enabled)
+    val press = rememberCouiPressMotion()
+    val (lightInput, drawLight) = rememberCouiSpotlight(
+        interactive = enabled,
+        dark = dark,
+        preset = if (primary) SpotlightPreset.OpaqueMedium1 else SpotlightPreset.OpaqueMedium2,
+        cancelOnConsumedMove = true
+    )
+    Box(
+        modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+            .heightIn(min = CouiDialogDefaults.buttonHeight)
+            .graphicsLayer {
+                scaleX = motion.scaleX.value + press.scale.value - 1f
+                scaleY = motion.scaleY.value + press.scale.value - 1f
+                translationX = motion.translationX.value
+                translationY = motion.translationY.value
+            }
+            .couiTouchMotion(motion, enabled)
+            .couiPressMotion(press, enabled, cancelOnConsumedMove = true)
+            .then(lightInput)
+            .clip(shape)
+            .drawWithContent {
+                drawContent()
+                drawLight?.invoke(this)
+            }
+            .couiDialogActionSurface(dark, enabled, surface, primary)
+            .couiButtonFeedback(dark, source, enabled, pressFeedback = true)
+            .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+            // 按压后继续拖动时由按钮吃掉位移，避免设置页或 Sheet 内容跟着滚。
+            .pointerInput(enabled) {
+                if (enabled) detectDragGestures { change, _ -> change.consume() }
+            }
+            .padding(
+                horizontal = CouiDialogDefaults.buttonHorizontalPadding,
+                vertical = 4.dp
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Txt(
+            text,
+            size = 16.sp,
+            weight = FontWeight.Medium,
+            color = content,
+            maxLines = 2,
+            align = TextAlign.Center,
+            lineHeight = 1.2f
+        )
+    }
+}
+
+@Composable
+private fun Modifier.couiDialogActionSurface(
+    dark: Boolean,
+    enabled: Boolean,
+    surfaceColor: Color,
+    primary: Boolean
+): Modifier {
+    val glow = LocalCouiContourGlowEnabled.current
+    val contour = remember(glow) {
+        if (glow && Build.VERSION.SDK_INT >= 33) CouiContour(style = CouiContourStyle.Button) else null
+    }
+    val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    return drawWithContent {
+        drawRect(surfaceColor)
+        if (Build.VERSION.SDK_INT >= 33 && contour != null) {
+            val alpha = if (primary) {
+                if (dark) { if (enabled) .25f else .05f } else .3f
+            } else if (dark) { if (enabled) .1f else .03f } else { if (enabled) .8f else .24f }
+            val inner = if (primary) {
+                if (enabled) .1f else if (dark) .06f else .04f
+            } else if (dark) .01f else .05f
+            paint.shader = contour.shader(
+                size,
+                density,
+                size.minDimension / 2f,
+                if (size.width == size.height) 2f else 1f,
+                Color.Transparent,
+                inner,
+                alpha,
+                1f,
+                (if (primary) 2.5f else 3f) * density
+            )
+            drawIntoCanvas { it.nativeCanvas.drawRect(0f, 0f, size.width, size.height, paint) }
+        }
+        drawContent()
+    }
+}
+
+/** COUI 官方半屏 Sheet：标题栏固定、正文由面板滚动，不显示左上角返回键。 */
+@Composable
+private fun CouiSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    addAction: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val visible = remember { mutableStateOf(true) }
+    LaunchedEffect(visible.value) {
+        if (!visible.value) {
+            delay(420)
+            onDismiss()
+        }
+    }
+    CouiBottomSheet(
+        visible = visible,
+        onDismissRequest = { visible.value = false },
+        sheetHeight = LocalConfiguration.current.screenHeightDp.dp * 0.62f,
+        dark = dark,
+        dismissOnClickOutside = true,
+        titleContent = {
+            Txt(title, size = 17.sp, weight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1)
+        },
+        trailingButton = if (addAction != null) {
+            CouiSheetButton(
+                onClick = addAction,
+                icon = { IconImg(CouiIcons.Filled.Add, 22.dp, colors.onSurface) }
+            )
+        } else null,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+/** 信息型主题色确认弹窗：只有确认按钮，没有取消。 */
+@Composable
+private fun CouiInfoDialog(
+    title: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (Build.VERSION.SDK_INT >= 33 && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = onConfirm,
+        title = title,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+        confirmAction = CouiDialogAction(
+            text = confirmText,
+            onClick = onConfirm,
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+        ),
+        content = {
+            // 标题下方 16dp、按钮栏上方 16dp；水平 24dp 与官方弹窗正文对齐。
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
+            ) { content() }
+        },
+    )
+}
+
+/** 普通确认操作统一走 COUI 原生弹窗。 */
+@Composable
+private fun CouiConfirmDialog(
+    title: String,
+    message: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    dismissText: String = "取消",
+    showCancel: Boolean = true,
+    destructive: Boolean = false,
+    confirmEnabled: Boolean = true
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (Build.VERSION.SDK_INT >= 33 && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = onDismiss,
+        title = title,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+        confirmAction = CouiDialogAction(
+            text = confirmText,
+            onClick = onConfirm,
+            enabled = confirmEnabled,
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(
+                if (destructive) Color(0xFFDB382C) else colors.accent
+            )
+        ),
+        dismissAction = if (showCancel) CouiDialogAction(text = dismissText, onClick = onDismiss) else null,
+        content = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
+            ) {
+                Txt(message, size = 14.sp, color = colors.onSurfaceVariant, lineHeight = 1.6f)
+            }
+        },
+    )
+}
+
+/** 头像菜单项：文字 + COUI 图标，交给原生 Menu 统一材质与动效。 */
+@Composable
+private fun menuIconFor(index: Int): ImageVector? = when (index) {
+    0 -> ShareVector
+    1 -> BrowserVector
+    2 -> RefreshVector
+    3 -> CouiIcons.Filled.Setting
+    4 -> CouiIcons.Filled.UserCircle
+    5 -> CopyVector
+    6, 7, 8 -> StarVector
+    9 -> CouiIcons.Outlined.ListFilter
+    else -> CouiIcons.Outlined.Setting
 }
 
 @Composable
@@ -2274,79 +2901,106 @@ private fun TopBar(
     onSelectAll: () -> Unit = {},
     selectionAllSelected: Boolean = false,
     source: PageBlur? = null,
-    blur: Boolean = false
+    blur: Boolean = false,
+    backdrop: CouiBackdrop? = null,
+    menuAnchor: com.itos.coui.menu.CouiMenuAnchor? = null,
+    showMenu: Boolean = false
 ) {
     val colors = CouiTheme.colorScheme
+
+    @Composable
+    fun avatarContent() {
+        if (!avatarUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(30.dp).clip(CircleShape)
+            )
+        } else {
+            IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurface)
+        }
+    }
+
+    fun openMenu() {
+        if (avatarInert) return
+        if (menuAnchor != null) menuAnchor.open { onToggleMenu() } else onToggleMenu()
+    }
+
+    if (backdrop != null && Build.VERSION.SDK_INT >= 34) {
+        CouiTopAppBar(
+            backdrop = backdrop,
+            dark = dark,
+            colors = CouiTopAppBarDefaults.colors(dark = dark),
+            title = {
+                Txt(
+                    title,
+                    size = 17.sp,
+                    weight = FontWeight.Bold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { onDump() }
+                )
+            },
+            navigationIcon = {
+                when {
+                    selectionMode -> CouiTopAppBarButton(onClick = onExitSelection) {
+                        IconImg(CouiIcons.Filled.Back, 20.dp, colors.onSurface)
+                    }
+                    canBack -> CouiTopAppBarButton(onClick = onBack) {
+                        IconImg(CouiIcons.Filled.Back, 20.dp, colors.onSurface)
+                    }
+                }
+            },
+            actions = {
+                if (selectionMode) {
+                    CouiTopAppBarButton(text = true, onClick = onSelectAll) {
+                        Txt(
+                            if (selectionAllSelected) "取消全选" else "全选",
+                            size = 13.sp,
+                            weight = FontWeight.Medium,
+                            color = colors.onSurface
+                        )
+                    }
+                } else {
+                    CouiTopAppBarButton(
+                        modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
+                            .markSpot("settings"),
+                        onClick = { openMenu() },
+                        enabled = !avatarInert,
+                    ) { avatarContent() }
+                }
+            }
+        )
+        return
+    }
+
+    // API 34 以下保留同样的 56dp 顶栏骨架；没有实时材质时退回纯色玻璃。
     val statusTop = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
     val barH = statusTop + 56.dp
-    val fadeH = 26.dp
-    val fadeStop = (barH.value * 0.55f) / (barH.value + fadeH.value)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(barH + fadeH)
+            .height(barH)
             .zIndex(2f)
+            .background(colors.background.copy(alpha = if (blur) 0.84f else 0.96f))
+            .windowInsetsPadding(WindowInsets.statusBars)
     ) {
-        if (source != null && blur) {
-            // 顶栏本体 + 下方一段渐隐区，让模糊从 100% 平滑过渡到 0
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .frost(
-                            source,
-                            enabled = true,
-                            radius = 64f,
-                            tint = colors.background.copy(alpha = 0.55f),
-                            fallback = colors.background,
-                            tileMode = TileMode.Clamp
-                        )
-                )
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .drawWithContent {
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Black,
-                                    fadeStop to Color.Black,
-                                    1f to Color.Transparent
-                                ),
-                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
-                            )
-                        }
-                )
-            }
-        } else {
-            Box(Modifier.fillMaxSize().background(colors.background))
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(barH)
-                .windowInsetsPadding(WindowInsets.statusBars)
-        ) {
         Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
-                CircleBtn(CouiIcons.Filled.Back, onExitSelection)
-                Spacer(Modifier.width(6.dp))
+                CouiCircleButton(CouiIcons.Filled.Back, onExitSelection, backdrop = null)
+                Spacer(Modifier.width(8.dp))
             } else if (canBack) {
-                CircleBtn(CouiIcons.Filled.Back, onBack)
-                Spacer(Modifier.width(6.dp))
+                CouiCircleButton(CouiIcons.Filled.Back, onBack, backdrop = null)
+                Spacer(Modifier.width(8.dp))
             }
             Txt(
                 title,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
-                    .clickable { onDump() },
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).clickable { onDump() },
                 size = 17.sp,
                 weight = FontWeight.Bold,
                 color = colors.onSurface,
@@ -2354,181 +3008,56 @@ private fun TopBar(
                 overflow = TextOverflow.Ellipsis
             )
             if (selectionMode) {
-                // 选择模式下右上角统一是「全选」：和左上角返回同一尺寸、同一玻璃圆底
-                SelectAllBtn(active = selectionAllSelected, onClick = onSelectAll)
-            } else if (!avatarUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = avatarUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .markSpot(if (avatarInert) null else "settings")
-                        .clip(CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-                        .clickable(enabled = !avatarInert) { onToggleMenu() }
+                CouiCircleButton(
+                    if (selectionAllSelected) CouiIcons.Filled.Close else CouiIcons.Outlined.ListFilter,
+                    onSelectAll,
+                    backdrop = null
                 )
             } else {
-                // 未登录时点头像也展开菜单，菜单里第一项是"登录"
                 Box(
                     Modifier
                         .size(40.dp)
-                        .markSpot(if (avatarInert) null else "settings")
-                        .then(glassModifier(CircleShape))
-                        .lightPress { if (!avatarInert) onToggleMenu() },
+                        .markSpot("settings")
+                        .then(if (!avatarInert) glassModifier(CircleShape) else Modifier)
+                        .then(if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
+                        .pressMorph { openMenu() },
                     contentAlignment = Alignment.Center
-                ) { IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurface) }
+                ) { avatarContent() }
             }
-            Spacer(Modifier.width(8.dp))
         }
-    }
     }
 }
 
-/** 头像下拉菜单：同一个窗口里的浮层，盖在内容之上；点击空白处收起 */
+/** 头像下拉菜单：直接使用 COUI 原生 Menu，材质、进出场、按压与拖动都交给组件。 */
 @Composable
 private fun AvatarMenu(
     visible: Boolean,
     items: List<Triple<String, Int, () -> Unit>>,
     onDismiss: () -> Unit,
     source: PageBlur? = null,
-    blur: Boolean = false
+    blur: Boolean = false,
+    anchor: com.itos.coui.menu.CouiMenuAnchor? = null
 ) {
-    val colors = CouiTheme.colorScheme
-    val pressColor = if (colors.onSurface.luminance() > 0.5f) {
-        Color.White.copy(alpha = 0.12f)
-    } else {
-        colors.onSurface.copy(alpha = 0.13f)
+    val menuItems = items.mapIndexed { pos, item ->
+        CouiMenuItem(
+            value = item.second,
+            text = item.first,
+            icon = menuIconFor(item.second),
+            dividerBefore = pos == 4 || pos == 8
+        )
     }
-    val dragState = remember { PressDragState() }
-    dragState.onCommit = { idx ->
+    val onPick: (CouiMenuItem<Int>) -> Unit = { picked ->
         onDismiss()
-        items.getOrNull(idx)?.third?.invoke()
+        items.firstOrNull { it.second == picked.value }?.third?.invoke()
     }
-    Box(Modifier.fillMaxSize()) {
-        // 透明遮罩：点空白收起
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(tween(160)),
-            exit = fadeOut(tween(140))
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.001f))
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) { onDismiss() }
-            )
-        }
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.90f, transformOrigin = TransformOrigin(1f, 0f)),
-            exit = fadeOut(tween(130)) + scaleOut(tween(130), targetScale = 0.94f, transformOrigin = TransformOrigin(1f, 0f)),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .windowInsetsPadding(WindowInsets.systemBars)
-                .padding(top = 52.dp, end = 12.dp)
-        ) {
-            Column(
-                Modifier
-                    .width(216.dp)
-                    .onGloballyPositioned {
-                        val pos = it.positionInRoot()
-                        dragState.panel = androidx.compose.ui.geometry.Rect(
-                            pos, androidx.compose.ui.geometry.Size(it.size.width.toFloat(), it.size.height.toFloat())
-                        )
-                    }
-                    .shadow(24.dp, RoundedCornerShape(30.dp), clip = false)
-                    .clip(RoundedCornerShape(30.dp))
-                    .frost(
-                        source,
-                        blur && source != null,
-                        radius = 30f,
-                        tint = colors.container.copy(alpha = 0.66f),
-                        fallback = colors.container,
-                        tileMode = TileMode.Clamp
-                    )
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f))
-                        ),
-                        RoundedCornerShape(30.dp)
-                    )
-                    .drawBehind {
-                        if (dragState.inside && dragState.hover >= 0 && dragState.pointerY > 0f) {
-                            val padX = 6.dp.toPx()
-                            // 直接点按时高亮直接落在手指所在行，不做从上一项平移过来的动画
-                            val top = (dragState.pointerY - dragState.panel.top - 23.dp.toPx())
-                                .coerceIn(6.dp.toPx(), size.height - 52.dp.toPx())
-                            drawRoundRect(
-                                color = pressColor,
-                                topLeft = androidx.compose.ui.geometry.Offset(padX, top),
-                                size = androidx.compose.ui.geometry.Size(size.width - padX * 2f, 46.dp.toPx()),
-                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx())
-                            )
-                        }
-                    }
-                    .padding(vertical = 6.dp)
-            ) {
-                items.forEachIndexed { pos, item ->
-                    val label = item.first
-                    val idx = item.second
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(46.dp)
-                            .padding(horizontal = 6.dp)
-                            .clip(RoundedCornerShape(24.dp))
-                            .pressDragTarget(dragState, pos)
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        when (idx) {
-                            0 -> MenuIcon(AppIcon.Share)
-                            1 -> MenuIcon(AppIcon.Browser)
-                            2 -> MenuIcon(AppIcon.Refresh)
-                            4 -> MenuIcon(AppIcon.Login)
-                            5 -> MenuIcon(AppIcon.Copy)
-                            6, 7 -> MenuIcon(AppIcon.Browser)
-                            8 -> MenuIcon(AppIcon.Star)
-                            9 -> MenuIcon(AppIcon.Filter)
-                            else -> MenuIcon(AppIcon.Setting)
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Txt(label, size = 14.sp, color = colors.onSurface)
-                    }
-                }
-            }
-        }
-        // 手指拖出菜单后：高亮不再受菜单圆角裁剪，继续跟随手指 Y 移动
-        if (!dragState.inside && dragState.hover >= 0 && dragState.pointerY > 0f &&
-            dragState.panel != androidx.compose.ui.geometry.Rect.Zero
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        val padX = 6.dp.toPx()
-                        // 横向拖出菜单后高亮继续跟随手指，但纵向要夹在菜单内部，不能溢出到菜单卡片外
-                        val localTop = (dragState.pointerY - dragState.panel.top - 23.dp.toPx())
-                            .coerceIn(6.dp.toPx(), dragState.panel.height - 52.dp.toPx())
-                        drawRoundRect(
-                            color = pressColor,
-                            topLeft = androidx.compose.ui.geometry.Offset(
-                                dragState.panel.left + padX, dragState.panel.top + localTop
-                            ),
-                            size = androidx.compose.ui.geometry.Size(
-                                dragState.panel.width - padX * 2f, 46.dp.toPx()
-                            ),
-                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(24.dp.toPx())
-                        )
-                    }
-            )
-        }
-    }
+    CouiMenu(
+        expanded = visible,
+        onDismissRequest = onDismiss,
+        items = menuItems,
+        onItemClick = onPick,
+        anchor = anchor,
+        offset = DpOffset(x = 0.dp, y = 8.dp)
+    )
 }
 
 private enum class AppIcon { Share, Browser, Refresh, Setting, Login, Copy, Star, Filter }
@@ -2673,16 +3202,7 @@ private fun IconBrowser() {
 /** 左上返回统一使用输入区同款半透明圆底，页面和弹窗保持同一层玻璃。 */
 @Composable
 private fun CircleBtn(icon: ImageVector, onClick: () -> Unit) {
-    val colors = CouiTheme.colorScheme
-    Box(
-        Modifier
-            .size(40.dp)
-            .dialogInput(CircleShape)
-            .lightPress(onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        IconImg(icon, 20.dp, colors.onSurfaceVariant)
-    }
+    CouiCircleButton(icon, onClick)
 }
 
 /** 选择模式右上角的「双对勾」全选按钮，尺寸/圆底与左上返回完全一致 */
@@ -2923,7 +3443,9 @@ private data class SettingsMenuState(
     val selected: Int,
     val onPick: (Int) -> Unit,
     /** 字体大小菜单用：每项按对应的全局字号倍率渲染，其余菜单为 null */
-    val labelScales: List<Float>? = null
+    val labelScales: List<Float>? = null,
+    /** 原生 Menu 的触点锚点；字体菜单沿用按行自绘，不要求锚点 */
+    val couiAnchor: com.itos.coui.menu.CouiMenuAnchor? = null
 )
 
 @Composable
@@ -2931,20 +3453,26 @@ private fun SettingsChoiceRow(
     title: String,
     value: String,
     open: Boolean,
-    onOpen: (androidx.compose.ui.geometry.Rect) -> Unit
+    onOpen: (androidx.compose.ui.geometry.Rect, com.itos.coui.menu.CouiMenuAnchor) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
+    val menuAnchor = rememberCouiMenuAnchor()
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 34.dp)
             .clip(RoundedCornerShape(12.dp))
+            .couiMenuAnchor(menuAnchor)
             .onGloballyPositioned { bounds = it.boundsInRoot() }
             .clickable(
                 interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
                 indication = null
-            ) { if (bounds != androidx.compose.ui.geometry.Rect.Zero) onOpen(bounds) }
+            ) {
+                menuAnchor.open {
+                    if (bounds != androidx.compose.ui.geometry.Rect.Zero) onOpen(bounds, menuAnchor)
+                }
+            }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -3061,8 +3589,32 @@ private fun SettingsMenuOverlay(
     LaunchedEffect(state) { if (state != null) lastState = state }
     val st = state ?: lastState
     val visible = state != null
-    val dragState = remember { PressDragState() }
     val current = rememberUpdatedState(st)
+    // 所有设置项统一走 COUI 原生 Menu；字体大小不再用自绘菜单，
+    // 原生 Menu 不支持逐项字号，就在选项左侧显示 Aa 矢量图标。
+    if (st != null && st.couiAnchor != null && Build.VERSION.SDK_INT >= 34) {
+        val items = st.options.mapIndexed { idx, label ->
+            CouiMenuItem(
+                value = idx,
+                text = label,
+                icon = st.labelScales?.getOrNull(idx)?.let { scale -> aaVector(scale) },
+                selected = idx == st.selected
+            )
+        }
+        CouiMenu(
+            expanded = visible,
+            onDismissRequest = { host.state = null },
+            items = items,
+            onItemClick = { picked ->
+                host.state = null
+                st.onPick(picked.value)
+            },
+            anchor = st.couiAnchor,
+            offset = DpOffset(x = 0.dp, y = 8.dp)
+        )
+        return
+    }
+    val dragState = remember { PressDragState() }
     dragState.onCommit = { idx ->
         current.value?.onPick(idx)
         host.state = null
@@ -3156,27 +3708,21 @@ private fun SettingsMenuOverlay(
 }
 
 @Composable
-private fun Pill(text: String, onClick: () -> Unit, primary: Boolean, tonal: Boolean = false) {
-    val colors = CouiTheme.colorScheme
-    val bg = when {
-        primary -> colors.accent
-        tonal -> colors.onSurface.copy(alpha = 0.13f)
-        else -> colors.container
-    }
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(bg)
-            .lightPress(onClick)
-            .padding(horizontal = 14.dp, vertical = 7.dp)
-    ) {
-        Txt(
-            text,
-            size = 13.sp,
-            color = if (primary) colors.onAccent else colors.onSurfaceVariant,
-            weight = FontWeight.Medium
-        )
-    }
+private fun Pill(
+    text: String,
+    onClick: () -> Unit,
+    primary: Boolean,
+    tonal: Boolean = false,
+    fillWidth: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    CouiCapsuleButton(
+        text = text,
+        onClick = onClick,
+        primary = primary,
+        modifier = modifier,
+        fillWidth = fillWidth
+    )
 }
 
 @Composable
@@ -3228,9 +3774,9 @@ private fun ErrorView(
                 }
                 Spacer(Modifier.height(14.dp))
                 val hint = if (message.contains("锁帖") || message.contains("隐藏")) {
-                    "该帖权限要求极高，通常是帖主或版主已将帖子锁帖/隐藏，普通账号无法浏览。"
+                    "该帖已被锁帖或隐藏，当前账号无法查看。"
                 } else {
-                    "当前账号的阅读权限未达到本帖要求。可以回原站互动升级用户组，或切换更高权限的账号后再试。"
+                    "当前账号阅读权限不足，可升级用户组或切换更高权限账号。"
                 }
                 Txt(
                     hint,
@@ -3530,9 +4076,9 @@ private fun CardBox(
             .clip(shape)
             .background(if (pressed) colors.card else colors.container)
             .pointerInput(Unit) {
-                // 这里只读位置给柔光用，不消费事件；外面套一层保护，
-                // 免得长按/选择模式切换时指针协程被取消抛出异常把 App 带走
-                runCatching {
+                // 这里只读位置给柔光用，不消费事件；选择模式切换时这层指针协程会被取消，
+                // 必须让 CancellationException 正常向上抛，吞掉它会让 Compose 指针节点停留在坏状态。
+                try {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         touch = down.position
@@ -3543,6 +4089,10 @@ private fun CardBox(
                             if (!ch.pressed) break
                         }
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // 单次手势异常不影响卡片本身
                 }
             }
             .then(
@@ -3573,6 +4123,98 @@ private fun CardBox(
             )
         }
         Box(Modifier.padding(14.dp)) { content() }
+    }
+}
+
+/** 选择模式的底栏删除按钮直接用 COUI 导航胶囊；颜色在可点时转红，禁用时保持中性半透明。 */
+@Composable
+private fun CouiDeleteCapsule(
+    text: String,
+    enabled: Boolean,
+    backdrop: CouiBackdrop?,
+    onClick: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val red = if (dark) Color(0xFFFF453A) else Color(0xFFD70015)
+    val content = if (enabled) red else colors.onSurface.copy(alpha = 0.42f)
+    if (Build.VERSION.SDK_INT >= 34 && backdrop != null) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                // 单条 NavigationBar 的已选项不会再次回调。这里只在 Final 阶段旁路观察，
+                // 不盖透明点击层，官方胶囊的凝光、按压形变和拖动位移都能正常播放。
+                .pointerInput(enabled) {
+                    if (!enabled) return@pointerInput
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                        val centerX = size.width / 2f
+                        val half = 47.dp.toPx()
+                        if (down.position.x < centerX - half || down.position.x > centerX + half) {
+                            return@awaitEachGesture
+                        }
+                        var moved = false
+                        var released = false
+                        var last = down.position
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Final)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if ((change.position - last).getDistance() > 8.dp.toPx()) moved = true
+                            last = change.position
+                            if (!change.pressed) {
+                                released = true
+                                break
+                            }
+                        }
+                        if (released && !moved) onClick()
+                    }
+                }
+        ) {
+            CouiNavigationBar(
+                modifier = Modifier.fillMaxWidth(),
+                backdrop = backdrop,
+                items = listOf(CouiNavigationItem(text, TrashVector, TrashVector)),
+                selectedIndex = 0,
+                selectedColor = content,
+                unselectedColor = content,
+                themeTint = if (enabled) red.copy(alpha = 0.22f) else Color.Transparent,
+                onSelection = {}
+            )
+        }
+    } else {
+        val shape = RoundedCornerShape(28.dp)
+        val glass = if (BackdropSupportsChip(backdrop)) {
+            Modifier.drawCouiBackdrop(
+                backdrop = backdrop!!,
+                shape = { shape },
+                effects = { blur(18.dp.toPx()) },
+                onDrawSurface = {
+                    drawRect(if (enabled) red.copy(alpha = 0.78f) else colors.onSurface.copy(alpha = 0.10f))
+                }
+            )
+        } else {
+            // 经典纯色没有可采样背景，直接用不透明底色，避免胶囊透出页面纹理。
+            Modifier.background(if (enabled) red else colors.container)
+        }
+        Column(
+            Modifier
+                .width(150.dp)
+                .height(56.dp)
+                .clip(shape)
+                .then(glass)
+                .border(
+                    1.dp,
+                    if (enabled) Color.White.copy(alpha = 0.20f) else colors.onSurface.copy(alpha = 0.10f),
+                    shape
+                )
+                .clickable(enabled = enabled, onClick = onClick)
+                .padding(vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            IconTrash(tint = if (enabled) Color.White else colors.onSurfaceVariant.copy(alpha = 0.55f))
+            Spacer(Modifier.height(2.dp))
+            Txt(text, size = 12.sp, color = if (enabled) Color.White else colors.onSurfaceVariant.copy(alpha = 0.55f))
+        }
     }
 }
 
@@ -3640,10 +4282,43 @@ private fun HistoryView(
         }
         return
     }
+    // 选择模式的删除胶囊不能直接采样整页录制层：那个层正在录制当前页（包含胶囊自身），
+    // 会形成自采样递归。这里单独录一份不含胶囊的列表层，胶囊只采样这份。
+    val selectionBlur = rememberPageBlur()
+    val selectionBackdrop = rememberCouiBackdrop(drawSource = {
+        if (selectionBlur.ready) drawLayer(selectionBlur.layer)
+    })
+    // 刚进入多选时模糊层还没录到第一帧，先让底栏晚一拍出现，避免白色材质闪一下；
+    // 退场期间继续保留录制层，删除胶囊滑下去时材质不会突然变白。
+    var deleteChromeReady by remember { mutableStateOf(false) }
+    var holdSelectionBlur by remember { mutableStateOf(false) }
+    val fallbackDelete = Build.VERSION.SDK_INT < 34 || !blur
+    LaunchedEffect(selecting, blur) {
+        if (selecting) {
+            holdSelectionBlur = blur
+            if (!blur) deleteChromeReady = true
+            else {
+                delay(120)
+                deleteChromeReady = true
+            }
+        } else {
+            deleteChromeReady = false
+            if (holdSelectionBlur) {
+                delay(240)
+                holdSelectionBlur = false
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().couiBackdrop(selectionBackdrop))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if ((selecting || holdSelectionBlur) && blur) Modifier.capturePageBlur(selectionBlur) else Modifier)
+        ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().background(colors.background),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp + LocalBarInset.current, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -3713,40 +4388,39 @@ private fun HistoryView(
                 }
             }
         }
+        }
 
-        // 选择模式底部居中的胶囊删除按钮：上垃圾桶图标，下「删除」
-        if (selecting) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp)
-                    .width(150.dp)
-                    .height(56.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(
-                        if (selected.isEmpty()) colors.onSurfaceVariant.copy(alpha = 0.35f)
-                        else Color(0xFF8E3B3B).copy(alpha = 0.92f)
-                    )
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.03f))
-                        ),
-                        RoundedCornerShape(26.dp)
-                    )
-                    .clickable(enabled = selected.isNotEmpty()) {
-                        val ids = selected.toList()
-                        selected = emptySet()
-                        selecting = false
-                        onDeleteSelected(ids)
-                    }
-                    .padding(vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                IconTrash(tint = colors.onAccent)
-                Spacer(Modifier.height(2.dp))
-                Txt(deleteText, size = 12.sp, color = colors.onAccent)
-            }
+        AnimatedVisibility(
+            visible = selecting && (!blur || deleteChromeReady),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .then(
+                    if (fallbackDelete) Modifier
+                        .windowInsetsPadding(WindowInsets.systemBars)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                    else Modifier
+                ),
+            enter = slideInVertically(
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(180)),
+            exit = slideOutVertically(
+                animationSpec = tween(210, easing = FastOutSlowInEasing),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(140))
+        ) {
+            CouiDeleteCapsule(
+                text = deleteText,
+                enabled = selected.isNotEmpty(),
+                backdrop = if (blur) selectionBackdrop else null,
+                onClick = {
+                    val ids = selected.toList()
+                    selected = emptySet()
+                    selecting = false
+                    onDeleteSelected(ids)
+                }
+            )
         }
     }
 }
@@ -4437,26 +5111,15 @@ private fun ThreadView(
                                                     val meta = listOfNotNull(
                                                         at.meta.takeIf { it.isNotEmpty() }, at.price
                                                     ).joinToString("  ")
-                                                    if (meta.isNotEmpty()) Txt(meta, size = 12.sp, color = colors.onSurfaceVariant)
+                                                    if (meta.isNotEmpty()) {
+                                                        Spacer(Modifier.height(6.dp))
+                                                        Txt(meta, size = 12.sp, color = colors.onSurfaceVariant)
+                                                    }
                                                 }
                                             }
                                             if (load != null && !load.done && !load.failed) {
                                                 Spacer(Modifier.height(8.dp))
-                                                Box(
-                                                    Modifier
-                                                        .fillMaxWidth()
-                                                        .height(4.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(colors.onSurfaceVariant.copy(alpha = 0.18f))
-                                                ) {
-                                                    Box(
-                                                        Modifier
-                                                            .fillMaxWidth(load.progress.coerceIn(0f, 1f))
-                                                            .height(4.dp)
-                                                            .clip(RoundedCornerShape(2.dp))
-                                                            .background(colors.accent)
-                                                    )
-                                                }
+                                                CouiSpotlightProgress(load.progress)
                                                 Spacer(Modifier.height(4.dp))
                                                 Txt(
                                                     if (load.failed) "下载失败，点一下重试"
@@ -4499,6 +5162,386 @@ private fun ThreadView(
     }
 }
 
+/** 下载进度：COUI 椎光（聚光扫过）动画，扫光颜色跟随系统主题色。 */
+@Composable
+private fun CouiSpotlightProgress(progress: Float) {
+    val colors = CouiTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "downloadSpotlight")
+    val shift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1250, easing = LinearEasing)),
+        label = "downloadSpotlightShift"
+    )
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .clip(RoundedCornerShape(3.dp))
+    ) {
+        val p = progress.coerceIn(0f, 1f)
+        val radius = androidx.compose.ui.geometry.CornerRadius(size.height / 2f)
+        drawRoundRect(colors.onSurfaceVariant.copy(alpha = 0.16f), cornerRadius = radius)
+        val width = size.width * p
+        if (width <= 0f) return@Canvas
+        drawRoundRect(colors.accent.copy(alpha = 0.62f), size = androidx.compose.ui.geometry.Size(width, size.height), cornerRadius = radius)
+        val band = (width * 0.55f).coerceAtLeast(28.dp.toPx())
+        val start = shift * (width + band) - band
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                listOf(
+                    colors.accent.copy(alpha = 0f),
+                    colors.accent.copy(alpha = 0.95f),
+                    colors.accent.copy(alpha = 0f)
+                ),
+                start = Offset(start, 0f),
+                end = Offset(start + band, 0f)
+            ),
+            size = androidx.compose.ui.geometry.Size(width, size.height),
+            cornerRadius = radius
+        )
+    }
+}
+
+@Composable
+private fun CouiComposerBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    onSubmit: () -> Unit,
+    backdrop: CouiBackdrop?
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val shape = RoundedCornerShape(26.dp)
+    val glass = if (Build.VERSION.SDK_INT >= 33 && backdrop != null) {
+        Modifier.drawCouiBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = { blur(18.dp.toPx()) },
+            onDrawSurface = { drawRect(colors.container.copy(alpha = if (dark) 0.74f else 0.90f)) }
+        )
+    } else {
+        Modifier.background(colors.container.copy(alpha = 0.96f))
+    }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        delay(80)
+        runCatching { focus.requestFocus() }
+        keyboard?.show()
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(shape)
+            .then(glass)
+            .border(1.dp, colors.onSurface.copy(alpha = 0.12f), shape)
+            .padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Txt(placeholder, size = 14.sp, color = colors.onSurfaceVariant, maxLines = 1)
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
+                cursorBrush = SolidColor(colors.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { if (value.isNotBlank()) onSubmit() }),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp, max = 96.dp).focusRequester(focus)
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier
+                .height(36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    enabled = value.isNotBlank()
+                ) { onSubmit() }
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Txt(
+                "发送",
+                size = 13.sp,
+                weight = FontWeight.SemiBold,
+                color = if (value.isNotBlank()) colors.accent else colors.onSurfaceVariant.copy(alpha = 0.55f)
+            )
+        }
+    }
+}
+
+/** 搜索/回复/评分共用的输入区：API 34+ 走 COUI 官方消息输入栏，低版本保留同形兜底。 */
+@Composable
+private fun CouiMessageField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    onSubmit: (String) -> Unit,
+    backdrop: CouiBackdrop?,
+    stateKey: Any? = Unit,
+    allowEmpty: Boolean = false
+) {
+    if (Build.VERSION.SDK_INT >= 34 && backdrop != null) {
+        val state = remember(stateKey) { TextFieldState(value) }
+        // 外部重置草稿（例如换一条帖子）时同步官方输入栏状态。
+        LaunchedEffect(state, value) {
+            if (state.text.toString() != value) state.edit { replace(0, length, value) }
+        }
+        LaunchedEffect(state) {
+            snapshotFlow { state.text.toString() }.collect { onValueChange(it) }
+        }
+        val send = rememberVectorPainter(SendUpVector)
+        val keyboard = LocalSoftwareKeyboardController.current
+        // 官方组件内部没有暴露 FocusRequester，用一个 1dp 透明聚焦输入承接首次焦点；
+        // 输入内容实时同步到官方输入栏，点一下官方输入栏后焦点也会自然交还。
+        var focusSeed by remember(stateKey) { mutableStateOf(value) }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            delay(100)
+            runCatching { focusRequester.requestFocus() }
+            delay(180)
+            keyboard?.show()
+        }
+        BasicTextField(
+            value = focusSeed,
+            onValueChange = { t ->
+                focusSeed = t
+                if (state.text.toString() != t) state.edit { replace(0, length, t) }
+                onValueChange(t)
+            },
+            textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+            cursorBrush = SolidColor(Color.Transparent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .alpha(0f)
+                .focusRequester(focusRequester)
+        )
+        MessageInputBar(
+            modifier = Modifier.fillMaxWidth(),
+            state = state,
+            onSubmit = {
+                val t = state.text.toString().trim()
+                if (allowEmpty || t.isNotEmpty()) onSubmit(t)
+            },
+            backdrop = backdrop,
+            placeholder = placeholder,
+            primaryAction = CouiMessageInputAction(
+                icon = send,
+                contentDescription = "发送",
+                onClick = {
+                    val t = state.text.toString().trim()
+                    if (allowEmpty || t.isNotEmpty()) onSubmit(t)
+                },
+                enabled = allowEmpty || state.text.isNotBlank()
+            )
+        )
+    } else {
+        CouiComposerBar(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = placeholder,
+            onSubmit = { onSubmit(value) },
+            backdrop = backdrop
+        )
+    }
+}
+
+@Composable
+private fun ReplyComposer(
+    seed: Int,
+    initial: String,
+    editing: Boolean,
+    onCancel: (String) -> Unit,
+    onSend: (String) -> Unit,
+    backdrop: CouiBackdrop?
+) {
+    var text by remember(seed) { mutableStateOf(initial) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(seed) { shown = true }
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun close() {
+        if (!shown) return
+        keyboard?.hide()
+        focusManager.clearFocus()
+        shown = false
+        scope.launch {
+            delay(240)
+            onCancel(text)
+        }
+    }
+    androidx.activity.compose.BackHandler { close() }
+    val scrim by animateFloatAsState(if (shown) 0.32f else 0f, tween(220), label = "replyScrim")
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrim))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { close() }
+        )
+        AnimatedVisibility(
+            visible = shown,
+            enter = slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeIn(tween(220, delayMillis = 20)),
+            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { }
+            ) {
+                // 普通回复不再在输入栏上方显示标题；只有编辑已有回复时保留状态说明。
+                if (editing) {
+                    Txt(
+                        "编辑回复",
+                        size = 12.sp,
+                        color = colorsForComposerCaption(),
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp)
+                    )
+                }
+                CouiMessageField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = "说点什么…",
+                    onSubmit = { t -> if (t.isNotBlank()) onSend(t.trim()) },
+                    backdrop = backdrop,
+                    stateKey = seed
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun colorsForComposerCaption() = CouiTheme.colorScheme.onSurfaceVariant
+
+@Composable
+private fun RateComposer(
+    initial: String,
+    fields: List<Triple<String, String, String>>,
+    onCancel: (String) -> Unit,
+    onSend: (String) -> Unit,
+    backdrop: CouiBackdrop?
+) {
+    val colors = CouiTheme.colorScheme
+    var reason by remember { mutableStateOf(initial) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val scope = rememberCoroutineScope()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun close() {
+        if (!shown) return
+        keyboard?.hide()
+        focusManager.clearFocus()
+        shown = false
+        scope.launch {
+            delay(240)
+            onCancel(reason)
+        }
+    }
+    androidx.activity.compose.BackHandler { close() }
+    val scrim by animateFloatAsState(if (shown) 0.32f else 0f, tween(220), label = "rateScrim")
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrim))
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { close() }
+        )
+        AnimatedVisibility(
+            visible = shown,
+            enter = slideInVertically(tween(300, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeIn(tween(220, delayMillis = 20)),
+            exit = slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 3 } +
+                fadeOut(tween(160)),
+            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .imePadding()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { }
+            ) {
+                if (fields.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(fields.groupBy { it.first }.values.toList()) { opts ->
+                            val chosen = opts.lastOrNull() ?: return@items
+                            RatingChip("${chosen.first}  ${chosen.second}", backdrop)
+                        }
+                    }
+                }
+                CouiMessageField(
+                    value = reason,
+                    onValueChange = { reason = it },
+                    placeholder = "评分理由（可留空）",
+                    onSubmit = { t -> onSend(t.trim()) },
+                    backdrop = backdrop,
+                    stateKey = initial,
+                    allowEmpty = true
+                )
+            }
+        }
+    }
+}
+
+/** 评分明细横向胶囊：带模糊材质，当前选项用主题色染色。 */
+@Composable
+private fun RatingChip(text: String, backdrop: CouiBackdrop?) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val shape = RoundedCornerShape(18.dp)
+    val glass = if (BackdropSupportsChip(backdrop)) {
+        Modifier.drawCouiBackdrop(
+            backdrop = backdrop!!,
+            shape = { shape },
+            effects = { blur(16.dp.toPx()) },
+            onDrawSurface = { drawRect(colors.accent.copy(alpha = if (dark) 0.22f else 0.16f)) }
+        )
+    } else {
+        Modifier.background(colors.accent.copy(alpha = 0.14f))
+    }
+    Box(
+        Modifier
+            .height(36.dp)
+            .clip(shape)
+            .then(glass)
+            .border(1.dp, colors.accent.copy(alpha = 0.32f), shape)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Txt(text, size = 12.sp, color = colors.accent, maxLines = 1)
+    }
+}
+
 @Composable
 private fun ReplyDialog(
     seed: Int,
@@ -4507,27 +5550,18 @@ private fun ReplyDialog(
     flow: TaskFlow?,
     onCancel: (String) -> Unit,
     onSend: (String) -> Unit,
-    onAction: (FlowAction) -> Unit
+    onAction: (FlowAction) -> Unit,
+    backdrop: CouiBackdrop?
 ) {
-    val colors = CouiTheme.colorScheme
-    var text by remember(seed) { mutableStateOf(initial) }
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val locked = flow?.locked == true
-    fun close() { if (!locked) onCancel(text) }
-    LaunchedEffect(flow == null) {
-        if (flow == null) {
-            runCatching { focus.requestFocus() }
-            keyboard?.show()
-        } else {
-            keyboard?.hide()
-        }
+    if (flow == null) {
+        ReplyComposer(seed, initial, editing, onCancel, onSend, backdrop)
+        return
     }
     AppDialog(
-        onDismissRequest = { close() },
+        onDismissRequest = { if (!flow.locked) onCancel(initial) },
         properties = DialogProperties(
-            dismissOnClickOutside = !locked,
-            dismissOnBackPress = !locked,
+            dismissOnClickOutside = !flow.locked,
+            dismissOnBackPress = !flow.locked,
             scrimAlpha = 0.32f
         )
     ) {
@@ -4537,38 +5571,11 @@ private fun ReplyDialog(
                 .dialogPlate()
                 .padding(18.dp)
         ) {
-            DialogHead(if (editing) "编辑回复" else "回复", { close() })
+            DialogHead(if (editing) "编辑回复" else "回复", { if (!flow.locked) onCancel(initial) })
             Spacer(Modifier.height(10.dp))
-            if (flow != null) {
-                TaskFlowView(flow) { action ->
-                    if (action == FlowAction.Dismiss || action == FlowAction.Login) close()
-                    if (action != FlowAction.Dismiss) onAction(action)
-                }
-            } else {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(168.dp)
-                        .dialogInput(RoundedCornerShape(14.dp))
-                        .padding(12.dp)
-                ) {
-                    if (text.isEmpty()) {
-                        Txt("说点什么…", size = 14.sp, color = colors.onSurfaceVariant)
-                    }
-                    BasicTextField(
-                        value = text,
-                        onValueChange = { text = it },
-                        textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxSize().focusRequester(focus)
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Pill(if (editing) "保存" else "发送", {
-                        if (text.isNotBlank()) onSend(text.trim())
-                    }, primary = true)
-                }
+            TaskFlowView(flow) { action ->
+                if (action == FlowAction.Dismiss || action == FlowAction.Login) onCancel(initial)
+                if (action != FlowAction.Dismiss) onAction(action)
             }
         }
     }
@@ -4581,84 +5588,46 @@ private fun RateDialog(
     flow: TaskFlow?,
     onCancel: (String) -> Unit,
     onSend: (String) -> Unit,
-    onAction: (FlowAction) -> Unit
+    onAction: (FlowAction) -> Unit,
+    backdrop: CouiBackdrop?
 ) {
-    val colors = CouiTheme.colorScheme
-    var reason by remember { mutableStateOf(initial) }
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val locked = flow?.locked == true
-    val editing = flow == null
-    fun close() { if (!locked) onCancel(reason) }
-    LaunchedEffect(editing) {
-        if (!editing) {
-            keyboard?.hide()
-            return@LaunchedEffect
-        }
-        delay(80)
-        runCatching { focus.requestFocus() }
-        keyboard?.show()
+    if (flow == null) {
+        RateComposer(initial, fields, onCancel, onSend, backdrop)
+        return
     }
-    AppDialog(
-        onDismissRequest = { close() },
-        properties = DialogProperties(
-            dismissOnClickOutside = !locked,
-            dismissOnBackPress = !locked,
-            scrimAlpha = 0.32f
-        )
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(18.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            DialogHead(
-                "评分",
-                { close() },
-                subtitle = if (editing) "默认给最高档，需要细分请在网页端调整" else null
+    // 有最终结果（失败、待重试）时仍然给出原来的操作面板；只有读取评分项的过程改为压暗 + 转圈。
+    if (flow.result != null) {
+        AppDialog(
+            onDismissRequest = { if (!flow.locked) onCancel(initial) },
+            properties = DialogProperties(
+                dismissOnClickOutside = !flow.locked,
+                dismissOnBackPress = !flow.locked,
+                scrimAlpha = 0.32f
             )
-            Spacer(Modifier.height(10.dp))
-            if (flow != null) {
-                TaskFlowView(flow) { action ->
-                    if (action == FlowAction.Dismiss || action == FlowAction.Login) close()
-                    if (action != FlowAction.Dismiss) onAction(action)
-                }
-            } else {
-                fields.groupBy { it.first }.forEach { (name, opts) ->
-                    val chosen = opts.lastOrNull()
-                    if (chosen != null) {
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Txt(name, size = 13.sp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                            Txt(chosen.second, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
-                        }
-                    }
-                }
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .dialogPlate()
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                DialogHead("评分", { if (!flow.locked) onCancel(initial) })
                 Spacer(Modifier.height(10.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(96.dp)
-                        .dialogInput(RoundedCornerShape(14.dp))
-                        .padding(12.dp)
-                ) {
-                    if (reason.isEmpty()) Txt("评分理由（可留空）", size = 14.sp, color = colors.onSurfaceVariant)
-                    BasicTextField(
-                        value = reason,
-                        onValueChange = { reason = it },
-                        textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxSize().focusRequester(focus)
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    Pill("提交评分", { onSend(reason.trim()) }, primary = true)
+                TaskFlowView(flow) { action ->
+                    if (action == FlowAction.Dismiss || action == FlowAction.Login) onCancel(initial)
+                    if (action != FlowAction.Dismiss) onAction(action)
                 }
             }
         }
+        return
     }
+    // 读取评分明细也走 COUI 原生加载弹窗，材质模糊和转圈动画由组件统一。
+    CouiLoadingDialog(
+        message = flow.steps.lastOrNull()?.detail?.ifBlank { "正在读取评分明细…" } ?: "正在读取评分明细…",
+        backdrop = backdrop,
+        onDismiss = if (!flow.locked) ({ onCancel(initial) }) else null
+    )
 }
 
 /** 同一窗口里的步骤：未开始、进行中、完成、存疑、失败，结局和按钮跟在最后一步下面。 */
@@ -4839,6 +5808,18 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
     val scope = rememberCoroutineScope()
     // 每张图各自记住缩放/位移，来回切图能“从哪来回哪去”
     val zstates = remember(list) { androidx.compose.runtime.mutableStateMapOf<Int, ZState>() }
+    // Dialog 的窗口 inset 首帧常拿不到，先在宿主 Activity 窗口取一次真实状态栏高度。
+    val hostView = LocalView.current
+    val hostDensity = LocalDensity.current
+    val hostContext = LocalContext.current
+    val hostStatusTopPx = ViewCompat.getRootWindowInsets(hostView)
+        ?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+    val systemStatusTopPx = remember(hostContext) {
+        val res = hostContext.resources
+        val id = res.getIdentifier("status_bar_height", "dimen", "android")
+        if (id != 0) res.getDimensionPixelSize(id) else with(hostDensity) { 24.dp.roundToPx() }
+    }
+    val imageStatusTopPx = remember { maxOf(hostStatusTopPx, systemStatusTopPx) }
     Dialog(
         onDismissRequest = onClose,
         properties = androidx.compose.ui.window.DialogProperties(
@@ -4846,7 +5827,34 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
             decorFitsSystemWindows = false
         )
     ) {
+        val view = LocalView.current
+        val density = LocalDensity.current
+        var statusTopPx by remember { mutableIntStateOf(imageStatusTopPx) }
+        val statusTopDp = with(density) { statusTopPx.toDp() }
+        DisposableEffect(view) {
+            val window = (view.parent as? DialogWindowProvider)?.window
+            val actualTop = window?.decorView?.let {
+                ViewCompat.getRootWindowInsets(it)
+                    ?.getInsets(WindowInsetsCompat.Type.statusBars())?.top
+            } ?: 0
+            if (actualTop > statusTopPx) statusTopPx = actualTop
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            controller?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.statusBars())
+            onDispose {
+                controller?.show(WindowInsetsCompat.Type.statusBars())
+            }
+        }
+        // 顶栏只能采样它后面的黑色底，不能采到自己的材质。
+        val topBackdrop = rememberCouiBackdrop()
         Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .background(Color.Black)
+                    .couiBackdrop(topBackdrop)
+            )
             androidx.compose.foundation.pager.HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
@@ -4890,18 +5898,36 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                 }
             }
 
-            // 返回键（左上角）
+            // 与帖子详情同款 COUI 原生顶栏；看图器固定黑色材质，不跟随页面深浅。
+            // 状态栏收起后仍保留同等高度的黑色边距，按钮和标题不会贴到屏幕顶端。
             Box(
                 Modifier
-                    .align(Alignment.TopStart)
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(8.dp)
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.46f))
-                    .clickable { onClose() },
-                contentAlignment = Alignment.Center
-            ) { IconImg(CouiIcons.Filled.Back, 18.dp, Color.White) }
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black)
+            ) {
+                CouiTopAppBar(
+                    modifier = Modifier.fillMaxWidth().padding(top = statusTopDp),
+                    backdrop = topBackdrop,
+                    dark = true,
+                    colors = CouiTopAppBarDefaults.colors(dark = true),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    title = {
+                        Txt(
+                            if (list.size > 1) "${pagerState.currentPage + 1} / ${list.size}" else "图片查看",
+                            size = 17.sp,
+                            weight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    },
+                    navigationIcon = {
+                        CouiTopAppBarButton(onClick = onClose) {
+                            IconImg(CouiIcons.Filled.Back, 20.dp, Color.White)
+                        }
+                    }
+                )
+            }
         }
     }
 }
@@ -5152,7 +6178,10 @@ private fun NetImage(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(colors.card),
+                    // 占位背景至少留出完整一块，内容四周再留呼吸位，不再贴着背景边。
+                    .heightIn(min = 104.dp)
+                    .background(colors.card)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -5164,7 +6193,8 @@ private fun NetImage(
                     Spacer(Modifier.height(6.dp))
                     Txt(
                         if (retrying) "正在重新加载…" else "图片加载中…",
-                        size = 12.sp, color = colors.onSurfaceVariant
+                        size = 12.sp, color = colors.onSurfaceVariant,
+                        maxLines = 2, align = TextAlign.Center
                     )
                 }
             }
@@ -5173,13 +6203,19 @@ private fun NetImage(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(colors.card),
+                    .heightIn(min = 104.dp)
+                    .background(colors.card)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconRefresh()
                     Spacer(Modifier.height(6.dp))
-                    Txt("图片加载失败，点一下重试", size = 12.sp, color = colors.onSurfaceVariant)
+                    Txt(
+                        "图片加载失败，点一下重试",
+                        size = 12.sp, color = colors.onSurfaceVariant,
+                        maxLines = 2, align = TextAlign.Center
+                    )
                 }
             }
         }
@@ -5334,38 +6370,23 @@ private fun ThreadPageSkeleton() {
     }
 }
 
-/** 变暗 + 居中转圈的加载遮罩 */
+/** COUI 原生加载弹窗；保留窗口材质模糊，转圈与文字排版交给组件。 */
 @Composable
-private fun LoadingLayer(text: String) {
-    val colors = CouiTheme.colorScheme
-    val transition = rememberInfiniteTransition()
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing))
+private fun CouiLoadingDialog(
+    message: String,
+    backdrop: CouiBackdrop?,
+    onDismiss: (() -> Unit)? = null
+) {
+    val dark = CouiTheme.colorScheme.onSurface.luminance() > 0.5f
+    LoadingDialog(
+        visible = true,
+        message = message,
+        onDismissRequest = onDismiss,
+        dark = dark,
+        material = CouiDialogDefaults.material(dark),
+        backdrop = backdrop
     )
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.45f)),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Canvas(Modifier.size(40.dp)) {
-                drawArc(
-                    color = colors.accent,
-                    startAngle = angle,
-                    sweepAngle = 260f,
-                    useCenter = false,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f)
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            Txt(text, size = 13.sp, color = Color.White)
-        }
-    }
 }
-
 
 // ---------------- 搜索页 ----------------
 @Composable
@@ -5522,7 +6543,9 @@ private fun SettingsView(
                 title = title,
                 value = value,
                 open = false
-            ) { anchor -> onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales)) }
+            ) { anchor, couiAnchor ->
+                onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales, couiAnchor))
+            }
             if (!desc.isNullOrBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Txt(desc, size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.5f)
@@ -5593,7 +6616,7 @@ private fun SettingsView(
                 }
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "关键词不区分大小写，按正则表达式匹配标题：普通文字可直接输入，含 . + ( ) 等符号时请按正则写法转义。屏蔽词命中的帖子会从首页与收藏列表消失，浏览记录仍完整保留；特别关注命中的帖子标题前会加 ✨。帖子详情头像菜单里的「标题选词助筛帖」可以从当前标题快速挑词。",
+                    "支持正则匹配标题；屏蔽词会隐藏帖子和收藏，记录仍保留；关注词标题前加 ✨。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -5621,7 +6644,7 @@ private fun SettingsView(
                 )
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "仅在已登录时执行。关闭后不会在启动时自动操作；点「手动签到」或「手动抽卡」会用浏览器打开对应页面。",
+                    "仅在登录后执行，手动入口会用浏览器打开对应页面。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -5634,7 +6657,7 @@ private fun SettingsView(
                 value = if (blurBg) "COUI 模糊背景" else "经典纯色",
                 options = listOf("COUI 模糊背景", "经典纯色"),
                 selected = if (blurBg) 0 else 1,
-                desc = "模糊背景需要页面正文作为采样源，开销略高；卡顿时可切回经典纯色。"
+                desc = "模糊背景开销略高；卡顿时可切回纯色。"
             ) { i -> onSetBlurBg(i == 0) }
         }
         item {
@@ -5645,7 +6668,7 @@ private fun SettingsView(
                 value = scales[selected].second,
                 options = scales.map { it.second },
                 selected = selected,
-                desc = "调大后正文、标题、按钮文字会一起放大。",
+                desc = "正文、标题和按钮会一起放大。",
                 labelScales = scales.map { it.first }
             ) { i -> onSetFontScale(scales[i].first) }
         }
@@ -5682,7 +6705,7 @@ private fun SettingsView(
                 }
                 Spacer(Modifier.height(4.dp))
                 Txt(
-                    "附件保存在 App 私有目录，删除 App 数据会一起清掉。",
+                    "保存在 App 私有目录，清除数据会一并删除。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant
                 )
@@ -5711,27 +6734,44 @@ private fun SettingsView(
                     title = "存储上限",
                     value = "${limits[selected]} MB",
                     open = false
-                ) { anchor ->
+                ) { anchor, couiAnchor ->
                     onOpenMenu(
                         SettingsMenuState(
                             "存储上限", anchor, limits.map { "$it MB" }, selected,
-                            onPick = { i -> onSetCacheMb(limits[i]) }
+                            onPick = { i -> onSetCacheMb(limits[i]) },
+                            couiAnchor = couiAnchor
                         )
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Pill("清除全部缓存", { clearAsk = true }, primary = false, tonal = true)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(12.dp))
                 Txt(
-                    "帖子缓存、正文图片、预览图、列表快照、浏览记录都算在已用容量里；附件同样计入。清理时会连已下载附件一起删除，点按钮后会再确认一次。浏览记录本身请在浏览记录页「清空」。",
+                    "缓存、图片、快照、记录和附件都计入容量；清理会删除附件并再次确认，记录请在记录页清空。",
                     size = 12.sp,
                     color = colors.onSurfaceVariant
                 )
-                Spacer(Modifier.height(8.dp))
-                Pill("导出诊断日志", onExportLogs, primary = false, tonal = true)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Pill(
+                        "清除全部缓存",
+                        { clearAsk = true },
+                        primary = false,
+                        tonal = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Pill(
+                        "导出诊断日志",
+                        onExportLogs,
+                        primary = false,
+                        tonal = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
                 Txt(
-                    "遇到加载异常时点这里，把日志发给我排查；日志只记录请求地址、耗时和解析结果，不含账号密码。",
+                    "加载异常时导出日志排查；不含账号密码。",
                     size = 12.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -5746,14 +6786,14 @@ private fun SettingsView(
                 )
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "非官方 Android 客户端，界面基于开源 COUI-Kit（仿 ColorOS 17）绘制，数据来自 gamemale.com 网页。代码全程由 AI 编写。",
+                    "非官方 Android 客户端，数据来自 gamemale.com。",
                     size = 12.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.55f
                 )
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "首页默认进入「和谐动漫」的兽人漫分类（fid=150 / typeid=831），「和谐游戏」默认进入兽人向游戏分类（fid=152 / typeid=737）。",
+                    "首页默认进入兽人漫与兽人向游戏分类。",
                     size = 12.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.55f
@@ -5779,79 +6819,59 @@ private fun SettingsView(
                         modifier = Modifier.clickable { onExternal("https://github.com/orz12") }
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Pill("访问站点", { onExternal("https://www.gamemale.com/") }, primary = false, tonal = true)
-                Spacer(Modifier.height(8.dp))
-                Pill("开源地址 · chain355/GameMale",
-                    { onExternal("https://github.com/chain355/GameMale") }, primary = true)
                 Spacer(Modifier.height(12.dp))
-                Pill("更新日志", onOpenChangelog, primary = false, tonal = true)
+                Pill("开源地址 · chain355/GameMale",
+                    { onExternal("https://github.com/chain355/GameMale") }, primary = true, fillWidth = true)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Pill(
+                        "访问站点",
+                        { onExternal("https://www.gamemale.com/") },
+                        primary = false,
+                        tonal = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Pill(
+                        "更新日志",
+                        onOpenChangelog,
+                        primary = false,
+                        tonal = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
 
     if (clearAsk) {
-        AppDialog(onDismissRequest = { clearAsk = false }) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .dialogPlate()
-                    .padding(18.dp)
-            ) {
-                DialogHead("清除全部缓存", { clearAsk = false })
-                Spacer(Modifier.height(10.dp))
-                Txt(
-                    "这次会同时删除已下载的 %d 个附件（含 txt 正文），删除后需要重新下载，且金币已扣不会退回。".format(attachmentCount),
-                    size = 13.sp,
-                    color = colors.onSurface,
-                    lineHeight = 1.55f
-                )
+        CouiConfirmDialog(
+            title = "清除全部缓存",
+            message = buildString {
+                append("会同时删除已下载的 %d 个附件，金币不退回。".format(attachmentCount))
                 if (attachmentCount > 0) {
-                    Spacer(Modifier.height(6.dp))
-                    Txt(
-                        "缓存超限时系统会先清理帖子缓存，附件留到最后才会被清理。",
-                        size = 12.sp,
-                        color = colors.onSurfaceVariant,
-                        lineHeight = 1.5f
-                    )
+                    append("\n\n缓存超限时系统会先清理帖子缓存，附件留到最后才会被清理。")
                 }
-                Spacer(Modifier.height(16.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Pill("仍然清除", { clearAsk = false; onClearCache() }, primary = true)
-                }
-            }
-        }
+            },
+            confirmText = "仍然清除",
+            onConfirm = { clearAsk = false; onClearCache() },
+            onDismiss = { clearAsk = false },
+            destructive = true
+        )
     }
 }
 
-/** COUI 风格开关：胶囊轨道 + 白色滑块，切换时滑块滑动、轨道颜色渐变。 */
+/** COUI 原生开关；尺寸、按压与拖动反馈由组件统一。 */
 @Composable
-private fun CouiSwitch(checked: Boolean) {
-    val colors = CouiTheme.colorScheme
-    val knobX by animateDpAsState(
-        targetValue = if (checked) 23.dp else 3.dp,
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "switchKnob"
+private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? = null) {
+    CouiNativeSwitch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        dark = CouiTheme.colorScheme.onSurface.luminance() > 0.5f
     )
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) colors.accent else colors.onSurfaceVariant.copy(alpha = 0.22f),
-        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-        label = "switchTrack"
-    )
-    Box(
-        Modifier
-            .size(width = 46.dp, height = 26.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(trackColor)
-    ) {
-        Box(
-            Modifier
-                .offset(x = knobX, y = 3.dp)
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(Color.White)
-        )
-    }
 }
 
 @Composable
@@ -5898,7 +6918,7 @@ private fun AutoTaskRow(
             }
         }
         Spacer(Modifier.width(12.dp))
-        CouiSwitch(checked)
+        CouiSwitch(checked, onCheckedChange)
     }
 }
 
@@ -6196,10 +7216,39 @@ private fun AttachManagerPage(
         }
         return
     }
+    val selectionBlur = rememberPageBlur()
+    val selectionBackdrop = rememberCouiBackdrop(drawSource = {
+        if (selectionBlur.ready) drawLayer(selectionBlur.layer)
+    })
+    var deleteChromeReady by remember { mutableStateOf(false) }
+    var holdSelectionBlur by remember { mutableStateOf(false) }
+    val fallbackDelete = Build.VERSION.SDK_INT < 34 || !blur
+    LaunchedEffect(selecting, blur) {
+        if (selecting) {
+            holdSelectionBlur = blur
+            if (!blur) deleteChromeReady = true
+            else {
+                delay(120)
+                deleteChromeReady = true
+            }
+        } else {
+            deleteChromeReady = false
+            if (holdSelectionBlur) {
+                delay(240)
+                holdSelectionBlur = false
+            }
+        }
+    }
     Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().couiBackdrop(selectionBackdrop))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if ((selecting || holdSelectionBlur) && blur) Modifier.capturePageBlur(selectionBlur) else Modifier)
+        ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().background(colors.background),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp + LocalBarInset.current, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -6273,38 +7322,38 @@ private fun AttachManagerPage(
                 }
             }
         }
-        if (selecting) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp)
-                    .width(150.dp)
-                    .height(56.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(
-                        if (selected.isEmpty()) colors.onSurfaceVariant.copy(alpha = 0.35f)
-                        else Color(0xFF8E3B3B).copy(alpha = 0.92f)
-                    )
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.03f))
-                        ),
-                        RoundedCornerShape(26.dp)
-                    )
-                    .clickable(enabled = selected.isNotEmpty()) {
-                        val ids = selected.toList()
-                        selected = emptySet()
-                        selecting = false
-                        onDeleteSelected(ids)
-                    }
-                    .padding(vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                IconTrash(tint = colors.onAccent)
-                Spacer(Modifier.height(2.dp))
-                Txt("删除", size = 12.sp, color = colors.onAccent)
-            }
+        }
+        AnimatedVisibility(
+            visible = selecting && (!blur || deleteChromeReady),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .then(
+                    if (fallbackDelete) Modifier
+                        .windowInsetsPadding(WindowInsets.systemBars)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                    else Modifier
+                ),
+            enter = slideInVertically(
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(180)),
+            exit = slideOutVertically(
+                animationSpec = tween(210, easing = FastOutSlowInEasing),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(140))
+        ) {
+            CouiDeleteCapsule(
+                text = "删除",
+                enabled = selected.isNotEmpty(),
+                backdrop = if (blur) selectionBackdrop else null,
+                onClick = {
+                    val ids = selected.toList()
+                    selected = emptySet()
+                    selecting = false
+                    onDeleteSelected(ids)
+                }
+            )
         }
     }
 }
@@ -6335,45 +7384,17 @@ private fun AttachInfoDialog(
     onConfirm: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val colors = CouiTheme.colorScheme
-    AppDialog(onDismissRequest = onCancel) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(18.dp)
-        ) {
-            DialogHead("下载附件", onCancel)
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FileTypeIcon(name, 30.dp)
-                Spacer(Modifier.width(10.dp))
-                Txt(
-                    name.ifBlank { "附件" },
-                    size = 14.sp,
-                    weight = FontWeight.Medium,
-                    color = colors.onSurface,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (meta.isNotBlank()) {
-                Spacer(Modifier.height(8.dp))
-                Txt(meta, size = 12.sp, color = colors.onSurfaceVariant)
-            }
-            Spacer(Modifier.height(8.dp))
-            Txt(
-                "这个附件有阅读权限或金币要求，确认后才会开始下载。已经购买过的话，本次不会再扣金币。",
-                size = 12.sp,
-                color = colors.onSurfaceVariant,
-                lineHeight = 1.5f
-            )
-            Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Pill("确认下载", onConfirm, primary = true)
-            }
-        }
-    }
+    CouiConfirmDialog(
+        title = "下载附件",
+        message = buildString {
+            append(name.ifBlank { "附件" })
+            if (meta.isNotBlank()) append("\n").append(meta)
+            append("\n\n附件需要阅读权限或金币，确认后开始下载。已购买过不会再扣金币。")
+        },
+        confirmText = "确认下载",
+        onConfirm = onConfirm,
+        onDismiss = onCancel
+    )
 }
 
 /** 购买附件：展示售价与购买后余额，确认后走 attachpay POST */
@@ -6386,65 +7407,23 @@ private fun AttachBuyDialog(
     onConfirm: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val colors = CouiTheme.colorScheme
-    AppDialog(onDismissRequest = { if (!busy) onCancel() }) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(18.dp)
-        ) {
-            DialogHead("购买附件", { if (!busy) onCancel() })
-            Spacer(Modifier.height(10.dp))
-            Txt(
-                name.ifBlank { "附件" },
-                size = 14.sp,
-                color = colors.onSurface,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(10.dp))
-            if (price.isNotBlank()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Txt("售价", size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Txt(price, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
-                }
-                Spacer(Modifier.height(4.dp))
-            }
-            if (balance.isNotBlank()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Txt("购买后余额", size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
-                    Txt(balance, size = 13.sp, color = colors.onSurface)
-                }
-                Spacer(Modifier.height(4.dp))
-            }
-            Txt(
-                "金币由站点结算，购买后再次下载不再扣费；如需确认明细可到原站「购买记录」查看。",
-                size = 11.sp,
-                color = colors.onSurfaceVariant,
-                lineHeight = 1.5f
-            )
-            if (busy) {
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MiniSpinner()
-                    Spacer(Modifier.width(10.dp))
-                    Txt("正在购买…", size = 12.sp, color = colors.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                Pill(if (busy) "购买中…" else "购买并下载", { if (!busy) onConfirm() }, primary = true)
-            }
-        }
-    }
+    CouiConfirmDialog(
+        title = "购买附件",
+        message = buildString {
+            append(name.ifBlank { "附件" })
+            if (price.isNotBlank()) append("\n售价：").append(price)
+            if (balance.isNotBlank()) append("\n购买后余额：").append(balance)
+            append("\n\n金币由站点结算，已购买过再次下载不扣费。")
+            if (busy) append("\n\n正在购买…")
+        },
+        confirmText = if (busy) "购买中…" else "购买并下载",
+        onConfirm = onConfirm,
+        onDismiss = { if (!busy) onCancel() },
+        confirmEnabled = !busy
+    )
 }
 
-/** 账号管理：列表 + 右侧删除 + 末行新增 */
+/** 账号管理：标题栏固定，新增收到右上角 + 里，列表由官方 Sheet 负责滚动。 */
 @Composable
 private fun AccountDialog(
     accounts: List<Accounts.Acc>,
@@ -6455,79 +7434,45 @@ private fun AccountDialog(
     onClose: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    AppDialog(onDismissRequest = onClose) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(vertical = 14.dp)
-        ) {
-            DialogHead(
-                "账号管理",
-                onClose,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
-            )
-            if (accounts.isEmpty()) {
-                Txt(
-                    "还没有保存的账号",
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
-                    size = 13.sp,
-                    color = colors.onSurfaceVariant
-                )
-            }
-            accounts.forEach { acc ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelect(acc) }
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (acc.avatar.isNotBlank()) {
-                        AsyncImage(
-                            model = acc.avatar,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(36.dp).clip(CircleShape)
-                        )
-                    } else {
-                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                            IconImg(CouiIcons.Filled.UserCircle, 26.dp, colors.onSurfaceVariant)
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Txt(acc.name, size = 14.sp, color = colors.onSurface)
-                        if (acc.id == currentId) {
-                            Txt("当前账号", size = 11.sp, color = colors.accent)
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable { onDelete(acc) },
-                        contentAlignment = Alignment.Center
-                    ) { IconTrash() }
-                }
-            }
-            Spacer(Modifier.height(4.dp))
+    CouiSheet(title = "账号管理", onDismiss = onClose, addAction = onAdd) {
+        if (accounts.isEmpty()) {
+            Txt("还没有保存的账号", modifier = Modifier.padding(vertical = 18.dp), size = 13.sp, color = colors.onSurfaceVariant)
+        }
+        accounts.forEach { acc ->
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clickable { onAdd() }
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable { onSelect(acc) }
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconImg(CouiIcons.Filled.Add, 20.dp, colors.accent)
+                if (acc.avatar.isNotBlank()) {
+                    AsyncImage(model = acc.avatar, contentDescription = null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(38.dp).clip(CircleShape))
+                } else {
+                    Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        IconImg(CouiIcons.Filled.UserCircle, 26.dp, colors.onSurfaceVariant)
+                    }
+                }
                 Spacer(Modifier.width(12.dp))
-                Txt("新增账号", size = 14.sp, color = colors.accent)
+                Column(Modifier.weight(1f)) {
+                    Txt(acc.name, size = 14.sp, color = colors.onSurface)
+                    if (acc.id == currentId) Txt("当前账号", size = 11.sp, color = colors.accent)
+                }
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .clickable { onDelete(acc) },
+                    contentAlignment = Alignment.Center
+                ) { IconTrash() }
             }
         }
     }
 }
 
-/** 内容偏好：屏蔽词 / 特别关注。列表样式沿用账号管理（首行新增、右侧垃圾桶） */
+/** 内容偏好：屏蔽词 / 特别关注。 */
 @Composable
 private fun ContentPrefDialog(
     kind: Int,
@@ -6554,25 +7499,20 @@ private fun ContentPrefDialog(
             keyboard?.show()
         }
     }
-    AppDialog(onDismissRequest = onClose) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(vertical = 14.dp)
-        ) {
-            DialogHead(
-                title,
-                onClose,
-                subtitle = tip,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
-            )
-            Spacer(Modifier.height(10.dp))
+    CouiSheet(
+        title = title,
+        onDismiss = onClose,
+        addAction = if (!adding) {
+            { text = ""; adding = true }
+        } else null
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Txt(tip, size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
 
             if (adding) {
                 Box(
                     Modifier
-                        .padding(horizontal = 18.dp)
+                        .padding(horizontal = 0.dp)
                         .fillMaxWidth()
                         .height(128.dp)
                         .dialogInput(RoundedCornerShape(14.dp))
@@ -6595,14 +7535,14 @@ private fun ContentPrefDialog(
                 }
                 Spacer(Modifier.height(4.dp))
                 Txt(
-                    "每一行整体作为一条规则，不区分大小写；普通文字可直接输入，含 . + ( ) 等正则符号时请按正则写法转义，无法编译的规则按普通文字匹配。",
-                    modifier = Modifier.padding(horizontal = 18.dp),
+                    "每行一条规则，不区分大小写；正则符号按普通写法转义。",
+                    modifier = Modifier.padding(horizontal = 0.dp),
                     size = 11.sp,
                     color = colors.onSurfaceVariant
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 0.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
                     Pill("取消", {
@@ -6623,21 +7563,17 @@ private fun ContentPrefDialog(
                 if (items.isEmpty()) {
                     Txt(
                         "还没有关键词或正则",
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 0.dp, vertical = 6.dp),
                         size = 13.sp,
                         color = colors.onSurfaceVariant
                     )
                 } else {
-                    Column(
-                        Modifier
-                            .heightIn(max = 340.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
+                    Column(Modifier.fillMaxWidth()) {
                         items.forEach { w ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 18.dp, vertical = 9.dp),
+                                    .padding(horizontal = 0.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Txt(w, size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
@@ -6651,21 +7587,6 @@ private fun ContentPrefDialog(
                             }
                         }
                     }
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            text = ""
-                            adding = true
-                        }
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconImg(CouiIcons.Filled.Add, 20.dp, colors.accent)
-                    Spacer(Modifier.width(12.dp))
-                    Txt("新增关键词 / 正则", size = 14.sp, color = colors.accent)
                 }
             }
 
@@ -6685,24 +7606,15 @@ private fun TitlePickDialog(
     onClose: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    val darkUi = colors.onSurface.luminance() > 0.5f
+    val dark = colors.onSurface.luminance() > 0.5f
+    val buttonText = if (dark) Color.White else Color.Black
     val words = remember(title) { TitleKeywords.split(title) }
     var selected by remember(title) { mutableStateOf<Set<String>>(emptySet()) }
     val enabled = selected.isNotEmpty()
 
-    AppDialog(onDismissRequest = onClose) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(14.dp)
-        ) {
-            DialogHead(
-                "标题选词助筛帖",
-                onClose,
-                subtitle = "从这条标题里挑词，加入你的内容偏好",
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-            )
+    CouiSheet(title = "标题选词助筛帖", onDismiss = onClose) {
+        Column(Modifier.fillMaxWidth()) {
+            Txt("从这条标题里挑词，加入你的内容偏好", size = 12.sp, color = colors.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
 
             Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
@@ -6805,21 +7717,35 @@ private fun TitlePickDialog(
                 color = colors.onSurfaceVariant
             )
             Spacer(Modifier.height(9.dp))
+            // 关注用浅暖黄、屏蔽用浅红；降低底色的饱和度，让 emoji 本身更清楚。
+            // 文本颜色只跟随深浅色模式，不随按钮是否可点变化。
+            val watchColors = CouiDialogActionColors(
+                surface = Color(0x4DFFD666),
+                content = buttonText,
+                disabledSurface = Color(0x1FFFD666),
+                disabledContent = buttonText
+            )
+            val blockColors = CouiDialogActionColors(
+                surface = Color(0xFFFF8A80),
+                content = buttonText,
+                disabledSurface = Color(0x59FF8A80),
+                disabledContent = buttonText
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                TitlePickAction(
+                CouiCapsuleButton(
                     text = "✨ 特别关注",
                     enabled = enabled,
-                    dark = darkUi,
-                    kind = 1,
+                    primary = true,
                     modifier = Modifier.weight(1f),
+                    actionColors = watchColors,
                     onClick = { onAdd(1, selected.toList()) }
                 )
-                TitlePickAction(
+                CouiCapsuleButton(
                     text = "🚫 屏蔽词",
                     enabled = enabled,
-                    dark = darkUi,
-                    kind = 0,
+                    primary = true,
                     modifier = Modifier.weight(1f),
+                    actionColors = blockColors,
                     onClick = { onAdd(0, selected.toList()) }
                 )
             }
@@ -6840,76 +7766,21 @@ private fun PickCheck(tint: Color) {
     }
 }
 
-@Composable
-private fun TitlePickAction(
-    text: String,
-    enabled: Boolean,
-    dark: Boolean,
-    kind: Int,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val colors = CouiTheme.colorScheme
-    val bg = when {
-        !enabled -> colors.onSurface.copy(alpha = if (dark) 0.10f else 0.06f)
-        kind == 1 -> if (dark) Color(0xFF3A321D) else Color(0xFFFFF7D9)
-        else -> if (dark) Color(0xFF3A2422) else Color(0xFFFFF0EE)
-    }
-    val line = when {
-        !enabled -> Color.Transparent
-        kind == 1 -> if (dark) Color(0xFF6B5A2A) else Color(0xFFEFD38A)
-        else -> if (dark) Color(0xFF6E3B36) else Color(0xFFEFC8C2)
-    }
-    val content = when {
-        !enabled -> colors.onSurfaceVariant.copy(alpha = 0.34f)
-        kind == 1 -> if (dark) Color(0xFFF1D48A) else Color(0xFF8A5A00)
-        else -> if (dark) Color(0xFFF0A9A1) else Color(0xFFA23B32)
-    }
-    Box(
-        modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(bg)
-            .border(1.dp, line, RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Txt(
-            text,
-            size = 13.sp,
-            weight = FontWeight.SemiBold,
-            color = content,
-            maxLines = 1,
-            modifier = Modifier.alpha(if (enabled) 1f else 0.55f)
-        )
-    }
-}
-
 /** 更新日志：新增功能排最前并带「- ✨」，调整优化与修复用灰色「- 」条目 */
 @Composable
 private fun ChangelogDialog(releases: List<Changelog.Release>, onClose: () -> Unit) {
-    val colors = CouiTheme.colorScheme
-    AppDialog(onDismissRequest = onClose) {
+    CouiInfoDialog(
+        title = "更新日志",
+        confirmText = "知道了",
+        onConfirm = onClose
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .dialogPlate()
-                .padding(vertical = 14.dp)
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
         ) {
-            DialogHead(
-                "更新日志",
-                onClose,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
-            )
-            Column(
-                Modifier
-                    .heightIn(max = 480.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                ReleaseList(releases)
-            }
-
+            ReleaseList(releases)
         }
     }
 }
@@ -6917,36 +7788,19 @@ private fun ChangelogDialog(releases: List<Changelog.Release>, onClose: () -> Un
 /** 首次安装的告知弹窗：个人学习研究作品，不得用于商业用途 */
 @Composable
 private fun FirstRunNoticeDialog(onDismiss: () -> Unit) {
-    val colors = CouiTheme.colorScheme
-    AppDialog(onDismissRequest = onDismiss) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(vertical = 14.dp)
-        ) {
-            DialogHead(
-                "欢迎使用 GameMale 客户端",
-                onDismiss,
-                subtitle = "开始前，请先了解这几件事",
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
-            )
-            Spacer(Modifier.height(8.dp))
-            Column(Modifier.padding(horizontal = 18.dp)) {
-                NoticeLine("本应用为个人学习研究作品，非 GameMale 官方客户端，不得用于任何商业用途，也不提供任何付费服务。")
-                NoticeLine("应用内展示的帖子、图片与附件均来自原站点，版权归站点及原作者所有；请遵守站点规则和当地法律法规。")
-                NoticeLine("登录状态、浏览记录、收藏与已下载附件只保存在本机，不会上传到第三方服务器；卸载应用会一并清除。")
-                NoticeLine("继续使用即表示你已阅读并理解上述说明。")
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Pill("我已了解", onDismiss, primary = true)
-            }
-        }
-    }
+    CouiConfirmDialog(
+        title = "欢迎使用 GameMale 客户端",
+        message = listOf(
+            "本应用为个人学习研究作品，非 GameMale 官方客户端，不得用于任何商业用途，也不提供任何付费服务。",
+            "应用内展示的帖子、图片与附件均来自原站点，版权归站点及原作者所有；请遵守站点规则和当地法律法规。",
+            "登录状态、浏览记录、收藏与已下载附件只保存在本机，不会上传到第三方服务器；卸载应用会一并清除。",
+            "继续使用即表示你已阅读并理解上述说明。"
+        ).joinToString("\n\n"),
+        confirmText = "我已了解",
+        onConfirm = onDismiss,
+        onDismiss = onDismiss,
+        showCancel = false
+    )
 }
 
 @Composable
@@ -6962,35 +7816,20 @@ private fun NoticeLine(text: String) {
 /** 升级后首次启动的弹窗：只列本次跨越的版本区间 */
 @Composable
 private fun UpgradeLogDialog(releases: List<Changelog.Release>, onDismiss: () -> Unit) {
-    val colors = CouiTheme.colorScheme
-    AppDialog(onDismissRequest = onDismiss) {
+    CouiInfoDialog(
+        title = "已更新到 " + releases.first().version,
+        confirmText = "知道了",
+        onConfirm = onDismiss
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .dialogPlate()
-                .padding(vertical = 14.dp)
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
         ) {
-            DialogHead(
-                "已更新到 " + releases.first().version,
-                onDismiss,
-                subtitle = "以下是这次更新带来的变化",
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp)
-            )
-            Spacer(Modifier.height(6.dp))
-            Column(
-                Modifier
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                ReleaseList(releases, compact = true)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
-                Pill("知道了", onDismiss, primary = true)
-            }
+            Txt("以下是这次更新带来的变化", size = 12.sp, color = CouiTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 6.dp))
+            ReleaseList(releases, compact = true)
         }
     }
 }
@@ -7002,7 +7841,7 @@ private fun ReleaseList(releases: List<Changelog.Release>, compact: Boolean = fa
         if (idx > 0 || compact) {
             Txt(
                 if (compact) "v" + r.version else r.version,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = if (compact) 8.dp else 6.dp),
+                modifier = Modifier.padding(vertical = if (compact) 8.dp else 6.dp),
                 size = if (compact) 13.sp else 14.sp,
                 weight = FontWeight.SemiBold,
                 color = colors.accent
@@ -7010,28 +7849,28 @@ private fun ReleaseList(releases: List<Changelog.Release>, compact: Boolean = fa
         } else {
             Txt(
                 r.version,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                modifier = Modifier.padding(vertical = 6.dp),
                 size = 14.sp,
                 weight = FontWeight.SemiBold,
                 color = colors.accent
             )
         }
         r.features.forEach { f ->
-            Row(Modifier.padding(horizontal = 18.dp, vertical = 3.dp)) {
+            Row(Modifier.padding(vertical = 3.dp)) {
                 Txt("- ✨", size = 12.sp, color = colors.accent)
                 Spacer(Modifier.width(6.dp))
                 Txt(f, size = 12.sp, color = colors.onSurface, lineHeight = 1.55f)
             }
         }
         r.changes.forEach { f ->
-            Row(Modifier.padding(horizontal = 18.dp, vertical = 3.dp)) {
+            Row(Modifier.padding(vertical = 3.dp)) {
                 Txt("-", size = 12.sp, color = colors.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
                 Txt(f, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.55f)
             }
         }
         r.fixes.forEach { f ->
-            Row(Modifier.padding(horizontal = 18.dp, vertical = 3.dp)) {
+            Row(Modifier.padding(vertical = 3.dp)) {
                 Txt("-", size = 12.sp, color = colors.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
                 Txt(f, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.55f)
@@ -7125,7 +7964,7 @@ private fun LoginPromptView(onLogin: () -> Unit) {
             Txt("还没有登录", size = 17.sp, weight = FontWeight.Bold, color = colors.onSurface)
             Spacer(Modifier.height(10.dp))
             Txt(
-                "未登录时首页帖子列表是加载不出来的。先登录 GameMale 账号，再回来刷新列表。",
+                "未登录时无法加载帖子，请先登录再刷新。",
                 size = 13.sp,
                 color = colors.onSurfaceVariant
             )
@@ -7162,7 +8001,7 @@ private fun UpgradeView(loading: Boolean, onOpenSite: () -> Unit) {
             Txt("该版块暂时打不开", size = 17.sp, weight = FontWeight.Bold, color = colors.onSurface)
             Spacer(Modifier.height(10.dp))
             Txt(
-                "站点提示你的用户组等级不够。可以回到原站多参与互动、完成任务把等级升上去，再回来刷新列表。",
+                "用户组等级不足，请到原站提升后再刷新。",
                 size = 13.sp,
                 color = colors.onSurfaceVariant ?: colors.onSurface
             )

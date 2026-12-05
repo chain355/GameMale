@@ -16,8 +16,8 @@ android {
         applicationId = "com.gamemale.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 141
-        versionName = "5.4.7"
+        versionCode = 151
+        versionName = "6.0.0"
     }
 
     buildFeatures {
@@ -51,11 +51,11 @@ android {
 }
 
 dependencies {
-    val couiVersion = "0.0.1-alpha11"
+    val couiVersion = "0.0.1-alpha24"
 
     // COUI-Kit：ColorOS 17 风格组件与凝光视效
     implementation("io.github.itoseo:coui:$couiVersion")
-    implementation("io.github.itoseo:coui-icons:$couiVersion")
+    implementation("io.github.itoseo:coui-icons:0.0.1-alpha12")
 
     implementation(platform("androidx.compose:compose-bom-alpha:2026.08.01"))
     // Navigation 3 1.3 会把 ui、animation 抬到 1.14，BOM 仍把 foundation 留在 1.13，

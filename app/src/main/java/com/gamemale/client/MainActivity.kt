@@ -1056,14 +1056,18 @@ class MainActivity : ComponentActivity() {
 
     /** 切到动漫或游戏根页面：有缓存就铺上，没有再去拉。 */
     private fun openRootBoard(url: String, title: String) {
-        val cached = forumCache[url] ?: SnapshotStore.get(url) ?: boardOf(url)
+        // 列表请求会被补上 orderby / mobile 参数，快照必须用同一把键；否则重启后
+        // 切到另一个板块时 forumPage 还停在上一个板块，快照就不会铺屏。
+        val key = normalizedListUrl(url)
+        val cached = forumCache[key] ?: SnapshotStore.get(key) ?: boardOf(key)
         if (cached != null && cached.threads.isNotEmpty()) {
-            showForum(url, cached.copy(title = title))
-            loadedForumUrl = url
+            showForum(key, cached.copy(title = title))
+            loadedForumUrl = key
             loadedForumTitle = title
-            ok(url)
+            ok(key)
             return
         }
+        forumPage = null
         load(url)
     }
 
@@ -1073,10 +1077,15 @@ class MainActivity : ComponentActivity() {
         return raw + "&mobile=yes"
     }
 
+    /** 与 load() 完全一致的列表键，供内存/快照读写共用。 */
+    private fun normalizedListUrl(raw: String): String {
+        val withSort = if (raw.contains("mod=forumdisplay") && !raw.contains("orderby="))
+            raw + "&orderby=dateline" else raw
+        return mobileListUrl(withSort)
+    }
+
     private fun load(rawUrl: String, fresh: Boolean = false) {
-        var url = if (rawUrl.contains("mod=forumdisplay") && !rawUrl.contains("orderby="))
-            rawUrl + "&orderby=dateline" else rawUrl
-        url = mobileListUrl(url)
+        val url = normalizedListUrl(rawUrl)
         if (forumSurface() && forumPage == null) {
             val snap = forumCache[url] ?: SnapshotStore.get(url)
             if (snap != null) {
@@ -1289,13 +1298,6 @@ class MainActivity : ComponentActivity() {
      */
     private fun openInBrowser(url: String) {
         val uri = Uri.parse(url)
-        // 本 App 只声明了 https 的 App Link，用 http 探测不会命中自己；
-        // 找到默认浏览器后，再把原始 https 链接交给它，避免中途跳一次 http。
-        val probeUri = if (uri.scheme?.equals("https", true) == true) {
-            uri.buildUpon().scheme("http").build()
-        } else {
-            uri
-        }
         fun view(target: Uri, pkg: String? = null): Intent {
             return Intent(Intent.ACTION_VIEW, target).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
@@ -1307,21 +1309,23 @@ class MainActivity : ComponentActivity() {
             return runCatching { startActivity(view(uri, pkg)) }.isSuccess
         }
 
-        val probe = view(probeUri)
-        val def = packageManager.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        // 直接用原始 https 解析默认浏览器。之前用 http 探测，部分浏览器只注册了
+        // https，系统就误判成“没有可用应用”，只剩一个空选择面板。
+        val direct = view(uri)
+        val def = packageManager.resolveActivity(direct, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
         val defPkg = def?.activityInfo?.packageName
-        val candidates = packageManager.queryIntentActivities(probe, 0)
+        val candidates = packageManager.queryIntentActivities(direct, 0)
             .map { it.activityInfo.packageName }
-            .filter { it != packageName }
+            .filter { it != packageName && it != "android" }
             .distinct()
         Diag.log("browser", "default=" + defPkg + " candidates=" + candidates.joinToString(","))
-        // 1) 默认浏览器：直接打开原始 https，不再弹系统面板
-        if (defPkg != null && defPkg != packageName && open(defPkg)) return
+        // 1) 默认浏览器：显式指定包名，避免 App Link 又把链接路由回自己
+        if (defPkg != null && defPkg != packageName && defPkg != "android" && open(defPkg)) return
         // 2) 没有默认但有唯一候选，直接交给它
         if (candidates.size == 1 && open(candidates[0])) return
 
-        // 3) 多浏览器或无默认时，只列浏览器，不列自己
-        val chooser = Intent.createChooser(view(probeUri), "选择浏览器")
+        // 3) 多浏览器或无默认时，只列真正的浏览器，排除自己
+        val chooser = Intent.createChooser(view(uri), "选择浏览器")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(
                 Intent.EXTRA_EXCLUDE_COMPONENTS,
@@ -1531,12 +1535,13 @@ class MainActivity : ComponentActivity() {
             else -> routes.push(AppRoute.Forum(url, title))
         }
         threadPage = null
-        val cached = forumCache[url] ?: SnapshotStore.get(url) ?: boardOf(url)
+        val key = normalizedListUrl(url)
+        val cached = forumCache[key] ?: SnapshotStore.get(key) ?: boardOf(key)
         if (cached != null && cached.threads.isNotEmpty()) {
-            showForum(url, cached.copy(title = title))
-            loadedForumUrl = url
+            showForum(key, cached.copy(title = title))
+            loadedForumUrl = key
             loadedForumTitle = title
-            ok(url)
+            ok(key)
             return
         }
         forumPage = null
