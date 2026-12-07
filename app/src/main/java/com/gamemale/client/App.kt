@@ -48,21 +48,45 @@ class App : Application(), ImageLoaderFactory {
             runCatching {
                 val trace = StringWriter()
                 error.printStackTrace(PrintWriter(trace))
+                val version = runCatching {
+                    packageManager.getPackageInfo(packageName, 0).versionName
+                }.getOrNull().orEmpty()
                 val text = buildString {
                     appendLine("time: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+                    appendLine("version: " + version)
                     appendLine("device: " + Build.BRAND + " " + Build.MODEL)
                     appendLine("android: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
                     appendLine("abort: " + thread.name)
+                    appendLine("exception: " + error.javaClass.name + ": " + (error.message ?: ""))
                     appendLine()
-                    append(trace.toString())
+                    appendLine(trace.toString())
+                    appendLine("--- 最近日志 ---")
+                    append(recentLog())
                 }
-                File(filesDir, CRASH_FILE).writeText(text)
+                val f = File(filesDir, CRASH_FILE)
+                f.parentFile?.mkdirs()
+                f.writeText(text)
             }
             previous?.uncaughtException(thread, error)
         }
     }
 
+    /** 崩溃瞬间把日志尾部一起带走，用户导出后不需要再翻 app.log。 */
+    private fun recentLog(maxBytes: Int = 120_000): String = runCatching {
+        val f = File(filesDir, "logs/app.log")
+        if (!f.exists()) return@runCatching "(无)"
+        val len = f.length()
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            val start = (len - maxBytes).coerceAtLeast(0L)
+            raf.seek(start)
+            val bytes = ByteArray((len - start).toInt())
+            raf.readFully(bytes)
+            String(bytes, Charsets.UTF_8)
+        }
+    }.getOrDefault("(读取日志失败)")
+
     companion object {
-        const val CRASH_FILE = "crash.txt"
+        /** 放在 logs/ 下，FileProvider 的 logs 路径能直接分享出去。 */
+        const val CRASH_FILE = "logs/crash.txt"
     }
 }

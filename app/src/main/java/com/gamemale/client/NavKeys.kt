@@ -90,6 +90,15 @@ class AppNavigation(
     fun replaceTop(route: AppRoute, arrival: NavArrival = NavArrival.Enter) {
         arrivalRoute = route
         this.arrival = arrival
+        // 栈顶路由对象就是页面 key。换对象等于换页，正在播的进入过渡会被即时快照截断，
+        // 这里留一条日志，方便确认「打开生硬」是否由某次 replaceTop 引起。
+        val prev = stack().lastOrNull()
+        Diag.log(
+            "nav",
+            "replace top " + route.javaClass.simpleName + " arrival=" + arrival +
+                " title=" + ((route as? AppRoute.Thread)?.title ?: "-") +
+                " prev=" + (prev?.javaClass?.simpleName ?: "-")
+        )
         val current = stack()
         if (current.isEmpty()) current.add(route) else current[current.lastIndex] = route
     }

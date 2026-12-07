@@ -34,6 +34,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import com.itos.coui.theme.CouiTheme
 
@@ -254,6 +255,10 @@ class MainActivity : ComponentActivity() {
     private var changelogOpen: Boolean
         get() = settingsVm.changelogOpen
         set(value) { settingsVm.changelogOpen = value }
+
+    private var featuresOpen: Boolean
+        get() = settingsVm.featuresOpen
+        set(value) { settingsVm.featuresOpen = value }
     private var upgradeReleases: List<Changelog.Release>
         get() = settingsVm.upgradeReleases
         set(value) { settingsVm.upgradeReleases = value }
@@ -305,14 +310,22 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
+
+        // 闪退兜底：上次进程留下崩溃报告时，本次冷启动不初始化任何应用数据
+        // （不读账号、历史、缓存，也不挂 Compose 主界面），直接进独立日志面板。
+        val crashReport = File(filesDir, App.CRASH_FILE)
+        if (crashReport.exists()) {
+            val shown = runCatching { showCrashPanel(crashReport); true }.getOrDefault(false)
+            if (shown) return
+            runCatching { crashReport.delete() }
+        }
+
         // 部分机型要等窗口属性写回一次，系统才会把侧滑进度交给预测性返回。
         if (Build.VERSION.SDK_INT >= 34) {
             window.decorView.post {
                 if (!isDestroyed) window.attributes = window.attributes
             }
         }
-
-        showLastCrash()
 
         // 账号表：上次用在哪个账号，启动时先按它展示
         accounts = Accounts.load(this)
@@ -484,6 +497,8 @@ class MainActivity : ComponentActivity() {
                     },
                     canGoBack = navigation.canGoBack,
                     dailyFailed = dailyFailed,
+                    dailySignFailed = dailySignFailed,
+                    dailyAwardFailed = dailyAwardFailed,
                     dailyRewards = dailyRewards,
                     onCloseDailyRewards = {
                         dailyNoticeClosed = true
@@ -696,6 +711,9 @@ class MainActivity : ComponentActivity() {
                     changelogOpen = changelogOpen,
                     onOpenChangelog = { changelogOpen = true },
                     onCloseChangelog = { changelogOpen = false },
+                    featuresOpen = featuresOpen,
+                    onOpenFeatures = { featuresOpen = true },
+                    onCloseFeatures = { featuresOpen = false },
                     upgradeReleases = upgradeReleases,
                     onDismissUpgradeLog = { markUpgradeLogShown() },
                     firstRunNotice = firstRunNotice,
@@ -1030,6 +1048,7 @@ class MainActivity : ComponentActivity() {
 
     /** 长按底栏「和谐动漫 / 和谐游戏」：把对应列表里已加载的未读帖一次标为已读。 */
     private fun markAllRead(tab: Int) {
+        Diag.log("nav", "long press mark all read tab=" + tab)
         val page = when (tab) {
             0 -> animePage
             1 -> gamePage
@@ -1636,29 +1655,69 @@ class MainActivity : ComponentActivity() {
         routes.push(AppRoute.Thread(url, title.takeIf(HistoryTitle::usable) ?: "帖子"))
         Diag.log("nav", "push thread " + url + " -> " + navTrace())
         val tid = tidOf(url)
-        val disk = tid?.let { cache.read(it) }
-        val cached = tid?.let { threadCache[it] } ?: disk?.first
-        if (cached != null && !looksLikeThread(cached)) {
-            threadCache.remove(tid)
-            threadPage = null
+        threadPage = null
+        editPage(url) { it.copy(loading = false, error = null) }
+
+        // 已经解析过的正文直接复用。重复打开同一帖不再读盘和解析几百 KB HTML，
+        // 否则 420ms 的进入动画刚开始就被 UI 线程堵住，视觉上像突然跳到中间。
+        val shown = threadFor(url)
+        if (shown != null) {
+            showThread(url, shown)
+            rememberThread(url, shown)
+            val cached = tid?.let { threadCache[it] }
+            if (cached != null) {
+                lastHtml = cached
+                verifyThreadLater(url, shown)
+            } else {
+                load(url)
+            }
+            return
+        }
+
+        val cached = tid?.let { threadCache[it] }
+        if (cached != null) {
+            openCachedThread(url, cached)
+            return
+        }
+        if (tid != null) {
+            // 磁盘读取同样移出点击线程；解析完成前由统一的帖子骨架承接过渡。
+            bgParse({ cache.read(tid) }) { result ->
+                if (!showingThread(url)) return@bgParse
+                val html = result.getOrNull()?.first
+                if (html != null) openCachedThread(url, html) else load(url)
+            }
+            return
+        }
+        // 请求地址必须跟 nav 里的规范地址一致，否则回包会被判成「过期响应」而整页空白
+        load(url)
+    }
+
+    private fun showingThread(url: String): Boolean {
+        val top = routes.top as? AppRoute.Thread ?: return false
+        return pageKey(top.url) == pageKey(url)
+    }
+
+    /** 异步还原磁盘/内存 HTML；任何旧页面回调都不能覆盖后来打开的另一篇。 */
+    private fun openCachedThread(url: String, cached: String) {
+        if (!showingThread(url)) return
+        if (!looksLikeThread(cached)) {
+            tidOf(url)?.let { threadCache.remove(it) }
             load(url)
             return
         }
-        if (cached != null) {
-            // 本地已有整页，立即还原；随后后台核对标题/编辑时间，有变化才替换
-            runCatching {
-                val tp = Site.parseThread(cached)
-                showThread(url, tp)
-                lastHtml = cached
-                refreshLogin(cached)
-                rememberThread(url, tp)
+        bgParse({ Site.parseThread(cached) }) { result ->
+            if (!showingThread(url)) return@bgParse
+            val tp = result.getOrNull()
+            if (tp == null) {
+                load(url)
+                return@bgParse
             }
-            verifyThreadLater(url, cached)
-            return
+            showThread(url, tp)
+            lastHtml = cached
+            refreshLogin(cached)
+            rememberThread(url, tp)
+            verifyThreadLater(url, tp)
         }
-        threadPage = null
-        // 请求地址必须跟 nav 里的规范地址一致，否则回包会被判成「过期响应」而整页空白
-        load(url)
     }
 
     /** 切分类 / 翻页：仍在当前列表页内换数据 */
@@ -1768,25 +1827,22 @@ class MainActivity : ComponentActivity() {
         refreshCacheStats()
     }
 
-    /** 后台核对：标题与最后编辑时间都没变就当缓存有效，不再重绘 */
-    private fun verifyThreadLater(url: String, cachedHtml: String) {
-        val old = runCatching { Site.parseThread(cachedHtml) }.getOrNull()
+    /** 后台核对：复用已解析的旧正文；网络返回的大 HTML 也不在 UI 线程解析。 */
+    private fun verifyThreadLater(url: String, old: ThreadPage) {
         fetcher.fetch(url) { r ->
             runOnUiThread {
                 r.onSuccess { html ->
                     if (!looksLikeThread(html)) return@onSuccess
-                    runCatching {
-                        val fresh = Site.parseThread(html)
-                        if (fresh.posts.isEmpty()) return@runCatching
+                    bgParse({ Site.parseThread(html) }) { parsed ->
+                        val fresh = parsed.getOrNull() ?: return@bgParse
+                        if (fresh.posts.isEmpty()) return@bgParse
                         val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
-                        if (old == null ||
-                            fresh.subject != old.subject ||
+                        if (fresh.subject != old.subject ||
                             fresh.lastEdit != old.lastEdit ||
                             fresh.posts.size != old.posts.size
                         ) {
                             keepShown(url, fresh)
-                            val top = routes.top as? AppRoute.Thread
-                            if (top != null && pageKey(top.url) == pageKey(url)) {
+                            if (showingThread(url)) {
                                 threadPage = fresh
                                 loadedThreadUrl = url
                             }
@@ -1842,7 +1898,15 @@ class MainActivity : ComponentActivity() {
                             cats = mergeCats(cur?.cats ?: emptyList(), fp.cats),
                             threads = withCachedThumbs(fp.threads)
                         )
-                        showForum(url, merged)
+                        // 后台刷新可能在用户已经切到另一个板块之后才回来。
+                        // 只有它仍是当前地址时才覆盖 forumPage；否则只写回对应 tab，
+                        // 避免“和谐动漫”标题下被塞进“和谐游戏”列表。
+                        val active = forumUrl()
+                        if (active != null && sameTarget(active, url)) {
+                            showForum(url, merged)
+                        } else {
+                            homeVm.absorbBoard(routes.top == AppRoute.Home, url, merged)
+                        }
                         forumCache[url] = merged
                         // 首次切到某个板块时的后台刷新也要落快照；
                         // 否则新帖只留在内存里，重启后刷新前只能看到更早的一版。
@@ -2279,27 +2343,228 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 上次进程如果崩过，启动时把堆栈弹出来（文本可长按复制） */
-    private fun showLastCrash() {
-        runCatching {
-            val f = java.io.File(filesDir, App.CRASH_FILE)
-            if (!f.exists()) return
-            val text = f.readText()
-            f.delete()
-            val tv = android.widget.TextView(this).apply {
-                setText(text.take(1200))
-                setTextIsSelectable(true)
-                setPadding(40, 30, 40, 10)
-                textSize = 12f
-                setTextColor(android.graphics.Color.DKGRAY)
-            }
-            val sv = android.widget.ScrollView(this).apply { addView(tv) }
-            android.app.AlertDialog.Builder(this)
-                .setTitle("上次闪退日志（长按可复制）")
-                .setView(sv)
-                .setPositiveButton("知道了", null)
-                .show()
+    /**
+     * 闪退兜底面板：不再加载任何应用数据，只把上次的崩溃报告摆出来。
+     * 支持分享（FileProvider）、导出到用户选的位置、复制全文，或者清掉报告继续正常使用。
+     */
+    private fun showCrashPanel(report: File) {
+        val text = runCatching { report.readText() }.getOrDefault("(无法读取闪退日志)")
+        val night = (resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val bgColor = if (night) 0xFF111214.toInt() else 0xFFF4F4F6.toInt()
+        val cardColor = if (night) 0xFF1C1E21.toInt() else 0xFFFFFFFF.toInt()
+        val textColor = if (night) 0xFFECEDEF.toInt() else 0xFF15171A.toInt()
+        val subColor = if (night) 0xFF9AA0A6.toInt() else 0xFF666A70.toInt()
+        val accent = (runCatching { systemAccent(this)?.toArgb() }.getOrNull())
+            ?: 0xFF0A84FF.toInt()
+        val accentText = if (((0.299 * android.graphics.Color.red(accent) +
+            0.587 * android.graphics.Color.green(accent) +
+            0.114 * android.graphics.Color.blue(accent)) / 255f) > 0.6f) {
+            0xFF101010.toInt()
+        } else {
+            android.graphics.Color.WHITE
         }
+
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(bgColor)
+        }
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val top = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()).top
+            v.setPadding(dp(20f), top + dp(18f), dp(20f), dp(16f))
+            insets
+        }
+
+        root.addView(android.widget.TextView(this).apply {
+            setText("上次运行异常结束")
+            textSize = 22f
+            setTextColor(textColor)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        })
+        root.addView(android.widget.TextView(this).apply {
+            setText("已暂停加载应用数据，先处理这次闪退。日志会保留，导出后不会自动删除。")
+            textSize = 13f
+            setTextColor(subColor)
+            setPadding(0, dp(6f), 0, dp(14f))
+        })
+
+        root.addView(android.widget.TextView(this).apply {
+            setText(crashSummary(text))
+            textSize = 12.5f
+            setTextColor(textColor)
+            setLineSpacing(dp(3f).toFloat(), 1f)
+            setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+            background = rounded(cardColor, 16f, null)
+        })
+
+        val scroll = android.widget.ScrollView(this).apply {
+            setPadding(0, dp(12f), 0, dp(12f))
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            background = rounded(cardColor, 16f, null)
+        }
+        scroll.addView(android.widget.TextView(this).apply {
+            setText(text)
+            textSize = 11.5f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(textColor)
+            setTextIsSelectable(true)
+            setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
+            setLineSpacing(dp(2f).toFloat(), 1f)
+        })
+        root.addView(scroll)
+
+        val row1 = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            setPadding(0, dp(14f), 0, 0)
+        }
+        row1.addView(pill("分享日志", accent, accentText, filled = true) {
+            runCatching { shareCrash(report) }
+        }, weight(1f, right = dp(6f)))
+        row1.addView(pill("导出文件", cardColor, accent, filled = false) {
+            exportCrash(text)
+        }, weight(1f, left = dp(6f)))
+        root.addView(row1)
+
+        val row2 = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            setPadding(0, dp(6f), 0, 0)
+        }
+        row2.addView(plain("复制全文", subColor) {
+            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("GameMale 闪退日志", text))
+            toast("已复制到剪贴板")
+        }, weight(1f, right = dp(6f)))
+        row2.addView(plain("继续使用", accent) { continueAfterCrash() }, weight(1f, left = dp(6f)))
+        root.addView(row2)
+
+        setContentView(root)
+    }
+
+    /** 崩溃头部几行整理成可读摘要，剩下的堆栈和日志留给下面的滚动区。 */
+    private fun crashSummary(text: String): String {
+        val lines = text.lineSequence().take(12).toList()
+        fun pick(prefix: String) = lines.firstOrNull { it.startsWith(prefix) }
+            ?.substringAfter(prefix)?.trim()?.takeIf { it.isNotEmpty() }
+        return buildString {
+            pick("time: ")?.let { append("时间　").append(it).append('\n') }
+            pick("version: ")?.let { append("版本　").append(it).append('\n') }
+            pick("device: ")?.let { append("设备　").append(it).append('\n') }
+            pick("exception: ")?.let { append("异常　").append(it).append('\n') }
+            val firstFrame = lines.firstOrNull { it.trim().startsWith("at ") }
+            if (firstFrame != null) append("位置　").append(firstFrame.trim())
+        }.ifBlank { "（日志内容不完整）" }
+    }
+
+    private fun shareCrash(report: File) {
+        val uri = FileProvider.getUriForFile(this, packageName + ".fileprovider", report)
+        val i = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "GameMale 闪退日志")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(Intent.createChooser(i, "分享闪退日志"))
+    }
+
+    private var crashExportText: String? = null
+
+    private fun exportCrash(text: String) {
+        crashExportText = text
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+            .format(java.util.Date())
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, "gamemale-crash-$stamp.txt")
+        }
+        runCatching { startActivityForResult(i, REQ_EXPORT_CRASH) }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_EXPORT_CRASH || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        val text = crashExportText ?: return
+        val ok = runCatching {
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+        }.isSuccess
+        toast(if (ok) "闪退日志已导出" else "导出失败，可以改用分享")
+    }
+
+    private fun continueAfterCrash() {
+        runCatching { File(filesDir, App.CRASH_FILE).delete() }
+        val i = Intent(this, MainActivity::class.java)
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        startActivity(i)
+        finish()
+    }
+
+    private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun rounded(color: Int, radiusDp: Float, stroke: Int?): android.graphics.drawable.GradientDrawable =
+        android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (stroke != null) setStroke(dp(1.2f), stroke)
+        }
+
+    /** 面板里的胶囊按钮，圆角、按压水波纹和主/次样式都跟应用里一致。 */
+    private fun pill(
+        label: String,
+        bg: Int,
+        fg: Int,
+        filled: Boolean,
+        onClick: () -> Unit
+    ): android.widget.TextView {
+        val shape = rounded(bg, 24f, if (filled) null else fg)
+        val ripple = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(
+                if (filled) 0x33FFFFFF else 0x22000000
+            ),
+            shape,
+            null
+        )
+        return android.widget.TextView(this).apply {
+            setText(label)
+            textSize = 15f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(fg)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            background = ripple
+            isClickable = true
+            isFocusable = true
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48f)
+            )
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun plain(label: String, fg: Int, onClick: () -> Unit): android.widget.TextView =
+        android.widget.TextView(this).apply {
+            setText(label)
+            textSize = 14f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(fg)
+            isClickable = true
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(44f)
+            )
+            setOnClickListener { onClick() }
+        }
+
+    private fun weight(w: Float, left: Int = 0, right: Int = 0): android.widget.LinearLayout.LayoutParams =
+        android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w).apply {
+            setMargins(left, 0, right, 0)
+        }
+
+    companion object {
+        private const val REQ_EXPORT_CRASH = 2001
     }
 
     private fun refreshLogin(html: String) {
@@ -2520,26 +2785,37 @@ class MainActivity : ComponentActivity() {
         if (!HistoryTitle.usable(subject)) return
         val tid = tidOf(url)?.toLongOrNull()
         val cur = routes.top as? AppRoute.Thread
+        // 不要再替换栈顶路由的标题。NavDisplay 拿路由对象当页面 key，标题一变就等于换了一页，
+        // 正在播放的 420ms 展开会被当场截断成一次快照，整屏内容直接出现，
+        // 已缓存正文的帖子因此只剩「列表 → 整屏骨架 → 整屏正文」两下硬切。
+        // 顶栏本来就读 threadOf(url)?.subject，收藏名称由 WatchStore.rename 单独维护。
         if (cur != null && tid != null && tidOf(cur.url)?.toLongOrNull() == tid) {
-            // 只换顶栏标题。按打开新页来替换会再播一次进入动画，看起来像又弹出一篇。
-            if (cur.title != subject) routes.replaceTop(cur.copy(title = subject), NavArrival.InPlace)
+            Diag.log("motion", "title sync tid=" + tid + " keep route (no replaceTop) title=" + subject)
         }
         if (tid != null) watchLater = WatchStore.rename(this, tid, subject)
     }
 
-    /** 打开帖子后统一写浏览记录，并把正文首图登记为该帖的预览图 */
+    /** 打开帖子后统一写浏览记录，并把正文首图登记为该帖的预览图。所有读写都不占用动画线程。 */
     private fun rememberThread(url: String, tp: ThreadPage) {
         val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1) ?: return
-        runCatching {
-            history = HistoryStore.record(this, tid.toLong(), tp.subject, url)
-            readTids = ReadStore.mark(this, tid.toLong())
-            // 深链进来时标题只有「帖子」，正文解析出真实标题后同步到导航与收藏
-            if (tp.subject.isNotBlank()) syncThreadSubject(url, tp.subject)
-            val imgs = tp.posts.flatMap { p ->
-                p.blocks.mapNotNull { (it as? Block.Image)?.url }
-            }.distinct()
-            if (imgs.isNotEmpty()) ThumbStore.put(tid, imgs.take(3))
-            Diag.log("thumb", "tid=" + tid + " 首图数=" + imgs.size)
+        val tidLong = tid.toLongOrNull() ?: return
+        val appContext = applicationContext
+        parsePool.execute {
+            runCatching {
+                val nextHistory = HistoryStore.record(appContext, tidLong, tp.subject, url)
+                val nextRead = ReadStore.mark(appContext, tidLong)
+                val imgs = tp.posts.flatMap { p ->
+                    p.blocks.mapNotNull { (it as? Block.Image)?.url }
+                }.distinct()
+                if (imgs.isNotEmpty()) ThumbStore.put(tid, imgs.take(3))
+                runOnUiThread {
+                    history = nextHistory
+                    readTids = nextRead
+                    // 深链的占位标题、收藏名称仍回到主线程更新 Compose 状态。
+                    if (tp.subject.isNotBlank()) syncThreadSubject(url, tp.subject)
+                    Diag.log("thumb", "tid=" + tid + " 首图数=" + imgs.size)
+                }
+            }
         }
     }
 
@@ -2720,6 +2996,8 @@ class MainActivity : ComponentActivity() {
         if (u != null) {
             showForum(u, updated)
             forumCache[u] = updated
+            // 异步图片也写回冷启动读取的快照，不能只更新本次进程里的列表。
+            SnapshotStore.put(u, updated)
         } else {
             forumPage = updated
         }
@@ -2752,20 +3030,7 @@ class MainActivity : ComponentActivity() {
                         bgParse({ Site.parseFirstImages(html, 3) }) { pr ->
                             rememberThreadHtml(tid, html)
                             pr.getOrNull()?.takeIf { it.isNotEmpty() }?.let { thumbs ->
-                                ThumbStore.put(t.tid, thumbs)
-                                val cur = forumPage
-                                if (cur != null) {
-                                    val updated = cur.copy(threads = cur.threads.map { item ->
-                                        if (item.tid == t.tid) item.copy(thumbs = thumbs) else item
-                                    })
-                                    val u = loadedForumUrl
-                                    if (u != null) {
-                                        showForum(u, updated)
-                                        forumCache[u] = updated
-                                    } else {
-                                        forumPage = updated
-                                    }
-                                }
+                                applyThumb(t, thumbs)
                             }
                             step(i + 1)
                         }
@@ -2827,6 +3092,12 @@ class MainActivity : ComponentActivity() {
     private var dailyFailed: Boolean
         get() = homeVm.dailyFailed
         set(value) { homeVm.dailyFailed = value }
+    private var dailySignFailed: Boolean
+        get() = homeVm.dailySignFailed
+        set(value) { homeVm.dailySignFailed = value }
+    private var dailyAwardFailed: Boolean
+        get() = homeVm.dailyAwardFailed
+        set(value) { homeVm.dailyAwardFailed = value }
     private var dailyRewards: List<DailyMessage>
         get() = homeVm.dailyRewards
         set(value) { homeVm.dailyRewards = value }
@@ -2898,21 +3169,33 @@ class MainActivity : ComponentActivity() {
         if (!loggedIn || dailyRunning) return
         val sp = getSharedPreferences("gm", MODE_PRIVATE)
         if (sp.getString("dailyTaskDay", "") == todayKey()) {
-            dailyFailed = sp.getBoolean("dailyTaskFailed", false)
+            val legacyFailed = sp.getBoolean("dailyTaskFailed", false)
+            dailySignFailed = if (sp.contains("dailySignFailed"))
+                sp.getBoolean("dailySignFailed", false) else legacyFailed
+            dailyAwardFailed = if (sp.contains("dailyAwardFailed"))
+                sp.getBoolean("dailyAwardFailed", false) else legacyFailed
+            dailyFailed = dailySignFailed || dailyAwardFailed
             return
         }
         val doSign = autoSignEnabled
         val doAward = autoAwardEnabled
         if (!doSign && !doAward) {
             dailyFailed = false
+            dailySignFailed = false
+            dailyAwardFailed = false
             sp.edit()
                 .putString("dailyTaskDay", todayKey())
                 .putBoolean("dailyTaskFailed", false)
+                .putBoolean("dailySignFailed", false)
+                .putBoolean("dailyAwardFailed", false)
                 .apply()
             return
         }
         dailyRunning = true
         dailyNoticeClosed = false
+        dailyFailed = false
+        dailySignFailed = false
+        dailyAwardFailed = false
         val enabled = booleanArrayOf(doSign, doAward)
         val done = arrayOfNulls<Boolean>(2)
         var signReward: String? = null
@@ -2950,17 +3233,20 @@ class MainActivity : ComponentActivity() {
             dailyRewards = msgs
         }
 
-        /** 只负责记下今天是否还要重试；不改另一行的文案。 */
+        /** 两个任务分别记录，不能再把任一失败折叠成两个手动入口。 */
         fun noteSettled() {
-            val failedNow = enabled.indices.any { enabled[it] && done[it] == false }
-            if (failedNow) dailyFailed = true
+            if (done[0] != null) dailySignFailed = done[0] == false
+            if (done[1] != null) dailyAwardFailed = done[1] == false
+            val failedNow = dailySignFailed || dailyAwardFailed
+            dailyFailed = failedNow
             if (enabled.indices.any { enabled[it] && done[it] == null }) return
             if (settled) return
             settled = true
-            dailyFailed = failedNow
             sp.edit()
                 .putString("dailyTaskDay", todayKey())
                 .putBoolean("dailyTaskFailed", failedNow)
+                .putBoolean("dailySignFailed", dailySignFailed)
+                .putBoolean("dailyAwardFailed", dailyAwardFailed)
                 .apply()
             dailyRunning = false
         }
@@ -3058,6 +3344,27 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun signPageChallenge(html: String): Boolean =
+            listOf("Just a moment", "challenge-platform", "cf-chl", "站点安全验证")
+                .any { html.contains(it, ignoreCase = true) }
+
+        /** 已签到的页面会露出「签到排名 / 今日签到之星」，未签到页面才有「您今天还没有签到」。 */
+        fun signPageSigned(html: String): Boolean =
+            !signPageChallenge(html) &&
+                (html.contains("您的签到排名") || html.contains("今日签到之星"))
+
+        /** 提交结果不明确时回签到页核对真实状态，避免把成功或断签提示误判成失败。 */
+        fun confirmSign() {
+            signText = "正在确认签到状态…"
+            render()
+            fetchText(signUrl) { page ->
+                val ok = page != null && signPageSigned(page)
+                Diag.log("daily", "sign confirm ok=" + ok + " page=" + (page?.length ?: -1))
+                if (ok) DailyReward.sign(page)?.let { signReward = it }
+                markSign(ok)
+            }
+        }
+
         fun startSign() {
             signPhase = DailyPhase.Running
             signText = "正在签到…"
@@ -3068,17 +3375,37 @@ class MainActivity : ComponentActivity() {
                     return@fetchText
                 }
                 signReward = DailyReward.sign(html)
-                if (!html.contains("您今天还没有签到")) {
+                if (signPageChallenge(html)) {
+                    Diag.log("daily", "sign page challenge")
+                    markSign(false)
+                    return@fetchText
+                }
+                // 只有未签到的页面才会出现这句；已签到页面直接按成功处理。
+                if (signPageSigned(html)) {
                     markSign(true)
-                } else {
-                    val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
-                    if (fh == null) {
-                        markSign(false)
-                    } else {
-                        signText = "正在提交签到…"
-                        render()
-                        fetchText(SITE + "plugin.php?id=k_misign:sign&operation=qiandao&formhash=$fh&format=empty") { r ->
-                            markSign(judgeDaily(r, 0))
+                    return@fetchText
+                }
+                val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+                if (fh == null) {
+                    Diag.log("daily", "sign formhash missing len=" + html.length)
+                    markSign(false)
+                    return@fetchText
+                }
+                signText = "正在提交签到…"
+                render()
+                fetchText(SITE + "plugin.php?id=k_misign:sign&operation=qiandao&formhash=$fh&format=empty") { r ->
+                    when {
+                        r == null -> markSign(false)
+                        // Discuz 的 format=empty 在成功时不输出任何正文，空响应不能判成失败。
+                        r.isBlank() -> {
+                            Diag.log("daily", "sign post empty -> confirm")
+                            confirmSign()
+                        }
+                        judgeDaily(r, 0) -> markSign(true)
+                        // 站点文案偶尔会换，关键词判不出来时以签到页的真实状态为准。
+                        else -> {
+                            Diag.log("daily", "sign post unknown -> confirm")
+                            confirmSign()
                         }
                     }
                 }
@@ -4366,12 +4693,46 @@ class MainActivity : ComponentActivity() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
     }
 
+    /**
+     * 验证页 / 登录页共用的 WebViewClient。
+     * onRenderProcessGone 必须返回 true，否则 WebView 渲染进程被系统回收时整个应用会被一起带崩——
+     * 真机上「打开站点验证后几秒就重启」正是这条路径，日志里也不会留下 Java 堆栈。
+     */
+    private fun webClient(tag: String): WebViewClient = object : WebViewClient() {
+        override fun onRenderProcessGone(
+            view: WebView?,
+            detail: android.webkit.RenderProcessGoneDetail?
+        ): Boolean {
+            Diag.log(tag, "渲染进程退出 didCrash=" + (detail?.didCrash() ?: false))
+            if (view != null) {
+                runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                runCatching { view.destroy() }
+            }
+            if (tag == "verify") {
+                handler.removeCallbacks(verifyPoller)
+                verifyWeb = null
+                verifyTarget = null
+                verifyPage = false
+            } else if (tag == "login") {
+                handler.removeCallbacks(loginPoller)
+                loginWeb = null
+                loginPage = false
+            }
+            toast("网页渲染进程被系统回收，已退回应用")
+            return true
+        }
+
+        override fun onPageFinished(view: WebView?, url: String?) {
+            Diag.log(tag, "page finished " + url)
+        }
+    }
+
     /** 登录：全屏 WebView 页，右上角 ✓ 表示登录完成；同时实时盯着 Cookie，一旦拿到就弹确认 */
     fun openLogin() {
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.webViewClient = WebViewClient()
+        web.webViewClient = webClient("login")
         web.isFocusableInTouchMode = true
         web.isFocusable = true
         web.setOnTouchListener { v, _ ->
@@ -4543,22 +4904,30 @@ class MainActivity : ComponentActivity() {
     /** 弹可见验证页：隐藏 WebView 里过不去的 Cloudflare 挑战，改成让用户看着它跑完 */
     private fun openVerify(url: String) {
         if (verifyPage) return
+        Diag.log("verify", "创建 WebView")
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
-        web.webViewClient = WebViewClient()
-        web.loadUrl(url)
+        web.webViewClient = webClient("verify")
+        runCatching { web.loadUrl(url) }
         verifyWeb = web
         verifyTarget = url
         verifyPage = true
+        verifyPolls = 0
         Diag.log("verify", "打开可见验证页 " + url)
         handler.postDelayed(verifyPoller, 700)
     }
 
+    private var verifyPolls = 0
+
     private val verifyPoller: Runnable = object : Runnable {
         override fun run() {
             if (!verifyPage) return
+            verifyPolls++
             val clearance = hasClearance()
+            if (verifyPolls % 5 == 1) {
+                Diag.log("verify", "poll n=" + verifyPolls + " clearance=" + clearance)
+            }
             // 验证页里如果被站点跳到登录页并登录成功，也要立刻放行：
             // 同一个 CookieManager，登录态已经落地，直接回列表刷新即可
             webHasLogout(verifyWeb) { logged ->

@@ -1,6 +1,7 @@
 package com.gamemale.client
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -10,8 +11,8 @@ import androidx.lifecycle.ViewModel
  * 拉列表、写缓存仍由 Activity 做，因为一次响应可能改导航或改成帖子。
  */
 class HomeViewModel : ViewModel() {
-    /** 0 动漫，1 游戏，2 收藏，3 浏览记录。Pager 停稳后才改。 */
-    var homeTab: Int = 0
+    /** 0 动漫，1 游戏，2 收藏，3 浏览记录。Pager 停稳后才改；用 State 保证标题/加载状态同步重组。 */
+    var homeTab by mutableIntStateOf(0)
 
     /** 需要把首页 Pager 滚到这一页时写入；界面只在序号变化时滚。 */
     var homeJump by mutableStateOf(-1)
@@ -35,6 +36,9 @@ class HomeViewModel : ViewModel() {
 
     var readTids by mutableStateOf<Set<Long>>(emptySet())
     var dailyFailed by mutableStateOf(false)
+    /** 两个任务独立结算；任一失败只恢复对应的手动入口。 */
+    var dailySignFailed by mutableStateOf(false)
+    var dailyAwardFailed by mutableStateOf(false)
     var dailyRewards by mutableStateOf<List<DailyMessage>>(emptyList())
 
     var homeWarmed: Boolean = false
@@ -52,13 +56,18 @@ class HomeViewModel : ViewModel() {
      */
     fun absorbBoard(onHome: Boolean, url: String, page: ForumPage?) {
         if (!onHome || page == null || url.contains("search.php")) return
-        if (homeTab == 0 && url.contains("fid=150")) {
-            animePage = page
-            animeUrl = url
-        } else if (homeTab == 1 && url.contains("fid=152")) {
-            gamePage = page
-            gameUrl = url
-            gameFirstSwitchPending = false
+        // 按地址归位，而不是按当前 tab 归位：后台刷新可能在切页之后才回来，
+        // 不能因为此刻停在另一个 tab 就把响应丢掉，更不能写进当前页。
+        when {
+            url.contains("fid=150") -> {
+                animePage = page
+                animeUrl = url
+            }
+            url.contains("fid=152") -> {
+                gamePage = page
+                gameUrl = url
+                gameFirstSwitchPending = false
+            }
         }
     }
 
@@ -216,6 +225,7 @@ class SettingsViewModel : ViewModel() {
     var contentPrefOpen by mutableStateOf(false)
     var contentPrefKind by mutableStateOf(0)
     var changelogOpen by mutableStateOf(false)
+    var featuresOpen by mutableStateOf(false)
     var upgradeReleases by mutableStateOf<List<Changelog.Release>>(emptyList())
     var firstRunNotice by mutableStateOf(false)
 }

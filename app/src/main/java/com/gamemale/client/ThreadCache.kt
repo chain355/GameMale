@@ -254,6 +254,9 @@ object SnapshotStore {
                 t.optJSONArray("thumbs")?.let { ta ->
                     for (j in 0 until ta.length()) thumbs.add(ta.getString(j))
                 }
+                // 旧版快照可能只有 tid，预览图则在 ThumbStore 中。还原时补齐，
+                // 冷启动不再把用户已经加载过的图片丢掉。
+                if (thumbs.isEmpty()) thumbs.addAll(ThumbStore.get(t.optString("tid")))
                 threads.add(
                     ThreadItem(
                         tid = t.optString("tid"),
