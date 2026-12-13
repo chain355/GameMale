@@ -53,6 +53,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1423,11 +1425,13 @@ fun AppUi(
     dailySpaceFailed: Boolean = false,
     dailyPokeFailed: Boolean = false,
     dailyStanceFailed: Boolean = false,
+    dailyExchangeFailed: Boolean = false,
     onOpenSign: () -> Unit = {},
     onOpenAward: () -> Unit = {},
     onOpenSpace: () -> Unit = {},
     onOpenPoke: () -> Unit = {},
     onOpenStance: () -> Unit = {},
+    onOpenExchange: () -> Unit = {},
     historySelectionCount: Int = 0,
     historySelecting: Boolean = false,
     onHistorySelecting: (Boolean) -> Unit = {},
@@ -1465,11 +1469,15 @@ fun AppUi(
     autoSpaceEnabled: Boolean = false,
     autoPokeEnabled: Boolean = false,
     autoStanceEnabled: Boolean = false,
+    autoExchangeEnabled: Boolean = false,
+    exchangePasswordSet: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
     onSetAutoSpace: (Boolean) -> Unit = {},
     onSetAutoPoke: (Boolean) -> Unit = {},
     onSetAutoStance: (Boolean) -> Unit = {},
+    onSetAutoExchange: (Boolean) -> Unit = {},
+    onSaveExchangePassword: (String) -> Unit = {},
     themeMode: Int = 0,
     cacheMb: Int = 300,
     cacheBytes: Long = 0L,
@@ -1699,6 +1707,7 @@ fun AppUi(
         if (dailySpaceFailed) add(Triple("手动访问空间", 4) { onOpenSpace() })
         if (dailyPokeFailed) add(Triple("手动打招呼", 10) { onOpenPoke() })
         if (dailyStanceFailed) add(Triple("手动表态", 11) { onOpenStance() })
+        if (dailyExchangeFailed) add(Triple("手动祭献", 4) { onOpenExchange() })
     }
     // 切换页面/弹窗时自动收起菜单
     LaunchedEffect(route, loginPage, verifyPage, accountsOpen) {
@@ -1926,6 +1935,7 @@ fun AppUi(
                     if (dailySpaceFailed) add(Triple("手动访问空间", 4) { onOpenSpace() })
                     if (dailyPokeFailed) add(Triple("手动打招呼", 10) { onOpenPoke() })
                     if (dailyStanceFailed) add(Triple("手动表态", 11) { onOpenStance() })
+                    if (dailyExchangeFailed) add(Triple("手动祭献", 4) { onOpenExchange() })
                 }
                 val pageBlur = rememberPageBlur()
                 // 顶栏与菜单单独采样正文录制层，不把自身或浮层录进去，避免自引用。
@@ -2312,16 +2322,21 @@ fun AppUi(
                                     autoSpaceEnabled = autoSpaceEnabled,
                                     autoPokeEnabled = autoPokeEnabled,
                                     autoStanceEnabled = autoStanceEnabled,
+                                    autoExchangeEnabled = autoExchangeEnabled,
+                                    exchangePasswordSet = exchangePasswordSet,
                                     onSetAutoSign = onSetAutoSign,
                                     onSetAutoAward = onSetAutoAward,
                                     onSetAutoSpace = onSetAutoSpace,
                                     onSetAutoPoke = onSetAutoPoke,
                                     onSetAutoStance = onSetAutoStance,
+                                    onSetAutoExchange = onSetAutoExchange,
+                                    onSaveExchangePassword = onSaveExchangePassword,
                                     onOpenSign = onOpenSign,
                                     onOpenAward = onOpenAward,
                                     onOpenSpace = onOpenSpace,
                                     onOpenPoke = onOpenPoke,
                                     onOpenStance = onOpenStance,
+                                    onOpenExchange = onOpenExchange,
                                     onSetCacheMb = onSetCacheMb,
                                     onClearCache = onClearCache,
                                     onExportLogs = onExportLogs,
@@ -6720,16 +6735,21 @@ private fun SettingsView(
     autoSpaceEnabled: Boolean = false,
     autoPokeEnabled: Boolean = false,
     autoStanceEnabled: Boolean = false,
+    autoExchangeEnabled: Boolean = false,
+    exchangePasswordSet: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
     onSetAutoSpace: (Boolean) -> Unit = {},
     onSetAutoPoke: (Boolean) -> Unit = {},
     onSetAutoStance: (Boolean) -> Unit = {},
+    onSetAutoExchange: (Boolean) -> Unit = {},
+    onSaveExchangePassword: (String) -> Unit = {},
     onOpenSign: () -> Unit = {},
     onOpenAward: () -> Unit = {},
     onOpenSpace: () -> Unit = {},
     onOpenPoke: () -> Unit = {},
     onOpenStance: () -> Unit = {},
+    onOpenExchange: () -> Unit = {},
     cacheMb: Int,
     cacheBytes: Long,
     cacheCount: Int,
@@ -6916,9 +6936,20 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoStance,
                     onLink = onOpenStance
                 )
+                Spacer(Modifier.height(4.dp))
+                AutoTaskRow(
+                    title = "自动祭献",
+                    desc = "抽卡和表态之后，血液兑换为旅程",
+                    link = "手动祭献",
+                    checked = autoExchangeEnabled,
+                    onCheckedChange = onSetAutoExchange,
+                    onLink = onOpenExchange
+                )
+                Spacer(Modifier.height(6.dp))
+                ExchangePasswordRow(exchangePasswordSet, onSaveExchangePassword)
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "仅在登录后执行，手动入口会用浏览器打开对应页面。访问空间、打招呼与表态日志走电脑版页面执行。",
+                    "仅在登录后执行，手动入口会用浏览器打开对应页面。访问空间、打招呼、表态与祭献走电脑版页面。祭献密码用系统密钥加密后只存在本机。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -7158,6 +7189,57 @@ private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? =
         onCheckedChange = onCheckedChange,
         dark = CouiTheme.colorScheme.onSurface.luminance() > 0.5f
     )
+}
+
+@Composable
+private fun ExchangePasswordRow(saved: Boolean, onSave: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    var text by remember { mutableStateOf("") }
+    var hint by remember { mutableStateOf(if (saved) "已保存" else "未设置") }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Txt("祭献密码", size = 14.sp, color = colors.onSurface)
+            Spacer(Modifier.height(2.dp))
+            BasicTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                textStyle = androidx.compose.ui.text.TextStyle(color = colors.onSurface, fontSize = 14.sp),
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = {
+                    onSave(text)
+                    hint = if (text.isNotEmpty()) "已保存" else "已清除"
+                    text = ""
+                }),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    Box {
+                        if (text.isEmpty()) Txt(hint, size = 13.sp, color = colors.onSurfaceVariant)
+                        inner()
+                    }
+                }
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Txt(
+            "保存",
+            size = 12.sp,
+            weight = FontWeight.SemiBold,
+            color = colors.accent,
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable {
+                    onSave(text)
+                    hint = if (text.isNotEmpty()) "已保存" else "已清除"
+                    text = ""
+                }
+                .padding(vertical = 2.dp)
+        )
+    }
 }
 
 @Composable

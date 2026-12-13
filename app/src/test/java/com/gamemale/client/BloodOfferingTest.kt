@@ -36,6 +36,54 @@ class BloodOfferingTest {
     }
 
     @Test
+    fun oneJourneyCostsThirtyFourAfterTaxFloor() {
+        assertEquals(34, BloodOffering.creditCost(30, 1, 0.15))
+    }
+
+    @Test
+    fun exchangePlanReadsJourneyFromBlood() {
+        val html = """
+            <form id="exchangeform" action="home.php?mod=spacecp&amp;ac=credit&amp;op=exchange&amp;handlekey=credit">
+            <input type="hidden" name="formhash" value="8a128b7c" />
+            <input type="hidden" name="outi" value="" />
+            <input id="exchangeamount" name="exchangeamount" value="0" />
+            <select name="tocredits" id="tocredits">
+              <option value="1" unit="里" title="旅程" ratio="30">旅程</option>
+              <option value="5" title="咒术" ratio="5">咒术</option>
+            </select>
+            <select name="fromcredits" id="fromcredits_0">
+              <option value="3" unit="滴" title="血液" ratio="1">血液</option>
+            </select>
+            <span id="taxpercent">积分交易税 15.00%</span>
+            <input type="password" name="password" value="" />
+            </form>
+        """.trimIndent()
+        val plan = BloodOffering.exchangePlan(html)
+        assertEquals("1", plan?.toCredits)
+        assertEquals("旅程", plan?.toTitle)
+        assertEquals("3", plan?.fromCredits)
+        assertEquals(34, plan?.cost)
+        assertEquals(1, plan?.timesFor(52))
+        assertEquals(0, plan?.timesFor(33))
+        assertTrue(plan?.body(1, "secret")?.contains("exchangeamount=1") == true)
+        assertTrue(plan?.body(1, "secret")?.contains("password=secret") == true)
+        assertTrue(plan?.action?.contains("op=exchange") == true)
+    }
+
+    @Test
+    fun exchangeResultClassifies() {
+        assertEquals(
+            BloodOffering.ExchangeResult.Success,
+            BloodOffering.exchangeResult("<script>succeedhandle_credit('', '兑换成功', {});</script>")
+        )
+        assertEquals(
+            BloodOffering.ExchangeResult.Failed,
+            BloodOffering.exchangeResult("<div>密码错误</div>")
+        )
+        assertEquals(BloodOffering.ExchangeResult.Unknown, BloodOffering.exchangeResult("<div>其它</div>"))
+    }
+
+    @Test
     fun messageAddsExchangeLinkWhenPointAvailable() {
         val q = BloodOffering.quote(883, url)
         val msg = BloodOffering.message(q)

@@ -42,6 +42,7 @@ class HomeViewModel : ViewModel() {
     var dailySpaceFailed by mutableStateOf(false)
     var dailyPokeFailed by mutableStateOf(false)
     var dailyStanceFailed by mutableStateOf(false)
+    var dailyExchangeFailed by mutableStateOf(false)
     var dailyRewards by mutableStateOf<List<DailyMessage>>(emptyList())
 
     var homeWarmed: Boolean = false
@@ -223,6 +224,8 @@ class SettingsViewModel : ViewModel() {
     var autoSpaceEnabled by mutableStateOf(false)
     var autoPokeEnabled by mutableStateOf(false)
     var autoStanceEnabled by mutableStateOf(false)
+    var autoExchangeEnabled by mutableStateOf(false)
+    var exchangePasswordSet by mutableStateOf(false)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)
     var cacheCount by mutableStateOf(0)

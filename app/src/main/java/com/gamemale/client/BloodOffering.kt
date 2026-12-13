@@ -125,4 +125,96 @@ object BloodOffering {
 
     private fun number(raw: String?): Int? =
         raw?.replace(",", "")?.trim()?.toIntOrNull()
+
+    /**
+     * 兑换页表单。密码框 name=password、值为空，页面里没有哈希；
+     * 提交时按表单原文带上用户输入的登录密码。
+     * 每次只兑 1 个目标积分：站点按 ratio 和 15% 税取整，1 旅程的成本是 floor(34.5)=34 滴，
+     * 比一次兑多个更能把 0.5 舍掉。
+     */
+    data class ExchangePlan(
+        val action: String,
+        val formhash: String,
+        val toCredits: String,
+        val toTitle: String,
+        val fromCredits: String,
+        val fromTitle: String,
+        val cost: Int,
+        val outi: String
+    ) {
+        fun timesFor(blood: Int): Int = if (cost <= 0) 0 else blood / cost
+
+        fun body(amount: Int, password: String): String {
+            val fields = listOf(
+                "formhash" to formhash,
+                "operation" to "exchange",
+                "exchangesubmit" to "true",
+                "outi" to outi,
+                "exchangeamount" to amount.toString(),
+                "tocredits" to toCredits,
+                "fromcredits" to fromCredits,
+                "password" to password,
+                "exchangesubmit_btn" to "true"
+            )
+            return fields.joinToString("&") { (k, v) ->
+                java.net.URLEncoder.encode(k, "UTF-8") + "=" +
+                    java.net.URLEncoder.encode(v, "UTF-8")
+            }
+        }
+    }
+
+    fun exchangePlan(html: String?): ExchangePlan? {
+        if (html.isNullOrBlank()) return null
+        val doc = runCatching { Jsoup.parse(html, SITE) }.getOrNull() ?: return null
+        val form = doc.selectFirst("#exchangeform") ?: return null
+        if (form.selectFirst("input[type=password][name=password]") == null) return null
+        val action = form.absUrl("action").ifBlank { EXCHANGE_URL }
+        val formhash = form.selectFirst("input[name=formhash]")?.attr("value").orEmpty()
+        if (formhash.isBlank()) return null
+        val to = pickOption(form.selectFirst("select[name=tocredits]"), "旅程") ?: return null
+        val from = pickOption(form.selectFirst("select[name=fromcredits]"), "血液") ?: return null
+        val tax = Regex("积分交易税\\s*([0-9.]+)\\s*%").find(doc.text())
+            ?.groupValues?.get(1)?.toDoubleOrNull()?.div(100.0) ?: 0.15
+        val cost = creditCost(to.third, from.third, tax)
+        if (cost <= 0) return null
+        val outi = form.selectFirst("input[name=outi]")?.attr("value").orEmpty().ifBlank { "0" }
+        return ExchangePlan(action, formhash, to.first, to.second, from.first, from.second, cost, outi)
+    }
+
+    /** 与兑换页 exchangecalcredit 一致：目标 ratio 更小用向上取整，否则向下取整，再乘交易税。 */
+    fun creditCost(toRatio: Int, fromRatio: Int, tax: Double): Int {
+        if (fromRatio <= 0) return 0
+        val raw = toRatio.toDouble() / fromRatio * (1.0 + tax)
+        val n = if (toRatio < fromRatio) kotlin.math.ceil(raw) else kotlin.math.floor(raw)
+        return n.toInt()
+    }
+
+    enum class ExchangeResult { Success, Failed, Unknown }
+
+    fun exchangeResult(html: String?): ExchangeResult {
+        if (html.isNullOrBlank()) return ExchangeResult.Unknown
+        if (html.contains("errorhandle_")) return ExchangeResult.Failed
+        val body = html.replace(Regex("function\\s+succeedhandle_\\w+"), "")
+        val plain = runCatching { Jsoup.parse(Site.unwrapCdata(body)).text() }.getOrDefault(body)
+            .replace(Regex("\\s+"), "")
+        val fail = listOf("密码错误", "密码不正确", "积分不足", "无法兑换", "不能兑换", "失败", "请填写")
+        if (fail.any { plain.contains(it) }) return ExchangeResult.Failed
+        if (body.contains("succeedhandle_") || plain.contains("兑换成功") || plain.contains("成功兑换")) {
+            return ExchangeResult.Success
+        }
+        return ExchangeResult.Unknown
+    }
+
+    private fun pickOption(select: org.jsoup.nodes.Element?, title: String): Triple<String, String, Int>? {
+        if (select == null) return null
+        val options = select.select("option")
+        val chosen = options.firstOrNull { it.attr("title") == title || it.text().contains(title) }
+            ?: options.firstOrNull()
+            ?: return null
+        val ratio = chosen.attr("ratio").toIntOrNull() ?: return null
+        val value = chosen.attr("value")
+        if (value.isBlank()) return null
+        val name = chosen.attr("title").ifBlank { chosen.text() }.trim()
+        return Triple(value, name, ratio)
+    }
 }

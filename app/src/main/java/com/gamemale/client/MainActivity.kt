@@ -237,6 +237,12 @@ class MainActivity : ComponentActivity() {
     private var autoStanceEnabled: Boolean
         get() = settingsVm.autoStanceEnabled
         set(value) { settingsVm.autoStanceEnabled = value }
+    private var autoExchangeEnabled: Boolean
+        get() = settingsVm.autoExchangeEnabled
+        set(value) { settingsVm.autoExchangeEnabled = value }
+    private var exchangePasswordSet: Boolean
+        get() = settingsVm.exchangePasswordSet
+        set(value) { settingsVm.exchangePasswordSet = value }
     private var cacheMb: Int
         get() = settingsVm.cacheMb
         set(value) { settingsVm.cacheMb = value }
@@ -511,6 +517,7 @@ class MainActivity : ComponentActivity() {
                     dailySpaceFailed = dailySpaceFailed,
                     dailyPokeFailed = dailyPokeFailed,
                     dailyStanceFailed = dailyStanceFailed,
+                    dailyExchangeFailed = dailyExchangeFailed,
                     dailyRewards = dailyRewards,
                     onCloseDailyRewards = {
                         dailyNoticeClosed = true
@@ -521,6 +528,7 @@ class MainActivity : ComponentActivity() {
                     onOpenSpace = { openInBrowser(DailySocial.spaceUrl(DailySocial.POKE_UIDS.first())) },
                     onOpenPoke = { openInBrowser(DailySocial.POKE_MANUAL_URL) },
                     onOpenStance = { openInBrowser(DailySocial.blogListUrl(1)) },
+                    onOpenExchange = { openInBrowser(BloodOffering.EXCHANGE_URL) },
                     onRefresh = { refreshCurrentForum() },
                     onOpenSearch = { openSearch() },
                     searchHistory = searchHistory,
@@ -664,6 +672,8 @@ class MainActivity : ComponentActivity() {
                     autoSpaceEnabled = autoSpaceEnabled,
                     autoPokeEnabled = autoPokeEnabled,
                     autoStanceEnabled = autoStanceEnabled,
+                    autoExchangeEnabled = autoExchangeEnabled,
+                    exchangePasswordSet = exchangePasswordSet,
                     onSetAutoSign = { on ->
                         autoSignEnabled = on
                         prefs.edit().putBoolean("autoSignEnabled", on).apply()
@@ -683,6 +693,14 @@ class MainActivity : ComponentActivity() {
                     onSetAutoStance = { on ->
                         autoStanceEnabled = on
                         prefs.edit().putBoolean("autoStanceEnabled", on).apply()
+                    },
+                    onSetAutoExchange = { on ->
+                        autoExchangeEnabled = on
+                        prefs.edit().putBoolean("autoExchangeEnabled", on).apply()
+                    },
+                    onSaveExchangePassword = { text ->
+                        SecretStore.put(this, "exchange", text.trim())
+                        exchangePasswordSet = SecretStore.has(this, "exchange")
                     },
                     historySelecting = historySelecting,
                     onHistorySelecting = { historySelecting = it },
@@ -2256,6 +2274,8 @@ class MainActivity : ComponentActivity() {
         autoSpaceEnabled = prefs.getBoolean("autoSpaceEnabled", false)
         autoPokeEnabled = prefs.getBoolean("autoPokeEnabled", false)
         autoStanceEnabled = prefs.getBoolean("autoStanceEnabled", false)
+        autoExchangeEnabled = prefs.getBoolean("autoExchangeEnabled", false)
+        exchangePasswordSet = SecretStore.has(this, "exchange")
     }
 
     /**
@@ -3141,6 +3161,9 @@ class MainActivity : ComponentActivity() {
     private var dailyStanceFailed: Boolean
         get() = homeVm.dailyStanceFailed
         set(value) { homeVm.dailyStanceFailed = value }
+    private var dailyExchangeFailed: Boolean
+        get() = homeVm.dailyExchangeFailed
+        set(value) { homeVm.dailyExchangeFailed = value }
     private var dailyRewards: List<DailyMessage>
         get() = homeVm.dailyRewards
         set(value) { homeVm.dailyRewards = value }
@@ -3223,13 +3246,14 @@ class MainActivity : ComponentActivity() {
             dailySpaceFailed = sp.getBoolean("dailySpaceFailed", false)
             dailyPokeFailed = sp.getBoolean("dailyPokeFailed", false)
             dailyStanceFailed = sp.getBoolean("dailyStanceFailed", false)
+            dailyExchangeFailed = sp.getBoolean("dailyExchangeFailed", false)
             dailyFailed = dailySignFailed || dailyAwardFailed || dailySpaceFailed ||
-                dailyPokeFailed || dailyStanceFailed
+                dailyPokeFailed || dailyStanceFailed || dailyExchangeFailed
             Diag.log(
                 "daily",
                 "跳过：今天已经跑过 signFail=" + dailySignFailed + " awardFail=" + dailyAwardFailed +
                     " spaceFail=" + dailySpaceFailed + " pokeFail=" + dailyPokeFailed +
-                    " stanceFail=" + dailyStanceFailed
+                    " stanceFail=" + dailyStanceFailed + " exchangeFail=" + dailyExchangeFailed
             )
             return
         }
@@ -3238,13 +3262,15 @@ class MainActivity : ComponentActivity() {
         val doSpace = autoSpaceEnabled
         val doPoke = autoPokeEnabled
         val doStance = autoStanceEnabled
-        if (!doSign && !doAward && !doSpace && !doPoke && !doStance) {
+        val doExchange = autoExchangeEnabled
+        if (!doSign && !doAward && !doSpace && !doPoke && !doStance && !doExchange) {
             dailyFailed = false
             dailySignFailed = false
             dailyAwardFailed = false
             dailySpaceFailed = false
             dailyPokeFailed = false
             dailyStanceFailed = false
+            dailyExchangeFailed = false
             sp.edit()
                 .putString("dailyTaskDay", todayKey())
                 .putBoolean("dailyTaskFailed", false)
@@ -3253,13 +3279,14 @@ class MainActivity : ComponentActivity() {
                 .putBoolean("dailySpaceFailed", false)
                 .putBoolean("dailyPokeFailed", false)
                 .putBoolean("dailyStanceFailed", false)
+                .putBoolean("dailyExchangeFailed", false)
                 .apply()
             return
         }
         Diag.log(
             "daily",
             "开始 sign=" + doSign + " award=" + doAward + " space=" + doSpace +
-                " poke=" + doPoke + " stance=" + doStance
+                " poke=" + doPoke + " stance=" + doStance + " exchange=" + doExchange
         )
         dailyRunning = true
         dailyNoticeClosed = false
@@ -3269,8 +3296,9 @@ class MainActivity : ComponentActivity() {
         dailySpaceFailed = false
         dailyPokeFailed = false
         dailyStanceFailed = false
-        val enabled = booleanArrayOf(doSign, doAward, doSpace, doPoke, doStance)
-        val done = arrayOfNulls<Boolean>(5)
+        dailyExchangeFailed = false
+        val enabled = booleanArrayOf(doSign, doAward, doSpace, doPoke, doStance, doExchange)
+        val done = arrayOfNulls<Boolean>(6)
         var signReward: String? = null
         var awardReward: String? = null
         var signPhase = DailyPhase.Running
@@ -3285,6 +3313,10 @@ class MainActivity : ComponentActivity() {
         var pokeText = "准备打招呼…"
         var stancePhase = DailyPhase.Running
         var stanceText = "准备表态日志…"
+        var exchangePhase = DailyPhase.Running
+        var exchangeText = "准备祭献…"
+        var exchangeStarted = false
+        var kickExchange: () -> Unit = {}
         var bloodStarted = false
         var settled = false
 
@@ -3314,6 +3346,7 @@ class MainActivity : ComponentActivity() {
             if (doSpace) msgs.add(DailyMessage(spaceText, phase = spacePhase))
             if (doPoke) msgs.add(DailyMessage(pokeText, phase = pokePhase))
             if (doStance) msgs.add(DailyMessage(stanceText, phase = stancePhase))
+            if (doExchange) msgs.add(DailyMessage(exchangeText, phase = exchangePhase))
             dailyRewards = msgs
         }
 
@@ -3324,8 +3357,10 @@ class MainActivity : ComponentActivity() {
             if (done[2] != null) dailySpaceFailed = done[2] == false
             if (done[3] != null) dailyPokeFailed = done[3] == false
             if (done[4] != null) dailyStanceFailed = done[4] == false
+            if (done[5] != null) dailyExchangeFailed = done[5] == false
+            kickExchange()
             val failedNow = dailySignFailed || dailyAwardFailed || dailySpaceFailed ||
-                dailyPokeFailed || dailyStanceFailed
+                dailyPokeFailed || dailyStanceFailed || dailyExchangeFailed
             dailyFailed = failedNow
             if (enabled.indices.any { enabled[it] && done[it] == null }) return
             if (settled) return
@@ -3338,13 +3373,14 @@ class MainActivity : ComponentActivity() {
                 .putBoolean("dailySpaceFailed", dailySpaceFailed)
                 .putBoolean("dailyPokeFailed", dailyPokeFailed)
                 .putBoolean("dailyStanceFailed", dailyStanceFailed)
+                .putBoolean("dailyExchangeFailed", dailyExchangeFailed)
                 .apply()
             dailyRunning = false
             Diag.log(
                 "daily",
                 "结束 signFail=" + dailySignFailed + " awardFail=" + dailyAwardFailed +
                     " spaceFail=" + dailySpaceFailed + " pokeFail=" + dailyPokeFailed +
-                    " stanceFail=" + dailyStanceFailed
+                    " stanceFail=" + dailyStanceFailed + " exchangeFail=" + dailyExchangeFailed
             )
         }
 
@@ -3683,12 +3719,99 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        fun markExchange(ok: Boolean, doneCount: Int, detail: String) {
+            done[5] = ok
+            exchangePhase = if (ok) DailyPhase.Success else DailyPhase.Failed
+            exchangeText = detail
+            render()
+            noteSettled()
+        }
+
+        fun startExchange() {
+            val password = SecretStore.get(this@MainActivity, "exchange")
+            if (password.isNullOrBlank()) {
+                Diag.log("daily", "exchange password missing")
+                markExchange(false, 0, "未设置祭献密码")
+                return
+            }
+            exchangePhase = DailyPhase.Running
+            exchangeText = "正在读取血液…"
+            render()
+            fetchText(BloodOffering.EXCHANGE_URL) { html ->
+                val plan = BloodOffering.exchangePlan(html)
+                val blood = BloodOffering.parseBlood(html)
+                if (plan == null || blood == null) {
+                    Diag.log("daily", "exchange form missing blood=" + (blood ?: -1))
+                    markExchange(false, 0, "祭献失败")
+                    return@fetchText
+                }
+                val times = plan.timesFor(blood)
+                Diag.log("daily", "exchange blood=" + blood + " cost=" + plan.cost + " times=" + times)
+                if (times <= 0) {
+                    markExchange(true, 0, "血液 ${blood} 滴，不足 ${plan.cost} 滴，未祭献")
+                    return@fetchText
+                }
+                var index = 0
+                var okCount = 0
+                fun step() {
+                    if (index >= times) {
+                        markExchange(
+                            true,
+                            okCount,
+                            "已祭献 ${okCount} ${plan.toTitle}，消耗 ${okCount * plan.cost} 滴${plan.fromTitle}"
+                        )
+                        return
+                    }
+                    index++
+                    exchangeText = "正在祭献（${okCount}/${times}）…"
+                    exchangePhase = DailyPhase.Running
+                    render()
+                    val url = plan.action + (if (plan.action.contains("?")) "&" else "?") + "inajax=1"
+                    HttpFetch.postForm(url, plan.body(1, password), BloodOffering.EXCHANGE_URL) { r ->
+                        when (BloodOffering.exchangeResult(r.getOrNull())) {
+                            BloodOffering.ExchangeResult.Success -> {
+                                okCount++
+                                Diag.log("daily", "exchange ok " + okCount + "/" + times)
+                                main.postDelayed({ step() }, 500)
+                            }
+                            else -> {
+                                Diag.log(
+                                    "daily",
+                                    "exchange stop at " + okCount + " err=" +
+                                        (r.exceptionOrNull()?.message ?: "rejected")
+                                )
+                                markExchange(
+                                    false,
+                                    okCount,
+                                    if (okCount > 0) "已祭献 ${okCount}/${times} ${plan.toTitle}，其余失败"
+                                    else "祭献失败"
+                                )
+                            }
+                        }
+                    }
+                }
+                step()
+            }
+        }
+
+        // 抽卡和表态都结束后再祭献，用的是这两项之后的血液。
+        kickExchange = {
+            if (doExchange && !exchangeStarted &&
+                !(doAward && done[1] == null) &&
+                !(doStance && done[4] == null)
+            ) {
+                exchangeStarted = true
+                startExchange()
+            }
+        }
+
         if (isFinishing) return
         if (doSign) startSign()
         if (doAward) startAward()
         if (doSpace) startSpace()
         if (doPoke) startPoke()
         if (doStance) startStance()
+        kickExchange()
     }
 
     private fun toast(text: String) {
