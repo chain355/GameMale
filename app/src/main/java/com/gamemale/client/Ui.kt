@@ -221,9 +221,6 @@ import androidx.compose.ui.node.requireView
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import android.os.Build
-import android.provider.Settings
-import android.util.Log
 import android.view.ViewTreeObserver
 import kotlin.math.ceil
 import com.itos.coui.icons.CouiIcons
@@ -1004,24 +1001,6 @@ private fun SearchDialog(
     backdrop: CouiBackdrop?
 ) {
     val colors = CouiTheme.colorScheme
-    val materialCtx = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(backdrop != null, history.size) {
-        val resolver = materialCtx.contentResolver
-        val sysBlur = runCatching {
-            Settings.System.getInt(resolver, "system_material_blur_enable", 1)
-        }.getOrElse { -1 }
-        val stroke = runCatching {
-            Settings.System.getInt(resolver, "system_material_stroke_enable", 1)
-        }.getOrElse { -1 }
-        val low = runCatching { Settings.Global.getInt(resolver, "low_power", 0) }.getOrElse { -1 }
-        glassLog(
-            "search open backdrop=" + (backdrop != null) +
-                " history=" + history.size +
-                " sdk=" + Build.VERSION.SDK_INT +
-                " floating=" + floatingChromeAllowed() +
-                " sysBlur=" + sysBlur + " stroke=" + stroke + " lowPower=" + low
-        )
-    }
     var text by remember { mutableStateOf("") }
     // 首帧先保持不可见，再切到可见，才能让遮罩和输入栏真正播放入场动画。
     var shown by remember { mutableStateOf(false) }
@@ -1121,11 +1100,7 @@ private fun HistoryChip(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val shape = RoundedCornerShape(18.dp)
-    val chipGlass = BackdropSupportsChip(backdrop)
-    LaunchedEffect(text, chipGlass) {
-        glassLog("history chip glass=" + chipGlass + " backdrop=" + (backdrop != null) + " text=" + text)
-    }
-    val glass = if (chipGlass) {
+    val glass = if (BackdropSupportsChip(backdrop)) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop!!,
             shape = { shape },
@@ -1213,11 +1188,6 @@ private fun CouiFallbackSearchBar(
 
 private fun BackdropSupportsChip(backdrop: CouiBackdrop?): Boolean =
     backdrop != null
-
-private fun glassLog(msg: String) {
-    Log.i("GameMaleGlass", msg)
-    Diag.log("glass", msg)
-}
 
 @Composable
 fun Txt(
@@ -5753,11 +5723,7 @@ private fun CouiComposerBar(
     val shape = RoundedCornerShape(24.dp)
     val hint = colors.onSurface.copy(alpha = if (dark) 0.30f else 0.26f)
     val canSend = value.isNotBlank()
-    val composerGlass = glassAllowed() && backdrop != null
-    LaunchedEffect(composerGlass) {
-        glassLog("composer fallback glass=" + composerGlass + " backdrop=" + (backdrop != null))
-    }
-    val field = if (composerGlass) {
+    val field = if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -5847,14 +5813,6 @@ private fun CouiMessageField(
     stateKey: Any? = Unit,
     allowEmpty: Boolean = false
 ) {
-    LaunchedEffect(backdrop != null, placeholder, stateKey, allowEmpty) {
-        glassLog(
-            "field CouiComposerBar backdrop=" + (backdrop != null) +
-                " sdk=" + Build.VERSION.SDK_INT +
-                " allowEmpty=" + allowEmpty +
-                " placeholder=" + placeholder
-        )
-    }
     // 官方输入栏会跟系统材质开关：关闭时改成不透明底，开启时底部渐变也会收到实色。
     // 搜索、回复、评分都用自己的采样胶囊，透明度不跟那个开关走。
     CouiComposerBar(
