@@ -111,9 +111,12 @@ class Fetcher(private val ctx: Context) {
                 if (done) return
                 if (url == null || currentUrl == null) return
                 if (!matchesRequest(url)) return
+                // 必须带上当前请求代号：否则下一请求开始后，这个迟到的延迟回调
+                // 会把上一页的 HTML 当成新请求的结果交出去（每日任务串页的根源）。
+                val g = gen
                 main.postDelayed({
                     // 页面切换瞬间可能还有上一页的 finish 事件，这里再确认一次当前文档
-                    if (!done && matchesRequest(view.url)) extract()
+                    if (!done && g == gen && matchesRequest(view.url)) extract()
                 }, 350)
             }
         }

@@ -1420,8 +1420,14 @@ fun AppUi(
     dailyFailed: Boolean = false,
     dailySignFailed: Boolean = false,
     dailyAwardFailed: Boolean = false,
+    dailySpaceFailed: Boolean = false,
+    dailyPokeFailed: Boolean = false,
+    dailyStanceFailed: Boolean = false,
     onOpenSign: () -> Unit = {},
     onOpenAward: () -> Unit = {},
+    onOpenSpace: () -> Unit = {},
+    onOpenPoke: () -> Unit = {},
+    onOpenStance: () -> Unit = {},
     historySelectionCount: Int = 0,
     historySelecting: Boolean = false,
     onHistorySelecting: (Boolean) -> Unit = {},
@@ -1456,8 +1462,14 @@ fun AppUi(
     onSetBlurBg: (Boolean) -> Unit = {},
     autoSignEnabled: Boolean = false,
     autoAwardEnabled: Boolean = false,
+    autoSpaceEnabled: Boolean = false,
+    autoPokeEnabled: Boolean = false,
+    autoStanceEnabled: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
+    onSetAutoSpace: (Boolean) -> Unit = {},
+    onSetAutoPoke: (Boolean) -> Unit = {},
+    onSetAutoStance: (Boolean) -> Unit = {},
     themeMode: Int = 0,
     cacheMb: Int = 300,
     cacheBytes: Long = 0L,
@@ -1681,9 +1693,12 @@ fun AppUi(
         )
         // 已经在设置页/附件管理页时不再给「设置」，否则点头像会把自己再打开一次
         if (route !is AppRoute.Settings && route != AppRoute.Attachments) add(Triple("设置", 3) { onSettings() })
-        // 两项任务分别结算：只有实际失败的那一项恢复手动入口。
+        // 各项任务分别结算：只有实际失败的那一项恢复手动入口。
         if (dailySignFailed) add(Triple("手动签到", 6) { onOpenSign() })
         if (dailyAwardFailed) add(Triple("手动抽卡", 7) { onOpenAward() })
+        if (dailySpaceFailed) add(Triple("手动访问空间", 4) { onOpenSpace() })
+        if (dailyPokeFailed) add(Triple("手动打招呼", 10) { onOpenPoke() })
+        if (dailyStanceFailed) add(Triple("手动表态", 11) { onOpenStance() })
     }
     // 切换页面/弹窗时自动收起菜单
     LaunchedEffect(route, loginPage, verifyPage, accountsOpen) {
@@ -1908,6 +1923,9 @@ fun AppUi(
                     if (page !is AppRoute.Settings && page != AppRoute.Attachments) add(Triple("设置", 3) { onSettings() })
                     if (dailySignFailed) add(Triple("手动签到", 6) { onOpenSign() })
                     if (dailyAwardFailed) add(Triple("手动抽卡", 7) { onOpenAward() })
+                    if (dailySpaceFailed) add(Triple("手动访问空间", 4) { onOpenSpace() })
+                    if (dailyPokeFailed) add(Triple("手动打招呼", 10) { onOpenPoke() })
+                    if (dailyStanceFailed) add(Triple("手动表态", 11) { onOpenStance() })
                 }
                 val pageBlur = rememberPageBlur()
                 // 顶栏与菜单单独采样正文录制层，不把自身或浮层录进去，避免自引用。
@@ -2291,10 +2309,19 @@ fun AppUi(
                                     onSetBlurBg = onSetBlurBg,
                                     autoSignEnabled = autoSignEnabled,
                                     autoAwardEnabled = autoAwardEnabled,
+                                    autoSpaceEnabled = autoSpaceEnabled,
+                                    autoPokeEnabled = autoPokeEnabled,
+                                    autoStanceEnabled = autoStanceEnabled,
                                     onSetAutoSign = onSetAutoSign,
                                     onSetAutoAward = onSetAutoAward,
+                                    onSetAutoSpace = onSetAutoSpace,
+                                    onSetAutoPoke = onSetAutoPoke,
+                                    onSetAutoStance = onSetAutoStance,
                                     onOpenSign = onOpenSign,
                                     onOpenAward = onOpenAward,
+                                    onOpenSpace = onOpenSpace,
+                                    onOpenPoke = onOpenPoke,
+                                    onOpenStance = onOpenStance,
                                     onSetCacheMb = onSetCacheMb,
                                     onClearCache = onClearCache,
                                     onExportLogs = onExportLogs,
@@ -6690,10 +6717,19 @@ private fun SettingsView(
     onSetBlurBg: (Boolean) -> Unit = {},
     autoSignEnabled: Boolean = false,
     autoAwardEnabled: Boolean = false,
+    autoSpaceEnabled: Boolean = false,
+    autoPokeEnabled: Boolean = false,
+    autoStanceEnabled: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
+    onSetAutoSpace: (Boolean) -> Unit = {},
+    onSetAutoPoke: (Boolean) -> Unit = {},
+    onSetAutoStance: (Boolean) -> Unit = {},
     onOpenSign: () -> Unit = {},
     onOpenAward: () -> Unit = {},
+    onOpenSpace: () -> Unit = {},
+    onOpenPoke: () -> Unit = {},
+    onOpenStance: () -> Unit = {},
     cacheMb: Int,
     cacheBytes: Long,
     cacheCount: Int,
@@ -6853,9 +6889,36 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoAward,
                     onLink = onOpenAward
                 )
+                Spacer(Modifier.height(4.dp))
+                AutoTaskRow(
+                    title = "自动访问空间",
+                    desc = "每日首次启动时访问 3 个用户空间",
+                    link = "手动访问",
+                    checked = autoSpaceEnabled,
+                    onCheckedChange = onSetAutoSpace,
+                    onLink = onOpenSpace
+                )
+                Spacer(Modifier.height(4.dp))
+                AutoTaskRow(
+                    title = "自动打招呼",
+                    desc = "每日首次启动时给 3 位用户打招呼",
+                    link = "手动打招呼",
+                    checked = autoPokeEnabled,
+                    onCheckedChange = onSetAutoPoke,
+                    onLink = onOpenPoke
+                )
+                Spacer(Modifier.height(4.dp))
+                AutoTaskRow(
+                    title = "自动表态日志",
+                    desc = "每日首次启动时给 10 篇日志表态",
+                    link = "手动表态",
+                    checked = autoStanceEnabled,
+                    onCheckedChange = onSetAutoStance,
+                    onLink = onOpenStance
+                )
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "仅在登录后执行，手动入口会用浏览器打开对应页面。",
+                    "仅在登录后执行，手动入口会用浏览器打开对应页面。访问空间、打招呼与表态日志走电脑版页面执行。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f

@@ -39,6 +39,9 @@ class HomeViewModel : ViewModel() {
     /** 两个任务独立结算；任一失败只恢复对应的手动入口。 */
     var dailySignFailed by mutableStateOf(false)
     var dailyAwardFailed by mutableStateOf(false)
+    var dailySpaceFailed by mutableStateOf(false)
+    var dailyPokeFailed by mutableStateOf(false)
+    var dailyStanceFailed by mutableStateOf(false)
     var dailyRewards by mutableStateOf<List<DailyMessage>>(emptyList())
 
     var homeWarmed: Boolean = false
@@ -214,9 +217,12 @@ class SettingsViewModel : ViewModel() {
     var themeMode by mutableStateOf(0)
     var fontScale by mutableStateOf(1f)
     var blurBg by mutableStateOf(true)
-    /** 每日首次启动自动签到 / 自动抽卡，由设置页开关控制。 */
+    /** 每日首次启动自动签到 / 自动抽卡 / 自动打招呼 / 自动表态日志，由设置页开关控制。 */
     var autoSignEnabled by mutableStateOf(false)
     var autoAwardEnabled by mutableStateOf(false)
+    var autoSpaceEnabled by mutableStateOf(false)
+    var autoPokeEnabled by mutableStateOf(false)
+    var autoStanceEnabled by mutableStateOf(false)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)
     var cacheCount by mutableStateOf(0)

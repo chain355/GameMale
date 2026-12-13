@@ -228,6 +228,15 @@ class MainActivity : ComponentActivity() {
     private var autoAwardEnabled: Boolean
         get() = settingsVm.autoAwardEnabled
         set(value) { settingsVm.autoAwardEnabled = value }
+    private var autoSpaceEnabled: Boolean
+        get() = settingsVm.autoSpaceEnabled
+        set(value) { settingsVm.autoSpaceEnabled = value }
+    private var autoPokeEnabled: Boolean
+        get() = settingsVm.autoPokeEnabled
+        set(value) { settingsVm.autoPokeEnabled = value }
+    private var autoStanceEnabled: Boolean
+        get() = settingsVm.autoStanceEnabled
+        set(value) { settingsVm.autoStanceEnabled = value }
     private var cacheMb: Int
         get() = settingsVm.cacheMb
         set(value) { settingsVm.cacheMb = value }
@@ -499,6 +508,9 @@ class MainActivity : ComponentActivity() {
                     dailyFailed = dailyFailed,
                     dailySignFailed = dailySignFailed,
                     dailyAwardFailed = dailyAwardFailed,
+                    dailySpaceFailed = dailySpaceFailed,
+                    dailyPokeFailed = dailyPokeFailed,
+                    dailyStanceFailed = dailyStanceFailed,
                     dailyRewards = dailyRewards,
                     onCloseDailyRewards = {
                         dailyNoticeClosed = true
@@ -506,6 +518,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onOpenSign = { openInBrowser(SITE + "plugin.php?id=k_misign:sign") },
                     onOpenAward = { openInBrowser(SITE + "it618_award-award.html") },
+                    onOpenSpace = { openInBrowser(DailySocial.spaceUrl(DailySocial.POKE_UIDS.first())) },
+                    onOpenPoke = { openInBrowser(DailySocial.POKE_MANUAL_URL) },
+                    onOpenStance = { openInBrowser(DailySocial.blogListUrl(1)) },
                     onRefresh = { refreshCurrentForum() },
                     onOpenSearch = { openSearch() },
                     searchHistory = searchHistory,
@@ -646,6 +661,9 @@ class MainActivity : ComponentActivity() {
                     },
                     autoSignEnabled = autoSignEnabled,
                     autoAwardEnabled = autoAwardEnabled,
+                    autoSpaceEnabled = autoSpaceEnabled,
+                    autoPokeEnabled = autoPokeEnabled,
+                    autoStanceEnabled = autoStanceEnabled,
                     onSetAutoSign = { on ->
                         autoSignEnabled = on
                         prefs.edit().putBoolean("autoSignEnabled", on).apply()
@@ -653,6 +671,18 @@ class MainActivity : ComponentActivity() {
                     onSetAutoAward = { on ->
                         autoAwardEnabled = on
                         prefs.edit().putBoolean("autoAwardEnabled", on).apply()
+                    },
+                    onSetAutoSpace = { on ->
+                        autoSpaceEnabled = on
+                        prefs.edit().putBoolean("autoSpaceEnabled", on).apply()
+                    },
+                    onSetAutoPoke = { on ->
+                        autoPokeEnabled = on
+                        prefs.edit().putBoolean("autoPokeEnabled", on).apply()
+                    },
+                    onSetAutoStance = { on ->
+                        autoStanceEnabled = on
+                        prefs.edit().putBoolean("autoStanceEnabled", on).apply()
                     },
                     historySelecting = historySelecting,
                     onHistorySelecting = { historySelecting = it },
@@ -2222,6 +2252,10 @@ class MainActivity : ComponentActivity() {
         }
         autoSignEnabled = prefs.getBoolean("autoSignEnabled", false)
         autoAwardEnabled = prefs.getBoolean("autoAwardEnabled", false)
+        // 打招呼 / 表态是新增开关，默认关闭，不跟旧版本的自动任务一起打开。
+        autoSpaceEnabled = prefs.getBoolean("autoSpaceEnabled", false)
+        autoPokeEnabled = prefs.getBoolean("autoPokeEnabled", false)
+        autoStanceEnabled = prefs.getBoolean("autoStanceEnabled", false)
     }
 
     /**
@@ -3098,6 +3132,15 @@ class MainActivity : ComponentActivity() {
     private var dailyAwardFailed: Boolean
         get() = homeVm.dailyAwardFailed
         set(value) { homeVm.dailyAwardFailed = value }
+    private var dailySpaceFailed: Boolean
+        get() = homeVm.dailySpaceFailed
+        set(value) { homeVm.dailySpaceFailed = value }
+    private var dailyPokeFailed: Boolean
+        get() = homeVm.dailyPokeFailed
+        set(value) { homeVm.dailyPokeFailed = value }
+    private var dailyStanceFailed: Boolean
+        get() = homeVm.dailyStanceFailed
+        set(value) { homeVm.dailyStanceFailed = value }
     private var dailyRewards: List<DailyMessage>
         get() = homeVm.dailyRewards
         set(value) { homeVm.dailyRewards = value }
@@ -3119,7 +3162,7 @@ class MainActivity : ComponentActivity() {
     private fun judgeDaily(text: String?, kind: Int): Boolean {
         if (text == null) return false
         val norm = normalizeDaily(text)
-        Diag.log("daily", "resp[" + (if (kind == 0) "sign" else "award") + "] " + norm.take(200).replace("\n", " "))
+        Diag.log("daily", "resp[" + (if (kind == 0) "sign" else "award") + "] " + norm.take(160).replace("\n", " "))
         if (norm.isBlank()) return false
 
         // 1) JSON（抽卡接口）：只看 tipname
@@ -3166,7 +3209,10 @@ class MainActivity : ComponentActivity() {
 
     /** 每日首次启动：按设置页开关决定执行自动签到 / 自动翻卡抽奖 */
     private fun runDailyTasks() {
-        if (!loggedIn || dailyRunning) return
+        if (!loggedIn || dailyRunning) {
+            Diag.log("daily", "未启动 loggedIn=" + loggedIn + " running=" + dailyRunning)
+            return
+        }
         val sp = getSharedPreferences("gm", MODE_PRIVATE)
         if (sp.getString("dailyTaskDay", "") == todayKey()) {
             val legacyFailed = sp.getBoolean("dailyTaskFailed", false)
@@ -3174,30 +3220,57 @@ class MainActivity : ComponentActivity() {
                 sp.getBoolean("dailySignFailed", false) else legacyFailed
             dailyAwardFailed = if (sp.contains("dailyAwardFailed"))
                 sp.getBoolean("dailyAwardFailed", false) else legacyFailed
-            dailyFailed = dailySignFailed || dailyAwardFailed
+            dailySpaceFailed = sp.getBoolean("dailySpaceFailed", false)
+            dailyPokeFailed = sp.getBoolean("dailyPokeFailed", false)
+            dailyStanceFailed = sp.getBoolean("dailyStanceFailed", false)
+            dailyFailed = dailySignFailed || dailyAwardFailed || dailySpaceFailed ||
+                dailyPokeFailed || dailyStanceFailed
+            Diag.log(
+                "daily",
+                "跳过：今天已经跑过 signFail=" + dailySignFailed + " awardFail=" + dailyAwardFailed +
+                    " spaceFail=" + dailySpaceFailed + " pokeFail=" + dailyPokeFailed +
+                    " stanceFail=" + dailyStanceFailed
+            )
             return
         }
         val doSign = autoSignEnabled
         val doAward = autoAwardEnabled
-        if (!doSign && !doAward) {
+        val doSpace = autoSpaceEnabled
+        val doPoke = autoPokeEnabled
+        val doStance = autoStanceEnabled
+        if (!doSign && !doAward && !doSpace && !doPoke && !doStance) {
             dailyFailed = false
             dailySignFailed = false
             dailyAwardFailed = false
+            dailySpaceFailed = false
+            dailyPokeFailed = false
+            dailyStanceFailed = false
             sp.edit()
                 .putString("dailyTaskDay", todayKey())
                 .putBoolean("dailyTaskFailed", false)
                 .putBoolean("dailySignFailed", false)
                 .putBoolean("dailyAwardFailed", false)
+                .putBoolean("dailySpaceFailed", false)
+                .putBoolean("dailyPokeFailed", false)
+                .putBoolean("dailyStanceFailed", false)
                 .apply()
             return
         }
+        Diag.log(
+            "daily",
+            "开始 sign=" + doSign + " award=" + doAward + " space=" + doSpace +
+                " poke=" + doPoke + " stance=" + doStance
+        )
         dailyRunning = true
         dailyNoticeClosed = false
         dailyFailed = false
         dailySignFailed = false
         dailyAwardFailed = false
-        val enabled = booleanArrayOf(doSign, doAward)
-        val done = arrayOfNulls<Boolean>(2)
+        dailySpaceFailed = false
+        dailyPokeFailed = false
+        dailyStanceFailed = false
+        val enabled = booleanArrayOf(doSign, doAward, doSpace, doPoke, doStance)
+        val done = arrayOfNulls<Boolean>(5)
         var signReward: String? = null
         var awardReward: String? = null
         var signPhase = DailyPhase.Running
@@ -3206,11 +3279,19 @@ class MainActivity : ComponentActivity() {
         var awardText = "准备检查翻卡…"
         var awardActionText: String? = null
         var awardActionUrl: String? = null
+        var spacePhase = DailyPhase.Running
+        var spaceText = "准备访问空间…"
+        var pokePhase = DailyPhase.Running
+        var pokeText = "准备打招呼…"
+        var stancePhase = DailyPhase.Running
+        var stanceText = "准备表态日志…"
         var bloodStarted = false
         var settled = false
 
-        fun fetchText(url: String, cb: (String?) -> Unit) {
-            fetcher.fetch(url) { r ->
+        // 每日任务全是接口式动作，走直连模拟请求：每请求独立构造、独立连接，
+        // 不再排隐藏 WebView 的队，也不会把上一页的内容当成这次的结果。
+        fun fetchText(url: String, referer: String = SITE, cb: (String?) -> Unit) {
+            HttpFetch.get(url, referer) { r ->
                 r.onSuccess { html -> cb(html) }.onFailure {
                     Diag.log("daily", "fetch fail " + url + " " + it.message)
                     cb(null)
@@ -3230,14 +3311,21 @@ class MainActivity : ComponentActivity() {
                     phase = awardPhase
                 )
             )
+            if (doSpace) msgs.add(DailyMessage(spaceText, phase = spacePhase))
+            if (doPoke) msgs.add(DailyMessage(pokeText, phase = pokePhase))
+            if (doStance) msgs.add(DailyMessage(stanceText, phase = stancePhase))
             dailyRewards = msgs
         }
 
-        /** 两个任务分别记录，不能再把任一失败折叠成两个手动入口。 */
+        /** 四个任务分别记录，不能再把任一失败折叠成全部手动入口。 */
         fun noteSettled() {
             if (done[0] != null) dailySignFailed = done[0] == false
             if (done[1] != null) dailyAwardFailed = done[1] == false
-            val failedNow = dailySignFailed || dailyAwardFailed
+            if (done[2] != null) dailySpaceFailed = done[2] == false
+            if (done[3] != null) dailyPokeFailed = done[3] == false
+            if (done[4] != null) dailyStanceFailed = done[4] == false
+            val failedNow = dailySignFailed || dailyAwardFailed || dailySpaceFailed ||
+                dailyPokeFailed || dailyStanceFailed
             dailyFailed = failedNow
             if (enabled.indices.any { enabled[it] && done[it] == null }) return
             if (settled) return
@@ -3247,8 +3335,17 @@ class MainActivity : ComponentActivity() {
                 .putBoolean("dailyTaskFailed", failedNow)
                 .putBoolean("dailySignFailed", dailySignFailed)
                 .putBoolean("dailyAwardFailed", dailyAwardFailed)
+                .putBoolean("dailySpaceFailed", dailySpaceFailed)
+                .putBoolean("dailyPokeFailed", dailyPokeFailed)
+                .putBoolean("dailyStanceFailed", dailyStanceFailed)
                 .apply()
             dailyRunning = false
+            Diag.log(
+                "daily",
+                "结束 signFail=" + dailySignFailed + " awardFail=" + dailyAwardFailed +
+                    " spaceFail=" + dailySpaceFailed + " pokeFail=" + dailyPokeFailed +
+                    " stanceFail=" + dailyStanceFailed
+            )
         }
 
         fun signDetail(ok: Boolean): String = when {
@@ -3280,8 +3377,8 @@ class MainActivity : ComponentActivity() {
             render()
             fetchText(BloodOffering.EXCHANGE_URL) { html ->
                 val blood = BloodOffering.parseBlood(html)
+                Diag.log("daily", "blood htmlLen=" + (html?.length ?: -1) + " parsed=" + blood)
                 if (blood == null) {
-                    Diag.log("daily", "blood not parsed")
                     awardPhase = DailyPhase.Success
                     awardText = awardDetail(true)
                     render()
@@ -3316,7 +3413,7 @@ class MainActivity : ComponentActivity() {
             render()
             fetchText(SITE + "plugin.php?id=it618_award:ajax&page=1&formhash=$formhash&ac=myaward_get") { html ->
                 awardReward = DailyReward.latestAward(html)
-                if (awardReward == null) Diag.log("daily", "award record not parsed")
+                Diag.log("daily", "award record len=" + (html?.length ?: -1) + " reward=" + (awardReward ?: "none"))
                 markAward(true)
             }
         }
@@ -3331,6 +3428,11 @@ class MainActivity : ComponentActivity() {
                     return@fetchText
                 }
                 val formhash = Regex("formhash=([0-9a-f]+)").find(html)?.groupValues?.get(1)
+                Diag.log(
+                    "daily",
+                    "award page len=" + html.length + " formhash=" + (formhash ?: "missing") +
+                        " loggedIn=" + html.contains("action=logout")
+                )
                 if (formhash == null) {
                     markAward(false)
                     return@fetchText
@@ -3342,6 +3444,172 @@ class MainActivity : ComponentActivity() {
                     if (judgeDaily(r, 1)) loadAwardReward(formhash) else markAward(false)
                 }
             }
+        }
+
+        fun markSpace(ok: Boolean, count: Int) {
+            done[2] = ok
+            spacePhase = if (ok) DailyPhase.Success else DailyPhase.Failed
+            spaceText = when {
+                ok -> "已访问空间（$count/${DailySocial.SPACE_TARGET}）"
+                count > 0 -> "访问空间 $count/${DailySocial.SPACE_TARGET}，其余失败"
+                else -> "访问空间失败"
+            }
+            render()
+            noteSettled()
+        }
+
+        fun markPoke(ok: Boolean, count: Int) {
+            done[3] = ok
+            pokePhase = if (ok) DailyPhase.Success else DailyPhase.Failed
+            pokeText = when {
+                ok -> "已打招呼（$count/${DailySocial.POKE_TARGET}）"
+                count > 0 -> "打招呼 $count/${DailySocial.POKE_TARGET}，其余失败"
+                else -> "打招呼失败"
+            }
+            render()
+            noteSettled()
+        }
+
+        fun markStance(ok: Boolean, count: Int) {
+            done[4] = ok
+            stancePhase = if (ok) DailyPhase.Success else DailyPhase.Failed
+            stanceText = when {
+                ok -> "已表态日志（$count/${DailySocial.STANCE_TARGET}）"
+                count > 0 -> "已表态日志 $count/${DailySocial.STANCE_TARGET}，未凑满"
+                else -> "表态日志失败"
+            }
+            render()
+            noteSettled()
+        }
+
+        /** 按脚本顺序先访问空间：逐个打开电脑版空间页，登录态下打开即计数。 */
+        fun startSpace() {
+            spacePhase = DailyPhase.Running
+            spaceText = "正在访问空间…"
+            render()
+            var index = 0
+            var okCount = 0
+            fun step() {
+                if (index >= DailySocial.POKE_UIDS.size) {
+                    markSpace(okCount >= DailySocial.SPACE_TARGET, okCount)
+                    return
+                }
+                val uid = DailySocial.POKE_UIDS[index]
+                index++
+                spaceText = "正在访问空间（$okCount/${DailySocial.SPACE_TARGET}）…"
+                render()
+                fetchText(DailySocial.spaceUrl(uid)) { html ->
+                    val ok = DailySocial.spaceReached(html, uid)
+                    if (ok) okCount++
+                    Diag.log("daily", "space uid=" + uid + " ok=" + ok + " len=" + (html?.length ?: -1))
+                    main.postDelayed({ step() }, 400)
+                }
+            }
+            step()
+        }
+
+        /** 逐个给固定对象打招呼：先取弹窗表单再原样 POST，两人之间留间隔避免请求太密。 */
+        fun startPoke() {
+            pokePhase = DailyPhase.Running
+            pokeText = "正在打招呼…"
+            render()
+            var index = 0
+            var okCount = 0
+            fun step() {
+                if (index >= DailySocial.POKE_UIDS.size) {
+                    markPoke(okCount >= DailySocial.POKE_TARGET, okCount)
+                    return
+                }
+                val uid = DailySocial.POKE_UIDS[index]
+                index++
+                pokeText = "正在打招呼（$okCount/${DailySocial.POKE_TARGET}）…"
+                render()
+                fetchText(DailySocial.pokeFormUrl(uid)) { html ->
+                    val form = DailySocial.pokeForm(html)
+                    if (form == null) {
+                        Diag.log("daily", "poke form missing uid=" + uid + " len=" + (html?.length ?: -1))
+                        main.postDelayed({ step() }, 700)
+                        return@fetchText
+                    }
+                    val url = form.action +
+                        (if (form.action.contains("?")) "&" else "?") + "inajax=1"
+                    HttpFetch.postForm(url, form.body(), DailySocial.pokeFormUrl(uid)) { r ->
+                        val resp = r.getOrNull()
+                        val ok = resp != null && DailySocial.pokeSucceeded(resp)
+                        if (ok) okCount++
+                        Diag.log(
+                            "daily",
+                            "poke uid=" + uid + " ok=" + ok +
+                                (r.exceptionOrNull()?.let { " err=" + it.message } ?: "")
+                        )
+                        main.postDelayed({ step() }, 700)
+                    }
+                }
+            }
+            step()
+        }
+
+        /**
+         * 表态日志：列表页逐篇进详情取本篇表态链接，含「表态成功」才计数，
+         * 已表态的跳过；凑满 10 篇停，翻页与尝试次数都有上限。
+         */
+        fun startStance() {
+            stancePhase = DailyPhase.Running
+            stanceText = "正在表态日志…"
+            render()
+            var nextPage = 1
+            var okCount = 0
+            var tried = 0
+            val queue = ArrayDeque<String>()
+            val seen = HashSet<String>()
+            fun step() {
+                if (okCount >= DailySocial.STANCE_TARGET || tried >= DailySocial.STANCE_MAX_TRIES) {
+                    markStance(okCount >= DailySocial.STANCE_TARGET, okCount)
+                    return
+                }
+                if (queue.isEmpty()) {
+                    if (nextPage > DailySocial.STANCE_MAX_PAGES) {
+                        markStance(false, okCount)
+                        return
+                    }
+                    val page = nextPage
+                    nextPage++
+                    stanceText = "正在加载日志列表（第 $page 页）…已表态 $okCount/${DailySocial.STANCE_TARGET}"
+                    render()
+                    fetchText(DailySocial.blogListUrl(page)) { html ->
+                        val links = DailySocial.blogLinks(html)
+                            .filter { seen.add(it) }
+                        Diag.log("daily", "stance list page=" + page + " links=" + links.size)
+                        if (links.isEmpty()) {
+                            // 列表取不到多半是登录/验证问题，不必再翻后面的页
+                            markStance(false, okCount)
+                            return@fetchText
+                        }
+                        queue.addAll(links)
+                        step()
+                    }
+                    return
+                }
+                val blogUrl = queue.removeFirst()
+                tried++
+                stanceText = "正在表态日志… $okCount/${DailySocial.STANCE_TARGET}"
+                render()
+                fetchText(blogUrl) { detail ->
+                    val click = DailySocial.clickUrl(detail, blogUrl)
+                    if (click == null) {
+                        Diag.log("daily", "stance click missing " + blogUrl)
+                        main.postDelayed({ step() }, 400)
+                        return@fetchText
+                    }
+                    fetchText(click, blogUrl) { resp ->
+                        val result = DailySocial.stanceResult(resp)
+                        if (result == DailySocial.StanceResult.Success) okCount++
+                        Diag.log("daily", "stance " + result + " count=" + okCount)
+                        main.postDelayed({ step() }, 400)
+                    }
+                }
+            }
+            step()
         }
 
         fun signPageChallenge(html: String): Boolean =
@@ -3375,8 +3643,13 @@ class MainActivity : ComponentActivity() {
                     return@fetchText
                 }
                 signReward = DailyReward.sign(html)
+                val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+                Diag.log(
+                    "daily",
+                    "sign signed=" + signPageSigned(html) + " challenge=" + signPageChallenge(html) +
+                        " formhash=" + (fh != null) + " reward=" + (signReward ?: "-")
+                )
                 if (signPageChallenge(html)) {
-                    Diag.log("daily", "sign page challenge")
                     markSign(false)
                     return@fetchText
                 }
@@ -3385,9 +3658,7 @@ class MainActivity : ComponentActivity() {
                     markSign(true)
                     return@fetchText
                 }
-                val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
                 if (fh == null) {
-                    Diag.log("daily", "sign formhash missing len=" + html.length)
                     markSign(false)
                     return@fetchText
                 }
@@ -3415,6 +3686,9 @@ class MainActivity : ComponentActivity() {
         if (isFinishing) return
         if (doSign) startSign()
         if (doAward) startAward()
+        if (doSpace) startSpace()
+        if (doPoke) startPoke()
+        if (doStance) startStance()
     }
 
     private fun toast(text: String) {
