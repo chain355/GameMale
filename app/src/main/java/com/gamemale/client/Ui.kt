@@ -259,7 +259,6 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlin.math.roundToInt
-import android.os.Build
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalConfiguration
@@ -301,6 +300,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import com.itos.coui.search.rememberCouiSearchBarState
 import com.itos.coui.switch.Switch as CouiNativeSwitch
 import com.itos.coui.topappbar.TopAppBar as CouiTopAppBar
+import com.itos.coui.topappbar.TopAppBarSurface
 import com.itos.coui.topappbar.TopAppBarButton as CouiTopAppBarButton
 import com.itos.coui.topappbar.CouiTopAppBarDefaults
 import com.itos.coui.sheet.BottomSheet as CouiBottomSheet
@@ -1187,7 +1187,7 @@ private fun CouiFallbackSearchBar(
 }
 
 private fun BackdropSupportsChip(backdrop: CouiBackdrop?): Boolean =
-    backdrop != null && Build.VERSION.SDK_INT >= 34
+    backdrop != null
 
 @Composable
 fun Txt(
@@ -1713,9 +1713,8 @@ fun AppUi(
         topMenuOpen = false
         settingsMenuHost.state = null
     }
-    // 关掉磨砂（或系统低于 Android 14）时不把整窗录进离屏层：采样源直接不挂，
-    // 菜单/弹窗自动退回纯色底，避免低版本 ROM 上的离屏合成崩在 native 层。
-    val windowGlass = blurBg && Build.VERSION.SDK_INT >= 34
+    // 关掉磨砂时不把整窗录进离屏层：采样源直接不挂，菜单和弹窗退回纯色底。
+    val windowGlass = blurBg
     ProvideCouiMenuBackdrop { windowBackdropModifier ->
     Box(
         Modifier
@@ -1788,7 +1787,7 @@ fun AppUi(
                 targetOffsetY = { it }
             ) + fadeOut(tween(150))
         ) {
-            if (Build.VERSION.SDK_INT >= 34 && contentBackdrop != null) {
+            if (contentBackdrop != null && floatingChromeAllowed()) {
                 val items = listOf(
                     CouiNavigationItem("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
                     CouiNavigationItem("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
@@ -1836,12 +1835,21 @@ fun AppUi(
                     )
                 }
             } else {
-                // 低版本或经典纯色没有三主体混合材质，保留同尺寸导航骨架与点按/长按契约。
+                // 与 COUI 底栏同一套尺寸和颜色。模糊只差在采样，纯色用同一骨架、不铺强调色底。
+                val navDark = colors.onSurface.luminance() > 0.5f
+                val selectedColor = (if (navDark) Color.White else Color.Black).copy(alpha = 230f / 255f)
+                val idleColor = colors.onSurface.copy(alpha = 0.52f)
+                val navItems = listOf(
+                    Triple("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
+                    Triple("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
+                    Triple("收藏", StarVector, StarVector),
+                    Triple("记录", HistoryVector, HistoryVector),
+                )
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.systemBars)
-                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
+                        .windowInsetsPadding(WindowInsets.navigationBars)
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp)
                         .height(56.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1849,42 +1857,49 @@ fun AppUi(
                         Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(26.dp))
-                            .background(if (solidNav) colors.container else colors.container.copy(alpha = 0.88f))
-                            .couiHomeNavGestures(onLongPress = handleLongPress),
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(RoundedCornerShape(28.dp))
+                            .then(navCapsuleBackground(contentBackdrop, solidNav))
+                            .couiHomeNavGestures(onLongPress = handleLongPress)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf(
-                            "动漫" to CouiIcons.Filled.Album,
-                            "游戏" to CouiIcons.Filled.Gamepad,
-                            "收藏" to StarVector,
-                            "记录" to HistoryVector
-                        ).forEachIndexed { idx, (label, icon) ->
+                        navItems.forEachIndexed { idx, (label, idleIcon, activeIcon) ->
                             val active = rootPager.currentPage == idx
+                            val tint = if (active) selectedColor else idleColor
                             Column(
-                                Modifier.weight(1f).fillMaxHeight()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(if (active) colors.accent.copy(alpha = 0.16f) else Color.Transparent)
+                                Modifier.weight(1f).height(48.dp)
                                     .pressMorph {
                                         handleTap(idx)
                                         if (idx != rootPager.settledPage) switchTab(idx)
                                     },
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
+                                verticalArrangement = Arrangement.Top
                             ) {
-                                IconImg(icon, 18.dp, if (active) colors.accent else colors.onSurfaceVariant)
+                                Spacer(Modifier.height(4.dp))
+                                IconImg(if (active) activeIcon else idleIcon, 24.dp, tint)
                                 Spacer(Modifier.height(2.dp))
-                                Txt(label, size = 10.sp, color = if (active) colors.accent else colors.onSurfaceVariant, maxLines = 1)
+                                Txt(label, size = 10.sp, weight = FontWeight.Medium, color = tint, maxLines = 1)
                             }
                         }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    CouiActionFab(
-                        onClick = { searchOpen = true; onOpenSearch() },
-                        backdrop = contentBackdrop,
-                        contentDescription = "搜索"
+                    Spacer(Modifier.width(12.dp))
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .then(navActionBackground(contentBackdrop, solidNav))
+                            .pressMorph {
+                                searchOpen = true
+                                onOpenSearch()
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        IconImg(CouiIcons.Outlined.Search, 24.dp, colors.onAccent)
+                        IconImg(
+                            CouiIcons.Outlined.Search,
+                            24.dp,
+                            if (navDark) Color.White else Color.Black
+                        )
                     }
                 }
             }
@@ -2892,7 +2907,7 @@ private fun Modifier.couiHomeNavGestures(
     }
 }
 
-/** 首页搜索、帖子回复共用 COUI 悬浮按钮；低版本退回同尺寸胶囊。 */
+/** 首页搜索、帖子回复共用 COUI 悬浮按钮；没有采样源时退回同尺寸胶囊。 */
 @Composable
 private fun CouiActionFab(
     onClick: () -> Unit,
@@ -2902,13 +2917,27 @@ private fun CouiActionFab(
     content: @Composable () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    if (Build.VERSION.SDK_INT >= 34 && backdrop != null) {
+    if (backdrop != null && floatingChromeAllowed()) {
         CouiFab(
             modifier = modifier,
             backdrop = backdrop,
             onClick = onClick,
             dark = colors.onSurface.luminance() > 0.5f,
             contentColor = colors.onAccent,
+        ) { content() }
+    } else if (backdrop != null) {
+        Box(
+            modifier
+                .size(56.dp)
+                .clip(CircleShape)
+                .drawCouiBackdrop(
+                    backdrop = backdrop,
+                    shape = { CircleShape },
+                    effects = { blur(FabBlurPx) },
+                    onDrawSurface = { drawRect(colors.accent.copy(alpha = 0.90f)) }
+                )
+                .pressMorph(onClick),
+            contentAlignment = Alignment.Center
         ) { content() }
     } else {
         Box(
@@ -2922,7 +2951,75 @@ private fun CouiActionFab(
     }
 }
 
-/** 与 COUI 顶栏返回键一致的 40dp 圆形按钮；有背景源时使用实时模糊和轮廓光。 */
+/**
+ * 底栏和输入栏浮动材质的模糊半径，单位是像素。
+ * 库里的 `CouiFloatingMaterial.blurRadius` 不随 dp 放大。
+ */
+private const val CapsuleBlurPx = 25f
+
+/** 有色悬浮按钮的模糊半径，单位是像素，对应 `CouiFabDefaults.material` 的 10px。 */
+private const val FabBlurPx = 10f
+
+/** 底栏胶囊：模糊时按导航材质罩色，纯色时用同一圆角、不铺强调色。 */
+@Composable
+private fun navCapsuleBackground(backdrop: CouiBackdrop?, solid: Boolean): Modifier {
+    val colors = CouiTheme.colorScheme
+    val shape = RoundedCornerShape(28.dp)
+    if (backdrop != null) {
+        return Modifier.drawCouiBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = { blur(CapsuleBlurPx) },
+            onDrawSurface = {
+                val navDark = colors.onSurface.luminance() > 0.5f
+                drawRect(if (navDark) Color(0x80262626) else Color(0x99F5F5F5))
+            }
+        )
+    }
+    return Modifier.background(if (solid) colors.container else colors.container.copy(alpha = 0.92f))
+}
+
+/** 底栏右侧搜索：透明附件，不是强调色悬浮按钮。 */
+@Composable
+private fun navActionBackground(backdrop: CouiBackdrop?, solid: Boolean): Modifier {
+    val colors = CouiTheme.colorScheme
+    if (backdrop != null) {
+        return Modifier.drawCouiBackdrop(
+            backdrop = backdrop,
+            shape = { CircleShape },
+            effects = { blur(CapsuleBlurPx) },
+            onDrawSurface = {
+                val navDark = colors.onSurface.luminance() > 0.5f
+                drawRect(if (navDark) Color(0x80262626) else Color(0x99F5F5F5))
+            }
+        )
+    }
+    return Modifier.background(if (solid) colors.container else colors.container.copy(alpha = 0.92f))
+}
+
+/**
+ * 与 `CouiTopAppBar` 同一套渐进模糊：参考半径 30px，渐隐指数 3。
+ * 越靠上越模糊，下沿接近清晰。按钮放在内容槽里，不再单独铺一层均匀模糊。
+ */
+@Composable
+private fun CouiGradientTopBar(
+    backdrop: CouiBackdrop,
+    gradientColor: Color,
+    dark: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    TopAppBarSurface(
+        modifier = modifier,
+        backdrop = backdrop,
+        referenceBlurRadius = with(density) { 30f.toDp() },
+        gradientSpeed = 3f,
+        gradientColor = gradientColor,
+        dark = dark,
+        content = content,
+    )
+}
 @Composable
 private fun CouiCircleButton(
     icon: ImageVector,
@@ -2930,7 +3027,9 @@ private fun CouiCircleButton(
     enabled: Boolean = true,
     backdrop: CouiBackdrop? = rememberCouiWindowBackdrop(),
     tint: Color? = null,
-    containerColor: Color? = null
+    containerColor: Color? = null,
+    /** 负数表示沿用 16dp。顶栏按钮传 0：Android 14 上按钮本身不模糊。 */
+    blurPx: Float = -1f,
 ) {
     val colors = CouiTheme.colorScheme
     val shape = CircleShape
@@ -2941,7 +3040,7 @@ private fun CouiCircleButton(
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
             shape = { shape },
-            effects = { blur(16.dp.toPx()) },
+            effects = { blur(if (blurPx < 0f) 16.dp.toPx() else blurPx) },
             onDrawSurface = {
                 drawRect(colors.container.copy(alpha = if (dark) 0.18f else 0.52f))
             },
@@ -3258,7 +3357,7 @@ private fun TopBar(
         if (menuAnchor != null) menuAnchor.open { onToggleMenu() } else onToggleMenu()
     }
 
-    if (backdrop != null && Build.VERSION.SDK_INT >= 34) {
+    if (backdrop != null && floatingChromeAllowed()) {
         CouiTopAppBar(
             backdrop = backdrop,
             dark = dark,
@@ -3307,7 +3406,62 @@ private fun TopBar(
         return
     }
 
-    // API 34 以下保留同样的 56dp 顶栏骨架；没有实时材质时退回纯色玻璃。
+    if (backdrop != null) {
+        // 顶栏按钮在 Android 14 上不自带模糊。这里同样只给栏面做渐进模糊。
+        CouiGradientTopBar(
+            backdrop = backdrop,
+            gradientColor = colors.background,
+            dark = dark,
+            modifier = Modifier.fillMaxWidth().zIndex(2f),
+        ) {
+            Row(
+                Modifier
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .fillMaxWidth()
+                    .height(CouiTopAppBarDefaults.height)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (selectionMode) {
+                    CouiCircleButton(CouiIcons.Filled.Back, onExitSelection, backdrop = backdrop, blurPx = 0f)
+                    Spacer(Modifier.width(8.dp))
+                } else if (canBack) {
+                    CouiCircleButton(CouiIcons.Filled.Back, onBack, backdrop = backdrop, blurPx = 0f)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Txt(
+                    title,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp).clickable { onDump() },
+                    size = 17.sp,
+                    weight = FontWeight.Bold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (selectionMode) {
+                    CouiCircleButton(
+                        if (selectionAllSelected) CouiIcons.Filled.Close else CouiIcons.Outlined.ListFilter,
+                        onSelectAll,
+                        backdrop = backdrop,
+                        blurPx = 0f,
+                    )
+                } else {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .markSpot("settings")
+                            .then(if (!avatarInert) glassModifier(CircleShape) else Modifier)
+                            .then(if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
+                            .pressMorph { openMenu() },
+                        contentAlignment = Alignment.Center
+                    ) { avatarContent() }
+                }
+            }
+        }
+        return
+    }
+
+    // 关掉磨砂时退回同样的纯色顶栏。
     val statusTop = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
     val barH = statusTop + 56.dp
     Box(
@@ -3942,7 +4096,7 @@ private fun SettingsMenuOverlay(
     val current = rememberUpdatedState(st)
     // 所有设置项统一走 COUI 原生 Menu；字体大小不再用自绘菜单，
     // 原生 Menu 不支持逐项字号，就在选项左侧显示 Aa 矢量图标。
-    if (st != null && st.couiAnchor != null && Build.VERSION.SDK_INT >= 34) {
+    if (st != null && st.couiAnchor != null) {
         val items = st.options.mapIndexed { idx, label ->
             CouiMenuItem(
                 value = idx,
@@ -4488,7 +4642,7 @@ private fun CouiDeleteCapsule(
     val dark = colors.onSurface.luminance() > 0.5f
     val red = if (dark) Color(0xFFFF453A) else Color(0xFFD70015)
     val content = if (enabled) red else colors.onSurface.copy(alpha = 0.42f)
-    if (Build.VERSION.SDK_INT >= 34 && backdrop != null) {
+    if (backdrop != null && floatingChromeAllowed()) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -4537,7 +4691,7 @@ private fun CouiDeleteCapsule(
             Modifier.drawCouiBackdrop(
                 backdrop = backdrop!!,
                 shape = { shape },
-                effects = { blur(18.dp.toPx()) },
+                effects = { blur(CapsuleBlurPx) },
                 onDrawSurface = {
                     drawRect(if (enabled) red.copy(alpha = 0.78f) else colors.onSurface.copy(alpha = 0.10f))
                 }
@@ -4548,22 +4702,22 @@ private fun CouiDeleteCapsule(
         }
         Column(
             Modifier
-                .width(150.dp)
+                .fillMaxWidth()
                 .height(56.dp)
                 .clip(shape)
                 .then(glass)
-                .border(
-                    1.dp,
-                    if (enabled) Color.White.copy(alpha = 0.20f) else colors.onSurface.copy(alpha = 0.10f),
-                    shape
-                )
                 .clickable(enabled = enabled, onClick = onClick)
-                .padding(vertical = 10.dp),
+                .padding(top = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            IconTrash(tint = if (enabled) Color.White else colors.onSurfaceVariant.copy(alpha = 0.55f))
+            IconTrash(tint = if (enabled) Color.White else colors.onSurface.copy(alpha = 0.52f))
             Spacer(Modifier.height(2.dp))
-            Txt(text, size = 12.sp, color = if (enabled) Color.White else colors.onSurfaceVariant.copy(alpha = 0.55f))
+            Txt(
+                text,
+                size = 10.sp,
+                weight = FontWeight.Medium,
+                color = if (enabled) Color.White else colors.onSurface.copy(alpha = 0.52f)
+            )
         }
     }
 }
@@ -4642,7 +4796,7 @@ private fun HistoryView(
     // 退场期间继续保留录制层，删除胶囊滑下去时材质不会突然变白。
     var deleteChromeReady by remember { mutableStateOf(false) }
     var holdSelectionBlur by remember { mutableStateOf(false) }
-    val fallbackDelete = Build.VERSION.SDK_INT < 34 || !blur
+    val fallbackDelete = !blur
     LaunchedEffect(selecting, blur) {
         if (selecting) {
             holdSelectionBlur = blur
@@ -4751,7 +4905,7 @@ private fun HistoryView(
                 .then(
                     if (fallbackDelete) Modifier
                         .windowInsetsPadding(WindowInsets.systemBars)
-                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp)
                     else Modifier
                 ),
             enter = slideInVertically(
@@ -5566,16 +5720,25 @@ private fun CouiComposerBar(
 ) {
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
-    val shape = RoundedCornerShape(26.dp)
-    val glass = if (glassAllowed() && backdrop != null) {
+    val shape = RoundedCornerShape(24.dp)
+    val hint = colors.onSurface.copy(alpha = if (dark) 0.30f else 0.26f)
+    val canSend = value.isNotBlank()
+    val field = if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
             shape = { shape },
-            effects = { blur(18.dp.toPx()) },
-            onDrawSurface = { drawRect(colors.container.copy(alpha = if (dark) 0.74f else 0.90f)) }
+            effects = { blur(CapsuleBlurPx) },
+            onDrawSurface = {
+                drawRect(if (dark) Color(0x99262626) else Color(0x66F5F5F5))
+            }
         )
     } else {
-        Modifier.background(colors.container.copy(alpha = 0.96f))
+        Modifier.background(Color(if (dark) 0xFA1E1E1E else 0xFAFAFAFA))
+    }
+    val wash = if (dark) {
+        listOf(Color.Transparent, Color(0x9919191A))
+    } else {
+        listOf(Color(0x00F0F1F2), Color(0x99F0F1F2))
     }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -5584,54 +5747,67 @@ private fun CouiComposerBar(
         runCatching { focus.requestFocus() }
         keyboard?.show()
     }
-    Row(
+    Column(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .clip(shape)
-            .then(glass)
-            .border(1.dp, colors.onSurface.copy(alpha = 0.12f), shape)
-            .padding(start = 16.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
-        Box(Modifier.weight(1f)) {
-            if (value.isEmpty()) {
-                Txt(placeholder, size = 14.sp, color = colors.onSurfaceVariant, maxLines = 1)
+        Box(Modifier.fillMaxWidth()) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 16.dp)
+            ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 50.dp)
+                    .clip(shape)
+                    .then(field)
+                    .padding(start = 16.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.weight(1f).padding(vertical = 14.dp)) {
+                    if (value.isEmpty()) {
+                        Txt(placeholder, size = 16.sp, color = hint, maxLines = 1)
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        textStyle = TextStyle(
+                            color = colors.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        cursorBrush = SolidColor(colors.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { if (canSend) onSubmit() }),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp, max = 96.dp).focusRequester(focus)
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null,
+                            enabled = canSend
+                        ) { onSubmit() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    IconImg(
+                        SendUpVector,
+                        24.dp,
+                        if (canSend) colors.onSurface else hint
+                    )
+                }
             }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                textStyle = TextStyle(color = colors.onSurface, fontSize = 15.sp),
-                cursorBrush = SolidColor(colors.accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { if (value.isNotBlank()) onSubmit() }),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp, max = 96.dp).focusRequester(focus)
-            )
-        }
-        Spacer(Modifier.width(6.dp))
-        Box(
-            Modifier
-                .height(36.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .clickable(
-                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                    indication = null,
-                    enabled = value.isNotBlank()
-                ) { onSubmit() }
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Txt(
-                "发送",
-                size = 13.sp,
-                weight = FontWeight.SemiBold,
-                color = if (value.isNotBlank()) colors.accent else colors.onSurfaceVariant.copy(alpha = 0.55f)
-            )
-        }
+        }}
     }
 }
 
-/** 搜索/回复/评分共用的输入区：API 34+ 走 COUI 官方消息输入栏，低版本保留同形兜底。 */
+/** 搜索/回复/评分共用的输入区：有采样源时走 COUI 官方消息输入栏，否则保留同形兜底。 */
 @Composable
 private fun CouiMessageField(
     value: String,
@@ -5642,7 +5818,7 @@ private fun CouiMessageField(
     stateKey: Any? = Unit,
     allowEmpty: Boolean = false
 ) {
-    if (Build.VERSION.SDK_INT >= 34 && backdrop != null) {
+    if (backdrop != null && floatingChromeAllowed()) {
         val state = remember(stateKey) { TextFieldState(value) }
         // 外部重置草稿（例如换一条帖子）时同步官方输入栏状态。
         LaunchedEffect(state, value) {
@@ -6181,7 +6357,6 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
         )
     ) {
         val view = LocalView.current
-        val density = LocalDensity.current
         var statusTopPx by remember { mutableIntStateOf(imageStatusTopPx) }
         DisposableEffect(view) {
             val window = (view.parent as? DialogWindowProvider)?.window
@@ -6246,10 +6421,9 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                 }
             }
 
-            // 与帖子详情同款 COUI 原生顶栏，材质交给原厂渐变模糊：顶部按图片色淡淡压暗，
-            // 越往下越透，不再用整块黑底。状态栏已隐藏，把真实状态栏高度作为顶栏自身 inset，
-            // 模糊背景一并盖住这条留白，按钮和标题也不会贴到屏幕顶端。
-            if (Build.VERSION.SDK_INT >= 34) {
+            // Android 14 走 COUI 渐变模糊顶栏。Android 13 的 AGSL 编译不过 `#version 300`，
+            // 顶栏改用 BlurEffect 采样图片，按钮和标题位置保持一致。
+            if (floatingChromeAllowed()) {
                 CouiTopAppBar(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     backdrop = topBackdrop,
@@ -6278,32 +6452,37 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                     }
                 )
             } else {
-                // Android 13 及以下不申请渐变模糊（RenderEffect 离屏采样在部分 ROM 上会崩在
-                // native 层），顶栏退回半透明纯色，按钮样式和标题位置保持与原生一致。
-                Row(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .padding(top = with(density) { statusTopPx.toDp() })
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                val imageDensity = LocalDensity.current
+                CouiGradientTopBar(
+                    backdrop = topBackdrop,
+                    gradientColor = Color.Black.copy(alpha = 0.34f),
+                    dark = true,
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 ) {
-                    CouiCircleButton(
-                        icon = CouiIcons.Filled.Back,
-                        onClick = onClose,
-                        backdrop = null,
-                        tint = Color.White,
-                        containerColor = Color.White.copy(alpha = 0.16f)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Txt(
-                        if (list.size > 1) "${pagerState.currentPage + 1} / ${list.size}" else "图片查看",
-                        size = 17.sp,
-                        weight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1
-                    )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = with(imageDensity) { statusTopPx.toDp() })
+                            .height(CouiTopAppBarDefaults.height)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CouiCircleButton(
+                            icon = CouiIcons.Filled.Back,
+                            onClick = onClose,
+                            backdrop = topBackdrop,
+                            tint = Color.White,
+                            blurPx = 0f,
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Txt(
+                            if (list.size > 1) "${pagerState.currentPage + 1} / ${list.size}" else "图片查看",
+                            size = 17.sp,
+                            weight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -6761,7 +6940,7 @@ private fun CouiLoadingDialog(
         message = message,
         onDismissRequest = onDismiss,
         dark = dark,
-        // 低版本系统不申请模糊采样，直接给纯色面板
+        // 关掉磨砂时不申请模糊采样，直接给纯色面板
         material = if (glassAllowed()) CouiDialogDefaults.material(dark) else null,
         backdrop = backdrop
     )
@@ -7954,7 +8133,7 @@ private fun AttachManagerPage(
     })
     var deleteChromeReady by remember { mutableStateOf(false) }
     var holdSelectionBlur by remember { mutableStateOf(false) }
-    val fallbackDelete = Build.VERSION.SDK_INT < 34 || !blur
+    val fallbackDelete = !blur
     LaunchedEffect(selecting, blur) {
         if (selecting) {
             holdSelectionBlur = blur
@@ -8063,7 +8242,7 @@ private fun AttachManagerPage(
                 .then(
                     if (fallbackDelete) Modifier
                         .windowInsetsPadding(WindowInsets.systemBars)
-                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                        .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp)
                     else Modifier
                 ),
             enter = slideInVertically(
@@ -8674,7 +8853,7 @@ private fun IconCopy() {
 @Composable
 private fun IconTrash(tint: Color? = null) {
     val c = tint ?: CouiTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.size(18.dp)) {
+    Canvas(Modifier.size(24.dp)) {
         val sw = 1.6.dp.toPx()
         val w = size.width
         val h = size.height

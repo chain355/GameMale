@@ -363,25 +363,19 @@ class MainActivity : ComponentActivity() {
             android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         themeMode = prefs.getInt("themeMode", if (prefs.getBoolean("dark", systemDark)) 1 else 2)
-        // 初次安装记下系统版本，并据此决定默认外观：Android 14 以下的 RenderEffect
-        // 渐进模糊要过离屏采样，MIUI 上会偶发崩在 native 层，默认直接给经典纯色。
+        // 初次安装记下系统版本。模糊是否开启只看用户设置。
         val freshInstall = !prefs.contains("installedSdk")
         if (freshInstall) {
             prefs.edit()
                 .putInt("installedSdk", Build.VERSION.SDK_INT)
-                .putBoolean("blurBg", Build.VERSION.SDK_INT >= 34)
+                .putBoolean("blurBg", true)
                 .commit()
         }
-        val canBlur = Build.VERSION.SDK_INT >= 34
-        blurBg = canBlur && prefs.getBoolean("blurBg", true)
-        if (!canBlur && prefs.getBoolean("blurBg", true)) {
-            prefs.edit().putBoolean("blurBg", false).commit()
-        }
+        blurBg = prefs.getBoolean("blurBg", true)
         if (freshInstall) {
             Diag.log(
                 "app",
-                "初次安装 api=" + Build.VERSION.SDK_INT + " blur=" + blurBg +
-                    "（低版本默认经典纯色）"
+                "初次安装 api=" + Build.VERSION.SDK_INT + " blur=" + blurBg
             )
         }
         highContrast = prefs.getBoolean("highContrast", true)

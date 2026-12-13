@@ -223,7 +223,7 @@ class SettingsViewModel : ViewModel() {
     var exchangeNeedsPassword by mutableStateOf(false)
     /** 深色下保持高对比（接近纯黑底）；关闭后改用 Material 深灰中性色阶 */
     var highContrast by mutableStateOf(true)
-    /** 磨砂采样开关；低版本系统强制关闭，避免 RenderEffect 采样崩在 native */
+    /** 磨砂采样开关。关闭后退回半透明纯色。 */
     var blurBg by mutableStateOf(true)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)

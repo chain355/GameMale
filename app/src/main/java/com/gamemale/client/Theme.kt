@@ -84,16 +84,20 @@ fun rememberScheme(dark: Boolean, highContrast: Boolean = true): CouiColorScheme
 
 /**
  * 模糊/磨砂材质总开关：关闭后所有面板、弹窗、悬浮按钮一律退回半透明纯色。
- *
- * Android 14 以下的 RenderEffect 渐进模糊要经过离屏采样，MIUI 等 ROM 上偶发
- * native 崩溃（红米 K60 / Android 13 反馈），所以系统门槛抬到 API 34；
- * 用户自己关掉「磨砂背景」时也走纯色分支。
+ * 是否采样只看这项设置，不再按系统版本关掉整窗离屏模糊。
  */
 val LocalGlassEnabled = compositionLocalOf { true }
 
-/** 当前系统 + 用户设置是否允许申请模糊采样。 */
+/** 用户设置是否允许申请模糊采样。 */
 @Composable
-fun glassAllowed(): Boolean = LocalGlassEnabled.current && Build.VERSION.SDK_INT >= 34
+fun glassAllowed(): Boolean = LocalGlassEnabled.current
+
+/**
+ * 浮动表面、投影裁剪和焦散着色器以 `#version 300` 开头，并使用 `fwidth`。
+ * 已发布的 COUI 17.0.0、17.0.1 和 main 都没有按系统拆开这段着色器，Android 13 的 AGSL 会直接编译失败。
+ * 背景模糊走 [androidx.compose.ui.graphics.BlurEffect]，不经过这段着色器。
+ */
+fun floatingChromeAllowed(): Boolean = Build.VERSION.SDK_INT >= 34
 
 /** 注入网页层的十六进制色值，让帖子页的按钮、分页、链接跟 App 强调色一致 */
 fun Color.toHex(): String {
