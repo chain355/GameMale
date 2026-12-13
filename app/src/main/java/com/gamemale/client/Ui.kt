@@ -221,6 +221,9 @@ import androidx.compose.ui.node.requireView
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
 import android.view.ViewTreeObserver
 import kotlin.math.ceil
 import com.itos.coui.icons.CouiIcons
@@ -1001,6 +1004,24 @@ private fun SearchDialog(
     backdrop: CouiBackdrop?
 ) {
     val colors = CouiTheme.colorScheme
+    val materialCtx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(backdrop != null, history.size) {
+        val resolver = materialCtx.contentResolver
+        val sysBlur = runCatching {
+            Settings.System.getInt(resolver, "system_material_blur_enable", 1)
+        }.getOrElse { -1 }
+        val stroke = runCatching {
+            Settings.System.getInt(resolver, "system_material_stroke_enable", 1)
+        }.getOrElse { -1 }
+        val low = runCatching { Settings.Global.getInt(resolver, "low_power", 0) }.getOrElse { -1 }
+        glassLog(
+            "search open backdrop=" + (backdrop != null) +
+                " history=" + history.size +
+                " sdk=" + Build.VERSION.SDK_INT +
+                " floating=" + floatingChromeAllowed() +
+                " sysBlur=" + sysBlur + " stroke=" + stroke + " lowPower=" + low
+        )
+    }
     var text by remember { mutableStateOf("") }
     // 首帧先保持不可见，再切到可见，才能让遮罩和输入栏真正播放入场动画。
     var shown by remember { mutableStateOf(false) }
@@ -1100,15 +1121,19 @@ private fun HistoryChip(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val shape = RoundedCornerShape(18.dp)
-    val glass = if (BackdropSupportsChip(backdrop)) {
+    val chipGlass = BackdropSupportsChip(backdrop)
+    LaunchedEffect(text, chipGlass) {
+        glassLog("history chip glass=" + chipGlass + " backdrop=" + (backdrop != null) + " text=" + text)
+    }
+    val glass = if (chipGlass) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop!!,
             shape = { shape },
             effects = { blur(16.dp.toPx()) },
-            onDrawSurface = { drawRect(colors.container.copy(alpha = if (dark) 0.62f else 0.78f)) }
+            onDrawSurface = { drawRect(colors.container.copy(alpha = if (dark) 0.45f else 0.55f)) }
         )
     } else {
-        Modifier.background(colors.container.copy(alpha = 0.90f))
+        Modifier.background(colors.container.copy(alpha = 0.7f))
     }
     Row(
         Modifier
@@ -1188,6 +1213,11 @@ private fun CouiFallbackSearchBar(
 
 private fun BackdropSupportsChip(backdrop: CouiBackdrop?): Boolean =
     backdrop != null
+
+private fun glassLog(msg: String) {
+    Log.i("GameMaleGlass", msg)
+    Diag.log("glass", msg)
+}
 
 @Composable
 fun Txt(
@@ -5723,22 +5753,21 @@ private fun CouiComposerBar(
     val shape = RoundedCornerShape(24.dp)
     val hint = colors.onSurface.copy(alpha = if (dark) 0.30f else 0.26f)
     val canSend = value.isNotBlank()
-    val field = if (glassAllowed() && backdrop != null) {
+    val composerGlass = glassAllowed() && backdrop != null
+    LaunchedEffect(composerGlass) {
+        glassLog("composer fallback glass=" + composerGlass + " backdrop=" + (backdrop != null))
+    }
+    val field = if (composerGlass) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
             shape = { shape },
             effects = { blur(CapsuleBlurPx) },
             onDrawSurface = {
-                drawRect(if (dark) Color(0x99262626) else Color(0x66F5F5F5))
+                drawRect(colors.container.copy(alpha = if (dark) 0.22f else 0.28f))
             }
         )
     } else {
-        Modifier.background(Color(if (dark) 0xFA1E1E1E else 0xFAFAFAFA))
-    }
-    val wash = if (dark) {
-        listOf(Color.Transparent, Color(0x9919191A))
-    } else {
-        listOf(Color(0x00F0F1F2), Color(0x99F0F1F2))
+        Modifier.background(colors.container.copy(alpha = 0.45f))
     }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -5818,70 +5847,23 @@ private fun CouiMessageField(
     stateKey: Any? = Unit,
     allowEmpty: Boolean = false
 ) {
-    if (backdrop != null && floatingChromeAllowed()) {
-        val state = remember(stateKey) { TextFieldState(value) }
-        // 外部重置草稿（例如换一条帖子）时同步官方输入栏状态。
-        LaunchedEffect(state, value) {
-            if (state.text.toString() != value) state.edit { replace(0, length, value) }
-        }
-        LaunchedEffect(state) {
-            snapshotFlow { state.text.toString() }.collect { onValueChange(it) }
-        }
-        val send = rememberVectorPainter(SendUpVector)
-        val keyboard = LocalSoftwareKeyboardController.current
-        // 官方组件内部没有暴露 FocusRequester，用一个 1dp 透明聚焦输入承接首次焦点；
-        // 输入内容实时同步到官方输入栏，点一下官方输入栏后焦点也会自然交还。
-        var focusSeed by remember(stateKey) { mutableStateOf(value) }
-        val focusRequester = remember { FocusRequester() }
-        LaunchedEffect(Unit) {
-            delay(100)
-            runCatching { focusRequester.requestFocus() }
-            delay(180)
-            keyboard?.show()
-        }
-        BasicTextField(
-            value = focusSeed,
-            onValueChange = { t ->
-                focusSeed = t
-                if (state.text.toString() != t) state.edit { replace(0, length, t) }
-                onValueChange(t)
-            },
-            textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
-            cursorBrush = SolidColor(Color.Transparent),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .alpha(0f)
-                .focusRequester(focusRequester)
-        )
-        MessageInputBar(
-            modifier = Modifier.fillMaxWidth(),
-            state = state,
-            onSubmit = {
-                val t = state.text.toString().trim()
-                if (allowEmpty || t.isNotEmpty()) onSubmit(t)
-            },
-            backdrop = backdrop,
-            placeholder = placeholder,
-            primaryAction = CouiMessageInputAction(
-                icon = send,
-                contentDescription = "发送",
-                onClick = {
-                    val t = state.text.toString().trim()
-                    if (allowEmpty || t.isNotEmpty()) onSubmit(t)
-                },
-                enabled = allowEmpty || state.text.isNotBlank()
-            )
-        )
-    } else {
-        CouiComposerBar(
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = placeholder,
-            onSubmit = { onSubmit(value) },
-            backdrop = backdrop
+    LaunchedEffect(backdrop != null, placeholder, stateKey, allowEmpty) {
+        glassLog(
+            "field CouiComposerBar backdrop=" + (backdrop != null) +
+                " sdk=" + Build.VERSION.SDK_INT +
+                " allowEmpty=" + allowEmpty +
+                " placeholder=" + placeholder
         )
     }
+    // 官方输入栏会跟系统材质开关：关闭时改成不透明底，开启时底部渐变也会收到实色。
+    // 搜索、回复、评分都用自己的采样胶囊，透明度不跟那个开关走。
+    CouiComposerBar(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = placeholder,
+        onSubmit = { onSubmit(value) },
+        backdrop = backdrop
+    )
 }
 
 @Composable
@@ -6053,17 +6035,17 @@ private fun RatingChip(text: String, backdrop: CouiBackdrop?) {
             backdrop = backdrop!!,
             shape = { shape },
             effects = { blur(16.dp.toPx()) },
-            onDrawSurface = { drawRect(colors.accent.copy(alpha = if (dark) 0.22f else 0.16f)) }
+            onDrawSurface = { drawRect(colors.accent.copy(alpha = if (dark) 0.18f else 0.12f)) }
         )
     } else {
-        Modifier.background(colors.accent.copy(alpha = 0.14f))
+        Modifier.background(colors.accent.copy(alpha = 0.12f))
     }
     Box(
         Modifier
             .height(36.dp)
             .clip(shape)
             .then(glass)
-            .border(1.dp, colors.accent.copy(alpha = 0.32f), shape)
+            .border(1.dp, colors.accent.copy(alpha = 0.24f), shape)
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
