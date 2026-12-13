@@ -19,6 +19,18 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "6.6.4",
+            features = listOf(
+                "Android 13 也能按「界面风格」的设置使用背景模糊：顶栏走渐进模糊，底栏与输入栏改用等效的模糊采样，不再被强制纯色"
+            ),
+            changes = listOf(
+                "降低若干表面的垫色，模糊区域的底色更淡、更接近原图"
+            ),
+            fixes = listOf(
+                "浮动表面、投影与凝光着色器在 Android 13 上编译失败的问题：这类 `#version 300` 着色器仍只在 Android 14 以上启用"
+            )
+        ),
+        Release(
             "6.6.3",
             changes = listOf(
                 "高对比度模式下设置页的分隔线也改用浅灰，与浅色模式一致",
