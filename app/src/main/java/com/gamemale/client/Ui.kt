@@ -1474,7 +1474,6 @@ fun AppUi(
     autoStanceEnabled: Boolean = false,
     autoExchangeEnabled: Boolean = false,
     exchangePasswordSet: Boolean = false,
-    exchangePasswordValue: String = "",
     exchangeNeedsPassword: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
@@ -2329,7 +2328,6 @@ fun AppUi(
                                     autoStanceEnabled = autoStanceEnabled,
                                     autoExchangeEnabled = autoExchangeEnabled,
                                     exchangePasswordSet = exchangePasswordSet,
-                                    exchangePasswordValue = exchangePasswordValue,
                                     exchangeNeedsPassword = exchangeNeedsPassword,
                                     onSetAutoSign = onSetAutoSign,
                                     onSetAutoAward = onSetAutoAward,
@@ -7011,7 +7009,6 @@ private fun SettingsView(
                 Spacer(Modifier.height(6.dp))
                 ExchangePasswordRow(
                     saved = exchangePasswordSet,
-                    stored = exchangePasswordValue,
                     needsPassword = exchangeNeedsPassword,
                     onSave = onSaveExchangePassword
                 )
@@ -7262,55 +7259,32 @@ private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? =
 @Composable
 private fun ExchangePasswordRow(
     saved: Boolean,
-    stored: String,
     needsPassword: Boolean,
     onSave: (String) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    var reveal by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
-    // 密码被清空或换了账号，收回明文，回到星号。
-    LaunchedEffect(saved, stored) { if (!saved) reveal = false }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt("祭献密码", size = 14.sp, color = colors.onSurface)
-                if (needsPassword) {
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFDB382C))
-                    )
-                }
-            }
-            Spacer(Modifier.height(3.dp))
-            if (saved) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Txt(
-                        if (reveal) stored else "*****",
-                        size = 14.sp,
-                        color = if (reveal) colors.onSurface else colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Box(
-                        Modifier
-                            .clip(CircleShape)
-                            .clickable { reveal = !reveal }
-                            .padding(4.dp)
-                    ) {
-                        EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
-                    }
-                }
-            } else {
-                Txt("未设置", size = 13.sp, color = colors.onSurfaceVariant)
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Txt(
+                if (saved) "密码已保存，点击右侧编辑按钮修改" else "未设置祭献密码",
+                size = 13.sp,
+                color = if (saved) colors.onSurface else colors.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (needsPassword) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFDB382C))
+                )
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -7327,7 +7301,7 @@ private fun ExchangePasswordRow(
     }
     if (editing) {
         ExchangePasswordDialog(
-            initial = if (saved) stored else "",
+            hasSaved = saved,
             onDismiss = { editing = false },
             onConfirm = { value ->
                 onSave(value)
@@ -7373,7 +7347,7 @@ private fun EyeGlyph(open: Boolean, tint: Color) {
 /** COUI 输入型确认弹窗：标题 + 下划线输入框 + 保存/取消。 */
 @Composable
 private fun ExchangePasswordDialog(
-    initial: String,
+    hasSaved: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
@@ -7383,11 +7357,18 @@ private fun ExchangePasswordDialog(
     val material = if (Build.VERSION.SDK_INT >= 33 && windowBackdrop != null) {
         CouiDialogDefaults.material(dark)
     } else null
-    var text by remember { mutableStateOf(initial) }
+    var text by remember { mutableStateOf("") }
     var reveal by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // 弹窗里的输入框固定从空开始；autoFocus 会请求焦点，这里再补一次键盘，
+    // 避免独立窗口首帧焦点还没落定就拉起键盘失败。
+    LaunchedEffect(Unit) {
+        delay(140)
+        keyboard?.show()
+    }
     com.itos.coui.dialog.Dialog(
         onDismissRequest = onDismiss,
-        title = if (initial.isEmpty()) "设置祭献密码" else "修改祭献密码",
+        title = if (hasSaved) "修改祭献密码" else "设置祭献密码",
         dark = dark,
         backdrop = windowBackdrop,
         material = material,
@@ -7399,6 +7380,9 @@ private fun ExchangePasswordDialog(
             colors = CouiDialogDefaults.primaryActionColors(colors.accent)
         ),
         dismissAction = CouiDialogAction(text = "取消", onClick = onDismiss),
+        neutralAction = if (hasSaved) {
+            CouiDialogAction(text = "清除密码", onClick = { onConfirm("") })
+        } else null,
         content = {
             Column(
                 Modifier
@@ -7411,7 +7395,7 @@ private fun ExchangePasswordDialog(
                     onValueChange = { text = it },
                     autoFocus = true,
                     clearable = false,
-                    placeholder = "当前账号的祭献密码",
+                    placeholder = "输入新密码",
                     visualTransformation = if (reveal) VisualTransformation.None
                         else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(

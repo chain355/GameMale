@@ -698,7 +698,6 @@ class MainActivity : ComponentActivity() {
                         autoExchangeEnabled = on
                         prefs.edit().putBoolean("autoExchangeEnabled", on).apply()
                     },
-                    exchangePasswordValue = exchangePasswordValue,
                     exchangeNeedsPassword = exchangeNeedsPassword,
                     onSaveExchangePassword = { text ->
                         ExchangeSecret.put(this, currentAccountId, text)
