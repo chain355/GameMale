@@ -6946,15 +6946,20 @@ private fun SettingsView(
         }
     }
 
-    /** 卡片内行与行之间的极细分隔线。 */
+    /** 卡片内行与行之间的极细分隔线：深色用主题描边，浅色统一压成浅灰。 */
     @Composable
     fun itemSplit() {
+        val line = if (colors.onSurface.luminance() > 0.5f) {
+            colors.outlineVariant.copy(alpha = 0.55f)
+        } else {
+            LightDivider
+        }
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(vertical = 2.dp)
                 .height(0.6.dp)
-                .background(colors.outlineVariant.copy(alpha = 0.55f))
+                .background(line)
         )
     }
     LazyColumn(
@@ -6999,7 +7004,7 @@ private fun SettingsView(
                     Spacer(Modifier.width(8.dp))
                     IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
                 }
-                Spacer(Modifier.height(6.dp))
+                itemSplit()
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -7037,7 +7042,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoSign,
                     onLink = onOpenSign
                 )
-                Spacer(Modifier.height(4.dp))
+                itemSplit()
                 AutoTaskRow(
                     title = "自动抽卡",
                     desc = "每日首次启动时自动抽卡",
@@ -7046,7 +7051,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoAward,
                     onLink = onOpenAward
                 )
-                Spacer(Modifier.height(4.dp))
+                itemSplit()
                 AutoTaskRow(
                     title = "自动访问空间",
                     desc = "每日首次启动时访问 3 个用户空间",
@@ -7055,7 +7060,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoSpace,
                     onLink = onOpenSpace
                 )
-                Spacer(Modifier.height(4.dp))
+                itemSplit()
                 AutoTaskRow(
                     title = "自动打招呼",
                     desc = "每日首次启动时给 3 位用户打招呼",
@@ -7064,7 +7069,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoPoke,
                     onLink = onOpenPoke
                 )
-                Spacer(Modifier.height(4.dp))
+                itemSplit()
                 AutoTaskRow(
                     title = "自动表态日志",
                     desc = "每日首次启动时给 10 篇日志表态",
@@ -7073,7 +7078,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoStance,
                     onLink = onOpenStance
                 )
-                Spacer(Modifier.height(4.dp))
+                itemSplit()
                 AutoTaskRow(
                     title = "自动祭献",
                     desc = "抽卡和表态之后，将血液兑换为旅程",
@@ -7335,6 +7340,9 @@ private fun SettingsView(
         )
     }
 }
+
+/** 设置页浅色模式的分隔线：固定浅灰，不跟着强调色走，避免在白底上太显眼。 */
+private val LightDivider = Color(0xFFE6E7EA)
 
 /** 设置页的「标题 + 说明 + 原生开关」行，整行可点。 */
 @Composable
