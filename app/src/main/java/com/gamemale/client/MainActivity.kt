@@ -243,6 +243,12 @@ class MainActivity : ComponentActivity() {
     private var exchangePasswordSet: Boolean
         get() = settingsVm.exchangePasswordSet
         set(value) { settingsVm.exchangePasswordSet = value }
+    private var exchangePasswordValue: String
+        get() = settingsVm.exchangePasswordValue
+        set(value) { settingsVm.exchangePasswordValue = value }
+    private var exchangeNeedsPassword: Boolean
+        get() = settingsVm.exchangeNeedsPassword
+        set(value) { settingsVm.exchangeNeedsPassword = value }
     private var cacheMb: Int
         get() = settingsVm.cacheMb
         set(value) { settingsVm.cacheMb = value }
@@ -397,6 +403,7 @@ class MainActivity : ComponentActivity() {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull().orEmpty()
         loadAutoTaskPrefs(prefs)
+        refreshExchangeState()
         watchLater = WatchStore.load(this)
         blockedWords = ContentPrefs.loadBlocked(this)
         watchWords = ContentPrefs.loadWatch(this)
@@ -691,9 +698,11 @@ class MainActivity : ComponentActivity() {
                         autoExchangeEnabled = on
                         prefs.edit().putBoolean("autoExchangeEnabled", on).apply()
                     },
+                    exchangePasswordValue = exchangePasswordValue,
+                    exchangeNeedsPassword = exchangeNeedsPassword,
                     onSaveExchangePassword = { text ->
-                        SecretStore.put(this, "exchange", text.trim())
-                        exchangePasswordSet = SecretStore.has(this, "exchange")
+                        ExchangeSecret.put(this, currentAccountId, text)
+                        refreshExchangeState()
                     },
                     historySelecting = historySelecting,
                     onHistorySelecting = { historySelecting = it },
@@ -2268,7 +2277,18 @@ class MainActivity : ComponentActivity() {
         autoPokeEnabled = prefs.getBoolean("autoPokeEnabled", false)
         autoStanceEnabled = prefs.getBoolean("autoStanceEnabled", false)
         autoExchangeEnabled = prefs.getBoolean("autoExchangeEnabled", false)
-        exchangePasswordSet = SecretStore.has(this, "exchange")
+    }
+
+    /** 读取当前账号的祭献密码状态：是否已保存、明文（仅内存）、是否需要提示补填。 */
+    private fun refreshExchangeState() {
+        val uid = currentAccountId
+        ExchangeSecret.migrate(this, uid)
+        val value = ExchangeSecret.get(this, uid).orEmpty()
+        exchangePasswordSet = value.isNotEmpty()
+        exchangePasswordValue = value
+        exchangeNeedsPassword = ExchangeSecret.needsPassword(this, uid)
+        Diag.log("secret", "exchange uid=" + (uid ?: "-") + " set=" + exchangePasswordSet +
+            " need=" + exchangeNeedsPassword)
     }
 
     /**
@@ -3674,7 +3694,7 @@ class MainActivity : ComponentActivity() {
         }
 
         fun startExchange() {
-            val password = SecretStore.get(this@MainActivity, "exchange")
+            val password = ExchangeSecret.get(this@MainActivity, currentAccountId)
             if (password.isNullOrBlank()) {
                 Diag.log("daily", "exchange password missing")
                 markExchange(false, 0, "未设置祭献密码")
@@ -5193,6 +5213,8 @@ class MainActivity : ComponentActivity() {
             if (acc.avatar.isNotBlank()) avatarUrl = acc.avatar
             loggedIn = true
             persistLoginState()
+            // 密码跟着账号走：切过来就按新账号重新读一次，旧密码已在上次保存时绑定到旧账号。
+            refreshExchangeState()
             homeWarmed = false
             homeAlt = false
             reload()

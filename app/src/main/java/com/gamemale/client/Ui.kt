@@ -57,6 +57,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -157,6 +158,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
@@ -269,6 +271,9 @@ import com.itos.coui.button.Button as CouiButton
 import com.itos.coui.button.CouiButtonColors
 import com.itos.coui.button.CouiButtonDefaults
 import com.itos.coui.button.CouiButtonStyle
+import com.itos.coui.icon.Icon as CouiIcon
+import com.itos.coui.text.CouiTextKind
+import com.itos.coui.text.Text as CouiText
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.chip.ChipTab
 import com.itos.coui.chip.CouiChipTabDefaults
@@ -756,11 +761,12 @@ private val HistoryVector: ImageVector by lazy {
 
 @Composable
 private fun IconImg(image: ImageVector, size: Dp, tint: Color) {
-    Image(
-        painter = rememberVectorPainter(image),
-        contentDescription = null,
+    // 17.0.1 起 COUI 提供公开 Icon 组件，着色、固有尺寸兜底都交给官方实现。
+    CouiIcon(
         modifier = Modifier.size(size),
-        colorFilter = ColorFilter.tint(tint)
+        imageVector = image,
+        contentDescription = null,
+        tint = tint
     )
 }
 
@@ -1468,6 +1474,8 @@ fun AppUi(
     autoStanceEnabled: Boolean = false,
     autoExchangeEnabled: Boolean = false,
     exchangePasswordSet: Boolean = false,
+    exchangePasswordValue: String = "",
+    exchangeNeedsPassword: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
     onSetAutoSpace: (Boolean) -> Unit = {},
@@ -1778,33 +1786,46 @@ fun AppUi(
                     CouiNavigationItem("收藏", StarVector, StarVector),
                     CouiNavigationItem("记录", HistoryVector, HistoryVector)
                 )
-                CouiNavigationBar(
-                    modifier = Modifier.widenCouiNavCapsule(items.size),
-                    backdrop = contentBackdrop,
-                    items = items,
-                    selectedIndex = rootPager.currentPage.coerceIn(0, 3),
-                    unselectedColor = colors.onSurface.copy(alpha = 0.52f),
-                    rightAction = CouiNavigationBarAction(
-                        icon = CouiIcons.Outlined.Search,
-                        contentDescription = "搜索",
-                        onClick = {
-                            searchOpen = true
-                            onOpenSearch()
+                // 手势观察层必须包住原生导航条：6.3.3 恢复单栏时漏掉这层，
+                // 结果原生 onSelection 还能切页，但单击回顶/双击刷新/长按已读全部收不到。
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .couiHomeNavObserver(
+                            relay = navRelay,
+                            currentPage = { rootPager.settledPage },
+                            onTap = handleTap,
+                            onLongPress = handleLongPress
+                        )
+                ) {
+                    CouiNavigationBar(
+                        modifier = Modifier.widenCouiNavCapsule(items.size),
+                        backdrop = contentBackdrop,
+                        items = items,
+                        selectedIndex = rootPager.currentPage.coerceIn(0, 3),
+                        unselectedColor = colors.onSurface.copy(alpha = 0.52f),
+                        rightAction = CouiNavigationBarAction(
+                            icon = CouiIcons.Outlined.Search,
+                            contentDescription = "搜索",
+                            onClick = {
+                                searchOpen = true
+                                onOpenSearch()
+                            }
+                        ),
+                        onSelection = { idx ->
+                            val tracked = navRelay.tracking
+                            val isLong = navRelay.onNativeSelection(android.os.SystemClock.uptimeMillis(), idx) && idx <= 1
+                            Diag.log("nav", "native selection idx=" + idx + " tracked=" + tracked +
+                                " moved=" + navRelay.moved + " long=" + isLong)
+                            when {
+                                isLong -> handleLongPress(idx)
+                                !tracked || !navRelay.moved -> handleTap(idx)
+                            }
+                            // 长按只执行全部已读，不额外切页；普通点按/拖拽保持原生切换。
+                            if (!isLong && idx != rootPager.settledPage) switchTab(idx)
                         }
-                    ),
-                    onSelection = { idx ->
-                        val tracked = navRelay.tracking
-                        val isLong = navRelay.onNativeSelection(android.os.SystemClock.uptimeMillis(), idx) && idx <= 1
-                        Diag.log("nav", "native selection idx=" + idx + " tracked=" + tracked +
-                            " moved=" + navRelay.moved + " long=" + isLong)
-                        when {
-                            isLong -> handleLongPress(idx)
-                            !tracked || !navRelay.moved -> handleTap(idx)
-                        }
-                        // 长按只执行全部已读，不额外切页；普通点按/拖拽保持原生切换。
-                        if (!isLong && idx != rootPager.settledPage) switchTab(idx)
-                    }
-                )
+                    )
+                }
             } else {
                 // 低版本或经典纯色没有三主体混合材质，保留同尺寸导航骨架与点按/长按契约。
                 Row(
@@ -2308,6 +2329,8 @@ fun AppUi(
                                     autoStanceEnabled = autoStanceEnabled,
                                     autoExchangeEnabled = autoExchangeEnabled,
                                     exchangePasswordSet = exchangePasswordSet,
+                                    exchangePasswordValue = exchangePasswordValue,
+                                    exchangeNeedsPassword = exchangeNeedsPassword,
                                     onSetAutoSign = onSetAutoSign,
                                     onSetAutoAward = onSetAutoAward,
                                     onSetAutoSpace = onSetAutoSpace,
@@ -2973,23 +2996,30 @@ private fun CouiCapsuleButton(
             }
         }
     } else Modifier
+    val buttonColors = actionColors ?: if (primary) {
+        CouiButtonDefaults.primaryColors(colors.accent)
+    } else {
+        CouiButtonDefaults.secondaryColors(dark)
+    }
     CouiButton(
         modifier = modifier
             .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
             .then(gestureGuard),
-        text = text,
         onClick = onClick,
         enabled = enabled,
         backdrop = null,
         dark = dark,
         style = if (primary) CouiButtonStyle.Primary else CouiButtonStyle.Secondary,
         themeTint = colors.accent,
-        colors = actionColors ?: if (primary) {
-            CouiButtonDefaults.primaryColors(colors.accent)
-        } else {
-            CouiButtonDefaults.secondaryColors(dark)
-        }
-    )
+        colors = buttonColors
+    ) {
+        // 17.0.1 起 Button(text = ...) 已弃用，改走尾随内容槽，排版仍用官方 Button 文本规格。
+        CouiText(
+            text = text,
+            kind = CouiTextKind.Button,
+            color = if (enabled) buttonColors.content else buttonColors.disabledContent
+        )
+    }
 }
 
 
@@ -6125,7 +6155,6 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
         val view = LocalView.current
         val density = LocalDensity.current
         var statusTopPx by remember { mutableIntStateOf(imageStatusTopPx) }
-        val statusTopDp = with(density) { statusTopPx.toDp() }
         DisposableEffect(view) {
             val window = (view.parent as? DialogWindowProvider)?.window
             val actualTop = window?.decorView?.let {
@@ -6141,31 +6170,27 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                 controller?.show(WindowInsetsCompat.Type.statusBars())
             }
         }
-        // 顶栏只能采样它后面的黑色底，不能采到自己的材质。
+        // 顶栏直接采样图片本层：渐变模糊取自画面，不再垫一层黑色底。
         val topBackdrop = rememberCouiBackdrop()
         Box(Modifier.fillMaxSize().background(Color.Black).clipToBounds()) {
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .background(Color.Black)
-                    .couiBackdrop(topBackdrop)
-            )
-            androidx.compose.foundation.pager.HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize(),
-                beyondViewportPageCount = 1
-            ) { page ->
-                ZoomableImage(
-                    url = list[page],
-                    st = remember(page) { zstates.getOrPut(page) { ZState() } },
-                    onClose = onClose,
-                    onSwipeOut = { dir ->
-                        val target = page + dir
-                        if (target in list.indices) {
-                            scope.launch { pagerState.animateScrollToPage(target) }
+            Box(Modifier.matchParentSize().couiBackdrop(topBackdrop)) {
+                androidx.compose.foundation.pager.HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    beyondViewportPageCount = 1
+                ) { page ->
+                    ZoomableImage(
+                        url = list[page],
+                        st = remember(page) { zstates.getOrPut(page) { ZState() } },
+                        onClose = onClose,
+                        onSwipeOut = { dir ->
+                            val target = page + dir
+                            if (target in list.indices) {
+                                scope.launch { pagerState.animateScrollToPage(target) }
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
 
             // 底部页标：圆点，当前页更大
@@ -6193,36 +6218,36 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                 }
             }
 
-            // 与帖子详情同款 COUI 原生顶栏；看图器固定黑色材质，不跟随页面深浅。
-            // 状态栏收起后仍保留同等高度的黑色边距，按钮和标题不会贴到屏幕顶端。
-            Box(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .background(Color.Black)
-            ) {
-                CouiTopAppBar(
-                    modifier = Modifier.fillMaxWidth().padding(top = statusTopDp),
-                    backdrop = topBackdrop,
-                    dark = true,
-                    colors = CouiTopAppBarDefaults.colors(dark = true),
-                    windowInsets = WindowInsets(0, 0, 0, 0),
-                    title = {
-                        Txt(
-                            if (list.size > 1) "${pagerState.currentPage + 1} / ${list.size}" else "图片查看",
-                            size = 17.sp,
-                            weight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1
-                        )
-                    },
-                    navigationIcon = {
-                        CouiTopAppBarButton(onClick = onClose) {
-                            IconImg(CouiIcons.Filled.Back, 20.dp, Color.White)
-                        }
+            // 与帖子详情同款 COUI 原生顶栏，材质交给原厂渐变模糊：顶部按图片色淡淡压暗，
+            // 越往下越透，不再用整块黑底。状态栏已隐藏，把真实状态栏高度作为顶栏自身 inset，
+            // 模糊背景一并盖住这条留白，按钮和标题也不会贴到屏幕顶端。
+            CouiTopAppBar(
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                backdrop = topBackdrop,
+                dark = true,
+                colors = CouiTopAppBarDefaults.colors(
+                    backgroundColor = Color.Black.copy(alpha = 0.34f),
+                    titleColor = Color.White,
+                    navigationIconColor = Color.White,
+                    actionIconColor = Color.White,
+                    dark = true
+                ),
+                windowInsets = WindowInsets(0, statusTopPx, 0, 0),
+                title = {
+                    Txt(
+                        if (list.size > 1) "${pagerState.currentPage + 1} / ${list.size}" else "图片查看",
+                        size = 17.sp,
+                        weight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                },
+                navigationIcon = {
+                    CouiTopAppBarButton(onClick = onClose) {
+                        IconImg(CouiIcons.Filled.Back, 20.dp, Color.White)
                     }
-                )
-            }
+                }
+            )
         }
     }
 }
@@ -6772,6 +6797,8 @@ private fun SettingsView(
     autoStanceEnabled: Boolean = false,
     autoExchangeEnabled: Boolean = false,
     exchangePasswordSet: Boolean = false,
+    exchangePasswordValue: String = "",
+    exchangeNeedsPassword: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
     onSetAutoSpace: (Boolean) -> Unit = {},
@@ -6978,10 +7005,16 @@ private fun SettingsView(
                     link = "手动祭献",
                     checked = autoExchangeEnabled,
                     onCheckedChange = onSetAutoExchange,
-                    onLink = onOpenExchange
+                    onLink = onOpenExchange,
+                    alert = exchangeNeedsPassword
                 )
                 Spacer(Modifier.height(6.dp))
-                ExchangePasswordRow(exchangePasswordSet, onSaveExchangePassword)
+                ExchangePasswordRow(
+                    saved = exchangePasswordSet,
+                    stored = exchangePasswordValue,
+                    needsPassword = exchangeNeedsPassword,
+                    onSave = onSaveExchangePassword
+                )
                 Spacer(Modifier.height(6.dp))
                 Txt(
                     "仅在登录后执行，手动入口会用浏览器打开对应页面。祭献密码用系统密钥加密后只保存在本机。",
@@ -7227,54 +7260,188 @@ private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? =
 }
 
 @Composable
-private fun ExchangePasswordRow(saved: Boolean, onSave: (String) -> Unit) {
+private fun ExchangePasswordRow(
+    saved: Boolean,
+    stored: String,
+    needsPassword: Boolean,
+    onSave: (String) -> Unit
+) {
     val colors = CouiTheme.colorScheme
-    var text by remember { mutableStateOf("") }
-    var hint by remember { mutableStateOf(if (saved) "已本地加密保存，留空可清除" else "未设置") }
+    var reveal by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    // 密码被清空或换了账号，收回明文，回到星号。
+    LaunchedEffect(saved, stored) { if (!saved) reveal = false }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Txt("祭献密码", size = 14.sp, color = colors.onSurface)
-            Spacer(Modifier.height(2.dp))
-            BasicTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(color = colors.onSurface, fontSize = 14.sp),
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = {
-                    onSave(text)
-                    hint = if (text.isNotEmpty()) "已本地加密保存，留空可清除" else "已清除"
-                    text = ""
-                }),
-                modifier = Modifier.fillMaxWidth(),
-                decorationBox = { inner ->
-                    Box {
-                        if (text.isEmpty()) Txt(hint, size = 13.sp, color = colors.onSurfaceVariant)
-                        inner()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt("祭献密码", size = 14.sp, color = colors.onSurface)
+                if (needsPassword) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFDB382C))
+                    )
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            if (saved) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(
+                        if (reveal) stored else "*****",
+                        size = 14.sp,
+                        color = if (reveal) colors.onSurface else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable { reveal = !reveal }
+                            .padding(4.dp)
+                    ) {
+                        EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
                     }
                 }
-            )
+            } else {
+                Txt("未设置", size = 13.sp, color = colors.onSurfaceVariant)
+            }
         }
         Spacer(Modifier.width(12.dp))
         Txt(
-            "保存",
+            if (saved) "编辑" else "保存",
             size = 12.sp,
             weight = FontWeight.SemiBold,
             color = colors.accent,
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .clickable {
-                    onSave(text)
-                    hint = if (text.isNotEmpty()) "已本地加密保存，留空可清除" else "已清除"
-                    text = ""
-                }
+                .clickable { editing = true }
                 .padding(vertical = 2.dp)
         )
     }
+    if (editing) {
+        ExchangePasswordDialog(
+            initial = if (saved) stored else "",
+            onDismiss = { editing = false },
+            onConfirm = { value ->
+                onSave(value)
+                editing = false
+            }
+        )
+    }
+}
+
+/** 眼睛图标：开着画瞳孔，闭着加一道斜杠。 */
+@Composable
+private fun EyeGlyph(open: Boolean, tint: Color) {
+    Canvas(Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val line = 1.3.dp.toPx()
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = line,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            join = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+        val almond = Path().apply {
+            moveTo(w * 0.08f, h * 0.5f)
+            cubicTo(w * 0.30f, h * 0.19f, w * 0.70f, h * 0.19f, w * 0.92f, h * 0.5f)
+            cubicTo(w * 0.70f, h * 0.81f, w * 0.30f, h * 0.81f, w * 0.08f, h * 0.5f)
+            close()
+        }
+        drawPath(almond, tint, style = stroke)
+        if (open) {
+            drawCircle(tint, radius = w * 0.11f, center = Offset(w * 0.5f, h * 0.5f))
+        } else {
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.16f, h * 0.84f),
+                end = Offset(w * 0.84f, h * 0.16f),
+                strokeWidth = line,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round
+            )
+        }
+    }
+}
+
+/** COUI 输入型确认弹窗：标题 + 下划线输入框 + 保存/取消。 */
+@Composable
+private fun ExchangePasswordDialog(
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (Build.VERSION.SDK_INT >= 33 && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    var text by remember { mutableStateOf(initial) }
+    var reveal by remember { mutableStateOf(false) }
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = onDismiss,
+        title = if (initial.isEmpty()) "设置祭献密码" else "修改祭献密码",
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+        confirmAction = CouiDialogAction(
+            text = "保存",
+            onClick = { onConfirm(text.trim()) },
+            enabled = text.isNotBlank(),
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+        ),
+        dismissAction = CouiDialogAction(text = "取消", onClick = onDismiss),
+        content = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
+            ) {
+                UnderlinedTextField(
+                    modifier = Modifier.fillMaxWidth(),
+                    value = text,
+                    onValueChange = { text = it },
+                    autoFocus = true,
+                    clearable = false,
+                    placeholder = "当前账号的祭献密码",
+                    visualTransformation = if (reveal) VisualTransformation.None
+                        else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (text.isNotBlank()) onConfirm(text.trim())
+                    }),
+                    trailing = {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .clickable { reveal = !reveal }
+                                .padding(4.dp)
+                        ) {
+                            EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
+                        }
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+                Txt(
+                    "密码与当前账号绑定，只加密保存在本机；切换账号后需要为新账号重新填写。",
+                    size = 11.sp,
+                    color = colors.onSurfaceVariant,
+                    lineHeight = 1.5f
+                )
+            }
+        }
+    )
 }
 
 @Composable
@@ -7284,7 +7451,8 @@ private fun AutoTaskRow(
     link: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    onLink: () -> Unit
+    onLink: () -> Unit,
+    alert: Boolean = false
 ) {
     val colors = CouiTheme.colorScheme
     Row(
@@ -7296,7 +7464,18 @@ private fun AutoTaskRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Txt(title, size = 14.sp, color = colors.onSurface)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(title, size = 14.sp, color = colors.onSurface)
+                if (alert) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFDB382C))
+                    )
+                }
+            }
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(

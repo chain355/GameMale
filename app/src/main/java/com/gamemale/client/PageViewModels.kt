@@ -218,6 +218,10 @@ class SettingsViewModel : ViewModel() {
     var autoStanceEnabled by mutableStateOf(false)
     var autoExchangeEnabled by mutableStateOf(false)
     var exchangePasswordSet by mutableStateOf(false)
+    /** 当前账号已保存的密码明文，只在设置页内存里保留，用于“显示密码” */
+    var exchangePasswordValue by mutableStateOf("")
+    /** 刚切换到的账号还没有自己的密码，设置项右侧点红点 */
+    var exchangeNeedsPassword by mutableStateOf(false)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)
     var cacheCount by mutableStateOf(0)
