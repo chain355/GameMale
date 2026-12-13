@@ -126,7 +126,9 @@ class AppNavigation(
         arrivalRoute = null
         val current = stack()
         if (current.size <= 1) return null
-        current.removeLast()
+        // 不能写 removeLast()：compileSdk 37 会解析到 Java 21 的 List.removeLast，
+        // Android 13 及以下没有这个方法，返回键/侧滑一下就 NoSuchMethodError 闪退。
+        current.removeAt(current.size - 1)
         return current.last() as AppRoute
     }
 

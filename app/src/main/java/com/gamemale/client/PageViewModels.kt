@@ -209,7 +209,6 @@ class SettingsViewModel : ViewModel() {
     /** 0 跟随系统 / 1 深色 / 2 浅色 */
     var themeMode by mutableStateOf(0)
     var fontScale by mutableStateOf(1f)
-    var blurBg by mutableStateOf(true)
     /** 每日首次启动自动签到 / 自动抽卡 / 自动打招呼 / 自动表态日志，由设置页开关控制。 */
     var autoSignEnabled by mutableStateOf(false)
     var autoAwardEnabled by mutableStateOf(false)
@@ -222,6 +221,10 @@ class SettingsViewModel : ViewModel() {
     var exchangePasswordValue by mutableStateOf("")
     /** 刚切换到的账号还没有自己的密码，设置项右侧点红点 */
     var exchangeNeedsPassword by mutableStateOf(false)
+    /** 深色下保持高对比（接近纯黑底）；关闭后改用 Material 深灰中性色阶 */
+    var highContrast by mutableStateOf(true)
+    /** 磨砂采样开关；低版本系统强制关闭，避免 RenderEffect 采样崩在 native */
+    var blurBg by mutableStateOf(true)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)
     var cacheCount by mutableStateOf(0)

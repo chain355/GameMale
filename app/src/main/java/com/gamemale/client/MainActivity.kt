@@ -27,6 +27,7 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -369,7 +370,28 @@ class MainActivity : ComponentActivity() {
             android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         themeMode = prefs.getInt("themeMode", if (prefs.getBoolean("dark", systemDark)) 1 else 2)
-        blurBg = prefs.getBoolean("blurBg", true)
+        // 初次安装记下系统版本，并据此决定默认外观：Android 14 以下的 RenderEffect
+        // 渐进模糊要过离屏采样，MIUI 上会偶发崩在 native 层，默认直接给经典纯色。
+        val freshInstall = !prefs.contains("installedSdk")
+        if (freshInstall) {
+            prefs.edit()
+                .putInt("installedSdk", Build.VERSION.SDK_INT)
+                .putBoolean("blurBg", Build.VERSION.SDK_INT >= 34)
+                .commit()
+        }
+        val canBlur = Build.VERSION.SDK_INT >= 34
+        blurBg = canBlur && prefs.getBoolean("blurBg", true)
+        if (!canBlur && prefs.getBoolean("blurBg", true)) {
+            prefs.edit().putBoolean("blurBg", false).commit()
+        }
+        if (freshInstall) {
+            Diag.log(
+                "app",
+                "初次安装 api=" + Build.VERSION.SDK_INT + " blur=" + blurBg +
+                    "（低版本默认经典纯色）"
+            )
+        }
+        highContrast = prefs.getBoolean("highContrast", true)
         darkMode = when (themeMode) {
             1 -> true
             2 -> false
@@ -447,7 +469,12 @@ class MainActivity : ComponentActivity() {
                     load(ANIME_URL)
                 }
             }
-            CouiTheme(darkTheme = darkMode, colorScheme = rememberScheme(darkMode)) {
+            CouiTheme(
+                darkTheme = darkMode,
+                colorScheme = rememberScheme(darkMode, highContrast)
+            ) {
+                // 关掉磨砂时整棵界面退回半透明纯色，弹窗/悬浮件都不再申请模糊采样
+                CompositionLocalProvider(LocalGlassEnabled provides blurBg) {
                 AppUi(
                     nav = navigation,
                     forumPage = forumPage,
@@ -667,6 +694,12 @@ class MainActivity : ComponentActivity() {
                         blurBg = it
                         prefs.edit().putBoolean("blurBg", it).commit()
                     },
+                    highContrast = highContrast,
+                    onSetHighContrast = {
+                        highContrast = it
+                        prefs.edit().putBoolean("highContrast", it).commit()
+                        applyStatusBar()
+                    },
                     autoSignEnabled = autoSignEnabled,
                     autoAwardEnabled = autoAwardEnabled,
                     autoSpaceEnabled = autoSpaceEnabled,
@@ -769,6 +802,7 @@ class MainActivity : ComponentActivity() {
                     onDismissFirstRunNotice = { dismissFirstRunNotice() },
                     appVersion = appVersionName
                 )
+                }
             }
         }
         setContentView(root)
@@ -819,12 +853,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 闪退面板就是同一个 Activity 的另一种内容：onCreate 提前返回时
+        // fetcher 没初始化过，这里绝不能再碰它，否则面板一显示就二次闪退。
+        if (!::fetcher.isInitialized) return
         runDailyTasks()
         fetcher.attach(browserHost)
         fetcher.keepRunning()
     }
 
     override fun onPause() {
+        if (!::fetcher.isInitialized) {
+            super.onPause()
+            return
+        }
         // 不主动暂停 WebView：切后台时保持当前加载继续跑
         fetcher.keepRunning()
         // 退到后台再写一遍浏览记录：万一记录那一次落盘被打断，重启后还能找回来
@@ -2449,7 +2490,11 @@ class MainActivity : ComponentActivity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         root.addView(android.widget.TextView(this).apply {
-            setText("已暂停加载应用数据，先处理这次闪退。日志会保留，导出后不会自动删除。")
+            val exported = CrashExport.lastPath(this@MainActivity)
+            setText(
+                if (exported != null) "已暂停加载应用数据，先处理这次闪退。日志已自动保存到 $exported，可直接取走。"
+                else "已暂停加载应用数据，先处理这次闪退。日志会保留，可保存到下载目录或直接分享。"
+            )
             textSize = 13f
             setTextColor(subColor)
             setPadding(0, dp(6f), 0, dp(14f))
@@ -2489,8 +2534,8 @@ class MainActivity : ComponentActivity() {
         row1.addView(pill("分享日志", accent, accentText, filled = true) {
             runCatching { shareCrash(report) }
         }, weight(1f, right = dp(6f)))
-        row1.addView(pill("导出文件", cardColor, accent, filled = false) {
-            exportCrash(text)
+        row1.addView(pill("保存到下载", cardColor, accent, filled = false) {
+            saveCrashToDownload(text)
         }, weight(1f, left = dp(6f)))
         root.addView(row1)
 
@@ -2534,6 +2579,13 @@ class MainActivity : ComponentActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivity(Intent.createChooser(i, "分享闪退日志"))
+    }
+
+    /** 直接写系统下载目录；不弹 SAF，MIUI 上这条路径不需要任何权限。 */
+    private fun saveCrashToDownload(text: String) {
+        val path = CrashExport.save(this, text)
+        CrashExport.rememberPath(this, path)
+        toast(if (path != null) "已保存到 $path" else "保存失败，可以改用分享")
     }
 
     private var crashExportText: String? = null
@@ -2941,6 +2993,9 @@ class MainActivity : ComponentActivity() {
     private var blurBg: Boolean
         get() = settingsVm.blurBg
         set(value) { settingsVm.blurBg = value }
+    private var highContrast: Boolean
+        get() = settingsVm.highContrast
+        set(value) { settingsVm.highContrast = value }
     private var currentAccountId: String?
         get() = accountVm.currentAccountId
         set(value) { accountVm.currentAccountId = value }

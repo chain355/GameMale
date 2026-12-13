@@ -1467,6 +1467,8 @@ fun AppUi(
     fontScale: Float = 1f,
     blurBg: Boolean = true,
     onSetBlurBg: (Boolean) -> Unit = {},
+    highContrast: Boolean = true,
+    onSetHighContrast: (Boolean) -> Unit = {},
     autoSignEnabled: Boolean = false,
     autoAwardEnabled: Boolean = false,
     autoSpaceEnabled: Boolean = false,
@@ -1711,8 +1713,16 @@ fun AppUi(
         topMenuOpen = false
         settingsMenuHost.state = null
     }
+    // 关掉磨砂（或系统低于 Android 14）时不把整窗录进离屏层：采样源直接不挂，
+    // 菜单/弹窗自动退回纯色底，避免低版本 ROM 上的离屏合成崩在 native 层。
+    val windowGlass = blurBg && Build.VERSION.SDK_INT >= 34
     ProvideCouiMenuBackdrop { windowBackdropModifier ->
-    Box(Modifier.fillMaxSize().then(windowBackdropModifier).background(colors.background)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(if (windowGlass) windowBackdropModifier else Modifier)
+            .background(colors.background)
+    ) {
         val barH = WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + 56.dp
         // 列表页让内容从顶栏下方穿过，顶栏才能采到模糊源
         CompositionLocalProvider(
@@ -2321,6 +2331,8 @@ fun AppUi(
                                     onSetFontScale = onSetFontScale,
                                     blurBg = blurBg,
                                     onSetBlurBg = onSetBlurBg,
+                                    highContrast = highContrast,
+                                    onSetHighContrast = onSetHighContrast,
                                     autoSignEnabled = autoSignEnabled,
                                     autoAwardEnabled = autoAwardEnabled,
                                     autoSpaceEnabled = autoSpaceEnabled,
@@ -2923,7 +2935,7 @@ private fun CouiCircleButton(
     val dark = colors.onSurface.luminance() > 0.5f
     val glass = if (containerColor != null) {
         Modifier.background(containerColor)
-    } else if (Build.VERSION.SDK_INT >= 33 && backdrop != null) {
+    } else if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -3087,7 +3099,7 @@ private fun CouiInfoDialog(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val windowBackdrop = rememberCouiWindowBackdrop()
-    val material = if (Build.VERSION.SDK_INT >= 33 && windowBackdrop != null) {
+    val material = if (glassAllowed() && windowBackdrop != null) {
         CouiDialogDefaults.material(dark)
     } else null
     com.itos.coui.dialog.Dialog(
@@ -3129,7 +3141,7 @@ private fun CouiConfirmDialog(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val windowBackdrop = rememberCouiWindowBackdrop()
-    val material = if (Build.VERSION.SDK_INT >= 33 && windowBackdrop != null) {
+    val material = if (glassAllowed() && windowBackdrop != null) {
         CouiDialogDefaults.material(dark)
     } else null
     com.itos.coui.dialog.Dialog(
@@ -5537,7 +5549,7 @@ private fun CouiComposerBar(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val shape = RoundedCornerShape(26.dp)
-    val glass = if (Build.VERSION.SDK_INT >= 33 && backdrop != null) {
+    val glass = if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -6219,19 +6231,54 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
             // 与帖子详情同款 COUI 原生顶栏，材质交给原厂渐变模糊：顶部按图片色淡淡压暗，
             // 越往下越透，不再用整块黑底。状态栏已隐藏，把真实状态栏高度作为顶栏自身 inset，
             // 模糊背景一并盖住这条留白，按钮和标题也不会贴到屏幕顶端。
-            CouiTopAppBar(
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                backdrop = topBackdrop,
-                dark = true,
-                colors = CouiTopAppBarDefaults.colors(
-                    backgroundColor = Color.Black.copy(alpha = 0.34f),
-                    titleColor = Color.White,
-                    navigationIconColor = Color.White,
-                    actionIconColor = Color.White,
-                    dark = true
-                ),
-                windowInsets = WindowInsets(0, statusTopPx, 0, 0),
-                title = {
+            if (Build.VERSION.SDK_INT >= 34) {
+                CouiTopAppBar(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    backdrop = topBackdrop,
+                    dark = true,
+                    colors = CouiTopAppBarDefaults.colors(
+                        backgroundColor = Color.Black.copy(alpha = 0.34f),
+                        titleColor = Color.White,
+                        navigationIconColor = Color.White,
+                        actionIconColor = Color.White,
+                        dark = true
+                    ),
+                    windowInsets = WindowInsets(0, statusTopPx, 0, 0),
+                    title = {
+                        Txt(
+                            if (list.size > 1) "${pagerState.currentPage + 1} / ${list.size}" else "图片查看",
+                            size = 17.sp,
+                            weight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    },
+                    navigationIcon = {
+                        CouiTopAppBarButton(onClick = onClose) {
+                            IconImg(CouiIcons.Filled.Back, 20.dp, Color.White)
+                        }
+                    }
+                )
+            } else {
+                // Android 13 及以下不申请渐变模糊（RenderEffect 离屏采样在部分 ROM 上会崩在
+                // native 层），顶栏退回半透明纯色，按钮样式和标题位置保持与原生一致。
+                Row(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.42f))
+                        .padding(top = with(density) { statusTopPx.toDp() })
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CouiCircleButton(
+                        icon = CouiIcons.Filled.Back,
+                        onClick = onClose,
+                        backdrop = null,
+                        tint = Color.White,
+                        containerColor = Color.White.copy(alpha = 0.16f)
+                    )
+                    Spacer(Modifier.width(10.dp))
                     Txt(
                         if (list.size > 1) "${pagerState.currentPage + 1} / ${list.size}" else "图片查看",
                         size = 17.sp,
@@ -6239,13 +6286,8 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                         color = Color.White,
                         maxLines = 1
                     )
-                },
-                navigationIcon = {
-                    CouiTopAppBarButton(onClick = onClose) {
-                        IconImg(CouiIcons.Filled.Back, 20.dp, Color.White)
-                    }
                 }
-            )
+            }
         }
     }
 }
@@ -6701,7 +6743,8 @@ private fun CouiLoadingDialog(
         message = message,
         onDismissRequest = onDismiss,
         dark = dark,
-        material = CouiDialogDefaults.material(dark),
+        // 低版本系统不申请模糊采样，直接给纯色面板
+        material = if (glassAllowed()) CouiDialogDefaults.material(dark) else null,
         backdrop = backdrop
     )
 }
@@ -6788,6 +6831,8 @@ private fun SettingsView(
     themeMode: Int,
     blurBg: Boolean = true,
     onSetBlurBg: (Boolean) -> Unit = {},
+    highContrast: Boolean = true,
+    onSetHighContrast: (Boolean) -> Unit = {},
     autoSignEnabled: Boolean = false,
     autoAwardEnabled: Boolean = false,
     autoSpaceEnabled: Boolean = false,
@@ -6832,7 +6877,7 @@ private fun SettingsView(
 ) {
     val colors = CouiTheme.colorScheme
     @Composable
-    fun section(title: String, content: @Composable () -> Unit) {
+    fun section(title: String?, content: @Composable () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -6840,8 +6885,10 @@ private fun SettingsView(
                 .background(colors.card)
                 .padding(14.dp)
         ) {
-            Txt(title, size = 13.sp, weight = FontWeight.SemiBold, color = colors.onSurfaceVariant)
-            Spacer(Modifier.height(10.dp))
+            if (title != null) {
+                Txt(title, size = 13.sp, weight = FontWeight.SemiBold, color = colors.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+            }
             content()
         }
         Spacer(Modifier.height(10.dp))
@@ -6849,8 +6896,9 @@ private fun SettingsView(
 
     var clearAsk by remember { mutableStateOf(false) }
 
+    /** 同一张卡片里的一个「标题 + 当前值 + 选择菜单」行；卡片外框由 section 统一提供。 */
     @Composable
-    fun choiceSection(
+    fun choiceItem(
         title: String,
         value: String,
         options: List<String>,
@@ -6859,13 +6907,7 @@ private fun SettingsView(
         labelScales: List<Float>? = null,
         onPick: (Int) -> Unit
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.card)
-                .padding(14.dp)
-        ) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
             SettingsChoiceRow(
                 title = title,
                 value = value,
@@ -6874,11 +6916,27 @@ private fun SettingsView(
                 onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales, couiAnchor))
             }
             if (!desc.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Txt(desc, size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.5f)
+                Txt(
+                    desc,
+                    size = 11.sp,
+                    color = colors.onSurfaceVariant,
+                    lineHeight = 1.5f,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
             }
         }
-        Spacer(Modifier.height(10.dp))
+    }
+
+    /** 卡片内行与行之间的极细分隔线。 */
+    @Composable
+    fun itemSplit() {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(vertical = 2.dp)
+                .height(0.6.dp)
+                .background(colors.outlineVariant.copy(alpha = 0.55f))
+        )
     }
     LazyColumn(
         Modifier.fillMaxSize(),
@@ -7022,35 +7080,47 @@ private fun SettingsView(
             }
         }
         item {
-            choiceSection(
-                title = "界面风格",
-                value = if (blurBg) "COUI 模糊背景" else "经典纯色",
-                options = listOf("COUI 模糊背景", "经典纯色"),
-                selected = if (blurBg) 0 else 1,
-                desc = "模糊背景开销略高；卡顿时可切回纯色。"
-            ) { i -> onSetBlurBg(i == 0) }
-        }
-        item {
+            val themeOptions = listOf("跟随系统", "深色", "浅色")
+            val themeSelected = themeMode.coerceIn(0, 2)
             val scales = listOf(1.0f to "标准", 1.12f to "较大", 1.24f to "大", 1.36f to "特大")
-            val selected = scales.indexOfFirst { kotlin.math.abs(fontScale - it.first) < 0.02f }.coerceAtLeast(0)
-            choiceSection(
-                title = "字体大小",
-                value = scales[selected].second,
-                options = scales.map { it.second },
-                selected = selected,
-                desc = "正文、标题和按钮会一起放大。",
-                labelScales = scales.map { it.first }
-            ) { i -> onSetFontScale(scales[i].first) }
-        }
-        item {
-            val options = listOf("跟随系统", "深色", "浅色")
-            val selected = themeMode.coerceIn(0, 2)
-            choiceSection(
-                title = "深色模式",
-                value = options[selected],
-                options = options,
-                selected = selected
-            ) { onSetThemeMode(it) }
+            val scaleSelected = scales.indexOfFirst { kotlin.math.abs(fontScale - it.first) < 0.02f }
+                .coerceAtLeast(0)
+            section("界面设置") {
+                choiceItem(
+                    title = "界面风格",
+                    value = if (blurBg) "COUI 模糊背景" else "经典纯色",
+                    options = listOf("COUI 模糊背景", "经典纯色"),
+                    selected = if (blurBg) 0 else 1,
+                    desc = "模糊背景开销略高；卡顿时可切回纯色。"
+                ) { i -> onSetBlurBg(i == 0) }
+                itemSplit()
+                choiceItem(
+                    title = "深色模式",
+                    value = themeOptions[themeSelected],
+                    options = themeOptions,
+                    selected = themeSelected
+                ) { onSetThemeMode(it) }
+                // 浅色模式下没有对比度问题，开关只在深色/跟随系统时出现
+                if (themeMode != 2) {
+                    itemSplit()
+                    ToggleRow(
+                        title = "高对比度模式",
+                        desc = if (highContrast) "接近纯黑的强对比深色界面"
+                        else "Material 深灰底色，降低屏幕明暗刺激",
+                        checked = highContrast,
+                        onCheckedChange = onSetHighContrast
+                    )
+                }
+                itemSplit()
+                choiceItem(
+                    title = "字体大小",
+                    value = scales[scaleSelected].second,
+                    options = scales.map { it.second },
+                    selected = scaleSelected,
+                    desc = "正文、标题和按钮会一起放大。",
+                    labelScales = scales.map { it.first }
+                ) { i -> onSetFontScale(scales[i].first) }
+            }
         }
         item {
             section("附件管理") {
@@ -7246,6 +7316,33 @@ private fun SettingsView(
     }
 }
 
+/** 设置页的「标题 + 说明 + 原生开关」行，整行可点。 */
+@Composable
+private fun ToggleRow(
+    title: String,
+    desc: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 2.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Txt(title, size = 14.sp, color = colors.onSurface)
+            Spacer(Modifier.height(2.dp))
+            Txt(desc, size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f)
+        }
+        Spacer(Modifier.width(12.dp))
+        CouiSwitch(checked, onCheckedChange)
+    }
+}
+
 /** COUI 原生开关；尺寸、按压与拖动反馈由组件统一。 */
 @Composable
 private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? = null) {
@@ -7354,7 +7451,7 @@ private fun ExchangePasswordDialog(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val windowBackdrop = rememberCouiWindowBackdrop()
-    val material = if (Build.VERSION.SDK_INT >= 33 && windowBackdrop != null) {
+    val material = if (glassAllowed() && windowBackdrop != null) {
         CouiDialogDefaults.material(dark)
     } else null
     var text by remember { mutableStateOf("") }

@@ -19,6 +19,30 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "6.6.1",
+            changes = listOf(
+                "设置页把界面风格、深色模式、高对比度模式、字体大小合并成一张「界面设置」卡片，行间用细分隔线"
+            ),
+            fixes = listOf(
+                "返回键/侧滑返回闪退：compileSdk 37 把 removeLast() 编译成了 Java 21 的 List.removeLast，Android 13 上没有这个方法",
+                "闪退面板一显示就二次闪退：面板模式下 onCreate 提前返回，onResume/onPause 仍去访问未初始化的加载器"
+            )
+        ),
+        Release(
+            "6.6.0",
+            features = listOf(
+                "深色模式下新增「高对比度模式」开关：关闭后各页面底色改用 Material 深灰中性色阶，夜里看着不那么扎眼",
+                "闪退日志自动导出：崩溃时直接写一份到系统下载目录，下次冷启动的闪退面板里能看到文件路径",
+                "闪退面板新增「保存到下载」，不弹系统另存为也能把日志存到 Download"
+            ),
+            changes = listOf(
+                "初次安装会记录系统版本：Android 14 以下默认使用经典纯色外观，避免低版本 ROM 的模糊采样问题"
+            ),
+            fixes = listOf(
+                "红米 K60 / Android 13 初次安装后「设置 → 账号管理 → 添加账号」「设置 → 返回首页」闪退：低版本不再申请 RenderEffect 渐变模糊与整窗离屏采样，顶栏、弹窗、悬浮件全部退回半透明纯色"
+            )
+        ),
+        Release(
             "6.5.1",
             changes = listOf(
                 "祭献密码已保存时不再显示星号与眼睛，改为「密码已保存，点击右侧编辑按钮修改」",

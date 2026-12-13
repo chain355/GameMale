@@ -66,6 +66,9 @@ class App : Application(), ImageLoaderFactory {
                 val f = File(filesDir, CRASH_FILE)
                 f.parentFile?.mkdirs()
                 f.writeText(text)
+                // 额外存一份到系统下载目录：进程马上要被系统杀掉，
+                // 这一步成功用户下次开机就能直接从 /sdcard/Download 取日志。
+                CrashExport.rememberPath(this, CrashExport.save(this, text))
             }
             previous?.uncaughtException(thread, error)
         }
