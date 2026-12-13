@@ -47,6 +47,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.FocusDirection
@@ -208,6 +209,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
@@ -1777,7 +1779,7 @@ fun AppUi(
                     CouiNavigationItem("记录", HistoryVector, HistoryVector)
                 )
                 CouiNavigationBar(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.widenCouiNavCapsule(items.size),
                     backdrop = contentBackdrop,
                     items = items,
                     selectedIndex = rootPager.currentPage.coerceIn(0, 3),
@@ -2640,6 +2642,39 @@ fun AppUi(
     }
     }
     }
+    }
+}
+
+/**
+ * COUI 底栏没有左附件时仍占着 56dp 圆钮加 12dp 间距，导航项被挤在剩余宽度里。
+ * 测量时把这段空位补回去，再整条左移同样距离：搜索钮停在原处，胶囊吃掉空位变宽。
+ * 单项最宽 70dp，屏幕已经够宽、再加就会被库居中时就不再加。
+ */
+@Composable
+private fun Modifier.widenCouiNavCapsule(itemCount: Int): Modifier {
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val tappable = WindowInsets.tappableElement
+    val horizontalInset = tappable.getLeft(density, direction) + tappable.getRight(density, direction)
+    val reclaimPx = with(density) { 68.dp.roundToPx() }
+    val sidePaddingPx = with(density) { 32.dp.roundToPx() }
+    val count = itemCount.coerceAtLeast(1)
+    val maxMenuPx = with(density) { (24.dp + 70.dp * count + 8.dp * (count - 1)).roundToPx() }
+    val reservePx = with(density) { 136.dp.roundToPx() }
+    return layout { measurable, constraints ->
+        if (!constraints.hasBoundedWidth || constraints.maxWidth <= 0) {
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+        } else {
+            val room = maxMenuPx + reservePx + sidePaddingPx + horizontalInset - constraints.maxWidth
+            val extra = room.coerceIn(0, reclaimPx)
+            val placeable = measurable.measure(
+                constraints.copy(maxWidth = constraints.maxWidth + extra)
+            )
+            layout(constraints.maxWidth, placeable.height) {
+                placeable.placeRelative(-extra, 0)
+            }
+        }
     }
 }
 
