@@ -16,6 +16,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
@@ -108,6 +109,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -1419,13 +1421,6 @@ fun AppUi(
     avatarUrl: String?,
     onShare: () -> Unit,
     onCopyLink: () -> Unit = {},
-    dailyFailed: Boolean = false,
-    dailySignFailed: Boolean = false,
-    dailyAwardFailed: Boolean = false,
-    dailySpaceFailed: Boolean = false,
-    dailyPokeFailed: Boolean = false,
-    dailyStanceFailed: Boolean = false,
-    dailyExchangeFailed: Boolean = false,
     onOpenSign: () -> Unit = {},
     onOpenAward: () -> Unit = {},
     onOpenSpace: () -> Unit = {},
@@ -1701,13 +1696,6 @@ fun AppUi(
         )
         // 已经在设置页/附件管理页时不再给「设置」，否则点头像会把自己再打开一次
         if (route !is AppRoute.Settings && route != AppRoute.Attachments) add(Triple("设置", 3) { onSettings() })
-        // 各项任务分别结算：只有实际失败的那一项恢复手动入口。
-        if (dailySignFailed) add(Triple("手动签到", 6) { onOpenSign() })
-        if (dailyAwardFailed) add(Triple("手动抽卡", 7) { onOpenAward() })
-        if (dailySpaceFailed) add(Triple("手动访问空间", 4) { onOpenSpace() })
-        if (dailyPokeFailed) add(Triple("手动打招呼", 10) { onOpenPoke() })
-        if (dailyStanceFailed) add(Triple("手动表态", 11) { onOpenStance() })
-        if (dailyExchangeFailed) add(Triple("手动祭献", 4) { onOpenExchange() })
     }
     // 切换页面/弹窗时自动收起菜单
     LaunchedEffect(route, loginPage, verifyPage, accountsOpen) {
@@ -1930,12 +1918,6 @@ fun AppUi(
                         Triple(if (watchTidSaved) "取消收藏" else "收藏", 8) { onToggleWatch() }
                     )
                     if (page !is AppRoute.Settings && page != AppRoute.Attachments) add(Triple("设置", 3) { onSettings() })
-                    if (dailySignFailed) add(Triple("手动签到", 6) { onOpenSign() })
-                    if (dailyAwardFailed) add(Triple("手动抽卡", 7) { onOpenAward() })
-                    if (dailySpaceFailed) add(Triple("手动访问空间", 4) { onOpenSpace() })
-                    if (dailyPokeFailed) add(Triple("手动打招呼", 10) { onOpenPoke() })
-                    if (dailyStanceFailed) add(Triple("手动表态", 11) { onOpenStance() })
-                    if (dailyExchangeFailed) add(Triple("手动祭献", 4) { onOpenExchange() })
                 }
                 val pageBlur = rememberPageBlur()
                 // 顶栏与菜单单独采样正文录制层，不把自身或浮层录进去，避免自引用。
@@ -3515,7 +3497,7 @@ private fun DialogHead(
     }
 }
 
-/** 底部非模态提示：签到、抽卡各占一行，左右滑走；全部成功 10 秒后自动关掉。 */
+/** 底部非模态提示：每个任务一行，可左右滑走。成功的一行 500 毫秒后收起，横幅高度跟着缩短；失败的留下。 */
 @Composable
 private fun DailyTaskBanner(
     rewards: List<DailyMessage>,
@@ -3528,10 +3510,22 @@ private fun DailyTaskBanner(
     val colors = CouiTheme.colorScheme
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
-    val allSucceeded = rewards.isNotEmpty() && rewards.all { it.phase == DailyPhase.Success }
-    LaunchedEffect(allSucceeded) {
-        if (!allSucceeded) return@LaunchedEffect
-        delay(10_000)
+    val hidden = remember { mutableStateListOf<String>() }
+    val scheduled = remember { mutableSetOf<String>() }
+    SideEffect {
+        for (line in rewards) {
+            if (line.phase != DailyPhase.Success || line.id.isEmpty() || line.id in scheduled) continue
+            scheduled.add(line.id)
+            scope.launch {
+                delay(500)
+                if (line.id !in hidden) hidden.add(line.id)
+            }
+        }
+    }
+    val allHidden = rewards.isNotEmpty() && rewards.all { it.id.isNotEmpty() && it.id in hidden }
+    LaunchedEffect(allHidden) {
+        if (!allHidden) return@LaunchedEffect
+        delay(220)
         onClose()
     }
     val shape = RoundedCornerShape(18.dp)
@@ -3589,6 +3583,11 @@ private fun DailyTaskBanner(
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         rewards.forEach { line ->
+            AnimatedVisibility(
+                visible = line.id.isEmpty() || line.id !in hidden,
+                // 向底部收起：横幅本身贴在屏幕底部，底边保持不动，高度从上方减掉。
+                exit = shrinkVertically(tween(220), shrinkTowards = Alignment.Bottom) + fadeOut(tween(160))
+            ) {
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -3618,6 +3617,7 @@ private fun DailyTaskBanner(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -6949,7 +6949,7 @@ private fun SettingsView(
                 ExchangePasswordRow(exchangePasswordSet, onSaveExchangePassword)
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "仅在登录后执行，手动入口会用浏览器打开对应页面。访问空间、打招呼、表态与祭献走电脑版页面。祭献密码用系统密钥加密后只存在本机。",
+                    "仅在登录后执行，手动入口会用浏览器打开对应页面。祭献密码用系统密钥加密后只保存在本机。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -7195,7 +7195,7 @@ private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? =
 private fun ExchangePasswordRow(saved: Boolean, onSave: (String) -> Unit) {
     val colors = CouiTheme.colorScheme
     var text by remember { mutableStateOf("") }
-    var hint by remember { mutableStateOf(if (saved) "已保存" else "未设置") }
+    var hint by remember { mutableStateOf(if (saved) "已本地加密保存，留空可清除" else "未设置") }
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -7212,7 +7212,7 @@ private fun ExchangePasswordRow(saved: Boolean, onSave: (String) -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     onSave(text)
-                    hint = if (text.isNotEmpty()) "已保存" else "已清除"
+                    hint = if (text.isNotEmpty()) "已本地加密保存，留空可清除" else "已清除"
                     text = ""
                 }),
                 modifier = Modifier.fillMaxWidth(),
@@ -7234,7 +7234,7 @@ private fun ExchangePasswordRow(saved: Boolean, onSave: (String) -> Unit) {
                 .clip(RoundedCornerShape(6.dp))
                 .clickable {
                     onSave(text)
-                    hint = if (text.isNotEmpty()) "已保存" else "已清除"
+                    hint = if (text.isNotEmpty()) "已本地加密保存，留空可清除" else "已清除"
                     text = ""
                 }
                 .padding(vertical = 2.dp)

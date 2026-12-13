@@ -35,14 +35,6 @@ class HomeViewModel : ViewModel() {
     var watchSelecting by mutableStateOf(false)
 
     var readTids by mutableStateOf<Set<Long>>(emptySet())
-    var dailyFailed by mutableStateOf(false)
-    /** 两个任务独立结算；任一失败只恢复对应的手动入口。 */
-    var dailySignFailed by mutableStateOf(false)
-    var dailyAwardFailed by mutableStateOf(false)
-    var dailySpaceFailed by mutableStateOf(false)
-    var dailyPokeFailed by mutableStateOf(false)
-    var dailyStanceFailed by mutableStateOf(false)
-    var dailyExchangeFailed by mutableStateOf(false)
     var dailyRewards by mutableStateOf<List<DailyMessage>>(emptyList())
 
     var homeWarmed: Boolean = false

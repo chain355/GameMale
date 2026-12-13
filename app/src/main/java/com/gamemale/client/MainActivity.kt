@@ -511,13 +511,6 @@ class MainActivity : ComponentActivity() {
                         toast("缓存与已下载附件已清除")
                     },
                     canGoBack = navigation.canGoBack,
-                    dailyFailed = dailyFailed,
-                    dailySignFailed = dailySignFailed,
-                    dailyAwardFailed = dailyAwardFailed,
-                    dailySpaceFailed = dailySpaceFailed,
-                    dailyPokeFailed = dailyPokeFailed,
-                    dailyStanceFailed = dailyStanceFailed,
-                    dailyExchangeFailed = dailyExchangeFailed,
                     dailyRewards = dailyRewards,
                     onCloseDailyRewards = {
                         dailyNoticeClosed = true
@@ -3143,33 +3136,62 @@ class MainActivity : ComponentActivity() {
     private var dailyRunning = false
     /** 用户关掉底部提示后，本次任务不再把提示弹回来。 */
     private var dailyNoticeClosed = false
-    private var dailyFailed: Boolean
-        get() = homeVm.dailyFailed
-        set(value) { homeVm.dailyFailed = value }
-    private var dailySignFailed: Boolean
-        get() = homeVm.dailySignFailed
-        set(value) { homeVm.dailySignFailed = value }
-    private var dailyAwardFailed: Boolean
-        get() = homeVm.dailyAwardFailed
-        set(value) { homeVm.dailyAwardFailed = value }
-    private var dailySpaceFailed: Boolean
-        get() = homeVm.dailySpaceFailed
-        set(value) { homeVm.dailySpaceFailed = value }
-    private var dailyPokeFailed: Boolean
-        get() = homeVm.dailyPokeFailed
-        set(value) { homeVm.dailyPokeFailed = value }
-    private var dailyStanceFailed: Boolean
-        get() = homeVm.dailyStanceFailed
-        set(value) { homeVm.dailyStanceFailed = value }
-    private var dailyExchangeFailed: Boolean
-        get() = homeVm.dailyExchangeFailed
-        set(value) { homeVm.dailyExchangeFailed = value }
     private var dailyRewards: List<DailyMessage>
         get() = homeVm.dailyRewards
         set(value) { homeVm.dailyRewards = value }
 
     private fun todayKey(): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+
+    private fun enabledDailyIds(): Set<String> = buildSet {
+        if (autoSignEnabled) add("sign")
+        if (autoAwardEnabled) add("award")
+        if (autoSpaceEnabled) add("space")
+        if (autoPokeEnabled) add("poke")
+        if (autoStanceEnabled) add("stance")
+        if (autoExchangeEnabled) add("exchange")
+    }
+
+    /** 读出今天已经做成的任务。旧的「今天跑过一轮」会迁移成这份名单，失败标记不再单独保存。 */
+    private fun loadDailyDone(sp: android.content.SharedPreferences): MutableSet<String> {
+        val today = todayKey()
+        if (sp.getString("dailyDoneDay", "") == today) {
+            return HashSet(sp.getStringSet("dailyDone", emptySet()).orEmpty())
+        }
+        val legacyAll = sp.getBoolean("dailyTaskFailed", false)
+        fun isFailed(key: String, useLegacy: Boolean): Boolean =
+            if (sp.contains(key)) sp.getBoolean(key, false) else useLegacy && legacyAll
+        val failed = buildSet {
+            if (isFailed("dailySignFailed", true)) add("sign")
+            if (isFailed("dailyAwardFailed", true)) add("award")
+            if (isFailed("dailySpaceFailed", false)) add("space")
+            if (isFailed("dailyPokeFailed", false)) add("poke")
+            if (isFailed("dailyStanceFailed", false)) add("stance")
+            if (isFailed("dailyExchangeFailed", false)) add("exchange")
+        }
+        val seeded = DailySchedule.seedLegacy(
+            sp.getString("dailyTaskDay", "") == today,
+            enabledDailyIds(),
+            failed
+        )
+        if (sp.getString("dailyTaskDay", "") == today) saveDailyDone(sp, seeded)
+        return HashSet(seeded)
+    }
+
+    private fun saveDailyDone(sp: android.content.SharedPreferences, done: Set<String>) {
+        sp.edit()
+            .putString("dailyDoneDay", todayKey())
+            .putStringSet("dailyDone", HashSet(done))
+            .remove("dailyTaskDay")
+            .remove("dailyTaskFailed")
+            .remove("dailySignFailed")
+            .remove("dailyAwardFailed")
+            .remove("dailySpaceFailed")
+            .remove("dailyPokeFailed")
+            .remove("dailyStanceFailed")
+            .remove("dailyExchangeFailed")
+            .apply()
+    }
 
     /**
      * 每日任务结果判定。
@@ -3230,59 +3252,25 @@ class MainActivity : ComponentActivity() {
         return s
     }
 
-    /** 每日首次启动：按设置页开关决定执行自动签到 / 自动翻卡抽奖 */
+    /** 每次启动补做当天还没完成、且开关开着的任务。 */
     private fun runDailyTasks() {
         if (!loggedIn || dailyRunning) {
             Diag.log("daily", "未启动 loggedIn=" + loggedIn + " running=" + dailyRunning)
             return
         }
         val sp = getSharedPreferences("gm", MODE_PRIVATE)
-        if (sp.getString("dailyTaskDay", "") == todayKey()) {
-            val legacyFailed = sp.getBoolean("dailyTaskFailed", false)
-            dailySignFailed = if (sp.contains("dailySignFailed"))
-                sp.getBoolean("dailySignFailed", false) else legacyFailed
-            dailyAwardFailed = if (sp.contains("dailyAwardFailed"))
-                sp.getBoolean("dailyAwardFailed", false) else legacyFailed
-            dailySpaceFailed = sp.getBoolean("dailySpaceFailed", false)
-            dailyPokeFailed = sp.getBoolean("dailyPokeFailed", false)
-            dailyStanceFailed = sp.getBoolean("dailyStanceFailed", false)
-            dailyExchangeFailed = sp.getBoolean("dailyExchangeFailed", false)
-            dailyFailed = dailySignFailed || dailyAwardFailed || dailySpaceFailed ||
-                dailyPokeFailed || dailyStanceFailed || dailyExchangeFailed
-            Diag.log(
-                "daily",
-                "跳过：今天已经跑过 signFail=" + dailySignFailed + " awardFail=" + dailyAwardFailed +
-                    " spaceFail=" + dailySpaceFailed + " pokeFail=" + dailyPokeFailed +
-                    " stanceFail=" + dailyStanceFailed + " exchangeFail=" + dailyExchangeFailed
-            )
+        val finished = loadDailyDone(sp)
+        val pending = DailySchedule.pending(enabledDailyIds(), finished).toSet()
+        if (pending.isEmpty()) {
+            Diag.log("daily", "跳过：没有待做 done=" + finished.joinToString(","))
             return
         }
-        val doSign = autoSignEnabled
-        val doAward = autoAwardEnabled
-        val doSpace = autoSpaceEnabled
-        val doPoke = autoPokeEnabled
-        val doStance = autoStanceEnabled
-        val doExchange = autoExchangeEnabled
-        if (!doSign && !doAward && !doSpace && !doPoke && !doStance && !doExchange) {
-            dailyFailed = false
-            dailySignFailed = false
-            dailyAwardFailed = false
-            dailySpaceFailed = false
-            dailyPokeFailed = false
-            dailyStanceFailed = false
-            dailyExchangeFailed = false
-            sp.edit()
-                .putString("dailyTaskDay", todayKey())
-                .putBoolean("dailyTaskFailed", false)
-                .putBoolean("dailySignFailed", false)
-                .putBoolean("dailyAwardFailed", false)
-                .putBoolean("dailySpaceFailed", false)
-                .putBoolean("dailyPokeFailed", false)
-                .putBoolean("dailyStanceFailed", false)
-                .putBoolean("dailyExchangeFailed", false)
-                .apply()
-            return
-        }
+        val doSign = "sign" in pending
+        val doAward = "award" in pending
+        val doSpace = "space" in pending
+        val doPoke = "poke" in pending
+        val doStance = "stance" in pending
+        val doExchange = "exchange" in pending
         Diag.log(
             "daily",
             "开始 sign=" + doSign + " award=" + doAward + " space=" + doSpace +
@@ -3290,13 +3278,6 @@ class MainActivity : ComponentActivity() {
         )
         dailyRunning = true
         dailyNoticeClosed = false
-        dailyFailed = false
-        dailySignFailed = false
-        dailyAwardFailed = false
-        dailySpaceFailed = false
-        dailyPokeFailed = false
-        dailyStanceFailed = false
-        dailyExchangeFailed = false
         val enabled = booleanArrayOf(doSign, doAward, doSpace, doPoke, doStance, doExchange)
         val done = arrayOfNulls<Boolean>(6)
         var signReward: String? = null
@@ -3305,8 +3286,6 @@ class MainActivity : ComponentActivity() {
         var signText = "准备签到…"
         var awardPhase = DailyPhase.Running
         var awardText = "准备检查翻卡…"
-        var awardActionText: String? = null
-        var awardActionUrl: String? = null
         var spacePhase = DailyPhase.Running
         var spaceText = "准备访问空间…"
         var pokePhase = DailyPhase.Running
@@ -3314,10 +3293,14 @@ class MainActivity : ComponentActivity() {
         var stancePhase = DailyPhase.Running
         var stanceText = "准备表态日志…"
         var exchangePhase = DailyPhase.Running
-        var exchangeText = "准备祭献…"
+        val exchangeWaitsAtStart = buildList {
+            if (doAward) add("翻卡")
+            if (doStance) add("表态")
+        }
+        var exchangeText = if (exchangeWaitsAtStart.isEmpty()) "准备祭献…"
+            else "准备祭献，等待${exchangeWaitsAtStart.joinToString("、")}结束后再兑换"
         var exchangeStarted = false
         var kickExchange: () -> Unit = {}
-        var bloodStarted = false
         var settled = false
 
         // 每日任务全是接口式动作，走直连模拟请求：每请求独立构造、独立连接，
@@ -3333,54 +3316,45 @@ class MainActivity : ComponentActivity() {
 
         fun render() {
             if (dailyNoticeClosed) return
+            if (doExchange && !exchangeStarted) {
+                val waits = ArrayList<String>(2)
+                if (doAward && done[1] == null) waits.add("翻卡")
+                if (doStance && done[4] == null) waits.add("表态")
+                if (waits.isNotEmpty()) {
+                    exchangeText = "等待${waits.joinToString("、")}结束后祭献"
+                }
+            }
             val msgs = ArrayList<DailyMessage>()
-            if (doSign) msgs.add(DailyMessage(signText, phase = signPhase))
-            if (doAward) msgs.add(
-                DailyMessage(
-                    awardText,
-                    actionText = awardActionText,
-                    actionUrl = awardActionUrl,
-                    phase = awardPhase
-                )
-            )
-            if (doSpace) msgs.add(DailyMessage(spaceText, phase = spacePhase))
-            if (doPoke) msgs.add(DailyMessage(pokeText, phase = pokePhase))
-            if (doStance) msgs.add(DailyMessage(stanceText, phase = stancePhase))
-            if (doExchange) msgs.add(DailyMessage(exchangeText, phase = exchangePhase))
+            if (doSign) msgs.add(DailyMessage(signText, phase = signPhase, id = "sign"))
+            if (doAward) msgs.add(DailyMessage(awardText, phase = awardPhase, id = "award"))
+            if (doSpace) msgs.add(DailyMessage(spaceText, phase = spacePhase, id = "space"))
+            if (doPoke) msgs.add(DailyMessage(pokeText, phase = pokePhase, id = "poke"))
+            if (doStance) msgs.add(DailyMessage(stanceText, phase = stancePhase, id = "stance"))
+            if (doExchange) msgs.add(DailyMessage(exchangeText, phase = exchangePhase, id = "exchange"))
             dailyRewards = msgs
         }
 
-        /** 四个任务分别记录，不能再把任一失败折叠成全部手动入口。 */
+        /** 成功才记入今天的完成名单；失败留空，下次启动再补。 */
         fun noteSettled() {
-            if (done[0] != null) dailySignFailed = done[0] == false
-            if (done[1] != null) dailyAwardFailed = done[1] == false
-            if (done[2] != null) dailySpaceFailed = done[2] == false
-            if (done[3] != null) dailyPokeFailed = done[3] == false
-            if (done[4] != null) dailyStanceFailed = done[4] == false
-            if (done[5] != null) dailyExchangeFailed = done[5] == false
+            var changed = false
+            for (i in DailySchedule.IDS.indices) {
+                if (done[i] == true && finished.add(DailySchedule.IDS[i])) changed = true
+            }
+            if (changed) saveDailyDone(sp, finished)
             kickExchange()
-            val failedNow = dailySignFailed || dailyAwardFailed || dailySpaceFailed ||
-                dailyPokeFailed || dailyStanceFailed || dailyExchangeFailed
-            dailyFailed = failedNow
             if (enabled.indices.any { enabled[it] && done[it] == null }) return
             if (settled) return
             settled = true
-            sp.edit()
-                .putString("dailyTaskDay", todayKey())
-                .putBoolean("dailyTaskFailed", failedNow)
-                .putBoolean("dailySignFailed", dailySignFailed)
-                .putBoolean("dailyAwardFailed", dailyAwardFailed)
-                .putBoolean("dailySpaceFailed", dailySpaceFailed)
-                .putBoolean("dailyPokeFailed", dailyPokeFailed)
-                .putBoolean("dailyStanceFailed", dailyStanceFailed)
-                .putBoolean("dailyExchangeFailed", dailyExchangeFailed)
-                .apply()
             dailyRunning = false
             Diag.log(
                 "daily",
-                "结束 signFail=" + dailySignFailed + " awardFail=" + dailyAwardFailed +
-                    " spaceFail=" + dailySpaceFailed + " pokeFail=" + dailyPokeFailed +
-                    " stanceFail=" + dailyStanceFailed + " exchangeFail=" + dailyExchangeFailed
+                "结束 " + DailySchedule.IDS.indices.joinToString(" ") { i ->
+                    DailySchedule.IDS[i] + "=" + when (done[i]) {
+                        true -> "ok"
+                        false -> "fail"
+                        null -> "skip"
+                    }
+                }
             )
         }
 
@@ -3404,39 +3378,11 @@ class MainActivity : ComponentActivity() {
             noteSettled()
         }
 
-        fun attachBlood() {
-            if (bloodStarted || done[1] != true) return
-            bloodStarted = true
-            // 血液还没读回来前不要把抽卡标记成 Success，否则底部提示会在 10 秒后自动关掉。
-            awardPhase = DailyPhase.Running
-            awardText = awardDetail(true) + "\n正在读取血液余额…"
-            render()
-            fetchText(BloodOffering.EXCHANGE_URL) { html ->
-                val blood = BloodOffering.parseBlood(html)
-                Diag.log("daily", "blood htmlLen=" + (html?.length ?: -1) + " parsed=" + blood)
-                if (blood == null) {
-                    awardPhase = DailyPhase.Success
-                    awardText = awardDetail(true)
-                    render()
-                    return@fetchText
-                }
-                val msg = BloodOffering.message(
-                    BloodOffering.quote(blood, BloodOffering.EXCHANGE_URL)
-                )
-                awardText = awardDetail(true) + "\n" + msg.text
-                awardActionText = msg.actionText
-                awardActionUrl = msg.actionUrl
-                awardPhase = DailyPhase.Success
-                render()
-            }
-        }
-
         fun markAward(ok: Boolean) {
             done[1] = ok
             awardPhase = if (ok) DailyPhase.Success else DailyPhase.Failed
             awardText = awardDetail(ok)
             render()
-            if (ok) attachBlood()
             noteSettled()
         }
 

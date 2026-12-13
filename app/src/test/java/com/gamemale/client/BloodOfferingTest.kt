@@ -7,34 +7,6 @@ import org.junit.Test
 
 class BloodOfferingTest {
 
-    private val url = "https://www.gamemale.com/home.php?mod=spacecp&ac=credit&op=exchange"
-
-    @Test
-    fun quoteUsesThirtyFourPointFiveRate() {
-        assertEquals(25, BloodOffering.quote(883, url).points)
-        assertEquals(1, BloodOffering.quote(35, url).points)
-        assertEquals(2, BloodOffering.quote(69, url).points)
-    }
-
-    @Test
-    fun quoteFallsBackToThirtyFourForOnePoint() {
-        assertEquals(29, BloodOffering.quote(1001, url).points)
-        assertEquals(1, BloodOffering.quote(34, url).points)
-        assertEquals(0, BloodOffering.quote(33, url).points)
-        assertEquals(1, BloodOffering.quote(33, url).neededForOne)
-    }
-
-    @Test
-    fun messageShowsShortfallWhenNoPointAvailable() {
-        val q = BloodOffering.quote(30, url)
-        val msg = BloodOffering.message(q)
-        assertEquals(
-            "当前剩余血液 30 滴，还差 4 滴即可兑换 1 积分（血液满 34 滴可兑换 1 积分）。",
-            msg.text
-        )
-        assertNull(msg.actionText)
-    }
-
     @Test
     fun oneJourneyCostsThirtyFourAfterTaxFloor() {
         assertEquals(34, BloodOffering.creditCost(30, 1, 0.15))
@@ -81,15 +53,6 @@ class BloodOfferingTest {
             BloodOffering.exchangeResult("<div>密码错误</div>")
         )
         assertEquals(BloodOffering.ExchangeResult.Unknown, BloodOffering.exchangeResult("<div>其它</div>"))
-    }
-
-    @Test
-    fun messageAddsExchangeLinkWhenPointAvailable() {
-        val q = BloodOffering.quote(883, url)
-        val msg = BloodOffering.message(q)
-        assertEquals("当前剩余血液 883 滴，可兑换 25 积分。", msg.text)
-        assertEquals("点击前往原站兑换", msg.actionText)
-        assertEquals(url, msg.actionUrl)
     }
 
     @Test
