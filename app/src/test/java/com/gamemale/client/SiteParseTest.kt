@@ -147,4 +147,42 @@ class SiteParseTest {
         assertEquals("Lvl. 2", notice?.userGroup)
         assertTrue(notice?.isReadPerm == true)
     }
+
+    @Test
+    fun loginIdentityParsesOnDesktopAndMobilePages() {
+        val desktop = load("forum.html")
+        assertEquals("726626", Site.parseLoginUid(desktop))
+        assertEquals("chain355", Site.parseLoginName(desktop))
+        assertTrue(Site.parseLoginAvatar(desktop)?.contains("uid=726626") == true)
+
+        // 手机版列表里夹着其他楼主的头像和 uid，不能把楼主当成当前登录账号
+        val mobile = """
+            <html><head><script>var STYLEID = '2', discuz_uid = '726626';</script></head>
+            <body>
+            <div class="threadlist"><ul><li>
+              <a href="forum.php?mod=viewthread&tid=200154&mobile=2">
+                <div class="threadListTit">
+                  <div class="h_avatar"><img src="https://www.gamemale.com/uc_server/avatar.php?uid=610657&size=small"></div>
+                  <h4>cdcai</h4>
+                </div>
+                <h3 class="threadSubject"><span>帖子标题</span></h3>
+              </a>
+            </li></ul></div>
+            <div class="footer">
+              <a href="home.php?mod=space&uid=726626&do=profile&mycenter=1">chain355</a> |
+              <a href="member.php?mod=logging&action=logout&formhash=abcd">退出</a>
+            </div>
+            </body></html>
+        """.trimIndent()
+        assertEquals("726626", Site.parseLoginUid(mobile))
+        assertEquals("chain355", Site.parseLoginName(mobile))
+        assertEquals("https://www.gamemale.com/uc_server/avatar.php?uid=726626&size=middle", Site.parseLoginAvatar(mobile))
+
+        // 校验账号 UID 与 auth Cookie 提取
+        assertTrue(Accounts.isValidUid("726626"))
+        assertTrue(!Accounts.isValidUid("1797134134480"))
+        assertTrue(!Accounts.isValidUid("0"))
+        assertEquals("token%2B1", Accounts.authToken("a=1; TVj0_2132_auth=token%2B1; mobile=no"))
+        assertNull(Accounts.authToken("TVj0_2132_auth=deleted; mobile=no"))
+    }
 }

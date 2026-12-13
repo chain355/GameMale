@@ -56,8 +56,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.BasicSecureTextField
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -1692,7 +1692,7 @@ fun AppUi(
     }
     // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
     val topMenuItems = buildList {
-        if (avatarUrl.isNullOrBlank()) add(Triple("登录", 4) { onLogin() })
+        if (!loggedIn) add(Triple("登录", 4) { onLogin() })
         if (route is AppRoute.Thread) add(Triple("分享", 0) { onShare() })
         if (route is AppRoute.Thread) add(Triple("复制链接", 5) { onCopyLink() })
         if (route is AppRoute.Thread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
@@ -1941,7 +1941,7 @@ fun AppUi(
                     else -> false
                 }
                 val pageMenu = buildList {
-                    if (avatarUrl.isNullOrBlank()) add(Triple("登录", 4) { onLogin() })
+                    if (!loggedIn) add(Triple("登录", 4) { onLogin() })
                     if (page is AppRoute.Thread) add(Triple("分享", 0) { onShare() })
                     if (page is AppRoute.Thread) add(Triple("复制链接", 5) { onCopyLink() })
                     if (page is AppRoute.Thread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
@@ -2023,6 +2023,7 @@ fun AppUi(
                         canRefresh = page is AppRoute.Thread,
                         onRefresh = onRefreshThread,
                         onOpenBrowser = onOpenBrowser,
+                        loggedIn = loggedIn,
                         avatarUrl = avatarUrl,
                         avatarInert = page is AppRoute.Settings || page == AppRoute.Attachments,
                         onShare = onShare,
@@ -2341,6 +2342,7 @@ fun AppUi(
                                     autoExchangeEnabled = autoExchangeEnabled,
                                     exchangePasswordSet = exchangePasswordSet,
                                     exchangeNeedsPassword = exchangeNeedsPassword,
+                                    loggedIn = loggedIn,
                                     onSetAutoSign = onSetAutoSign,
                                     onSetAutoAward = onSetAutoAward,
                                     onSetAutoSpace = onSetAutoSpace,
@@ -3196,6 +3198,7 @@ private fun TopBar(
     canRefresh: Boolean = false,
     onRefresh: () -> Unit = {},
     onOpenBrowser: () -> Unit = {},
+    loggedIn: Boolean = false,
     avatarUrl: String?,
     avatarInert: Boolean = false,
     showSettings: Boolean = false,
@@ -3223,13 +3226,28 @@ private fun TopBar(
 
     @Composable
     fun avatarContent() {
-        if (!avatarUrl.isNullOrBlank()) {
+        if (loggedIn && !avatarUrl.isNullOrBlank()) {
             AsyncImage(
                 model = avatarUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.size(30.dp).clip(CircleShape)
             )
+        } else if (loggedIn) {
+            val initial = loginName?.trim()?.firstOrNull()?.uppercaseChar()?.toString()
+            if (!initial.isNullOrEmpty()) {
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Txt(initial, size = 12.sp, weight = FontWeight.Bold, color = colors.accent)
+                }
+            } else {
+                IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.accent)
+            }
         } else {
             IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurface)
         }
@@ -6842,6 +6860,7 @@ private fun SettingsView(
     exchangePasswordSet: Boolean = false,
     exchangePasswordValue: String = "",
     exchangeNeedsPassword: Boolean = false,
+    loggedIn: Boolean = false,
     onSetAutoSign: (Boolean) -> Unit = {},
     onSetAutoAward: (Boolean) -> Unit = {},
     onSetAutoSpace: (Boolean) -> Unit = {},
@@ -7057,22 +7076,23 @@ private fun SettingsView(
                 Spacer(Modifier.height(4.dp))
                 AutoTaskRow(
                     title = "自动祭献",
-                    desc = "抽卡和表态之后，血液兑换为旅程",
+                    desc = "抽卡和表态之后，将血液兑换为旅程",
                     link = "手动祭献",
                     checked = autoExchangeEnabled,
                     onCheckedChange = onSetAutoExchange,
                     onLink = onOpenExchange,
-                    alert = exchangeNeedsPassword
+                    alert = loggedIn && exchangeNeedsPassword
                 )
                 Spacer(Modifier.height(6.dp))
                 ExchangePasswordRow(
                     saved = exchangePasswordSet,
                     needsPassword = exchangeNeedsPassword,
+                    loggedIn = loggedIn,
                     onSave = onSaveExchangePassword
                 )
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "仅在登录后执行，手动入口会用浏览器打开对应页面。祭献密码用系统密钥加密后只保存在本机。",
+                    "仅在登录后执行自动任务，手动入口会用浏览器打开对应页面。祭献密码用系统密钥加密后只保存在本机。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -7357,6 +7377,7 @@ private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? =
 private fun ExchangePasswordRow(
     saved: Boolean,
     needsPassword: Boolean,
+    loggedIn: Boolean,
     onSave: (String) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
@@ -7367,14 +7388,18 @@ private fun ExchangePasswordRow(
     ) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Txt(
-                if (saved) "密码已保存，点击右侧编辑按钮修改" else "未设置祭献密码",
+                when {
+                    !loggedIn -> "登录后才能设置祭献密码"
+                    saved -> "密码已保存，右侧可编辑"
+                    else -> "未设置祭献密码（即当前账号的密码）"
+                },
                 size = 13.sp,
-                color = if (saved) colors.onSurface else colors.onSurfaceVariant,
+                color = if (loggedIn && saved) colors.onSurface else colors.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            if (needsPassword) {
+            if (loggedIn && needsPassword) {
                 Spacer(Modifier.width(6.dp))
                 Box(
                     Modifier
@@ -7384,19 +7409,21 @@ private fun ExchangePasswordRow(
                 )
             }
         }
-        Spacer(Modifier.width(12.dp))
-        Txt(
-            if (saved) "编辑" else "保存",
-            size = 12.sp,
-            weight = FontWeight.SemiBold,
-            color = colors.accent,
-            modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .clickable { editing = true }
-                .padding(vertical = 2.dp)
-        )
+        if (loggedIn) {
+            Spacer(Modifier.width(12.dp))
+            Txt(
+                if (saved) "编辑密码" else "设置密码",
+                size = 12.sp,
+                weight = FontWeight.SemiBold,
+                color = colors.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { editing = true }
+                    .padding(vertical = 2.dp)
+            )
+        }
     }
-    if (editing) {
+    if (loggedIn && editing) {
         ExchangePasswordDialog(
             hasSaved = saved,
             onDismiss = { editing = false },
@@ -7441,7 +7468,7 @@ private fun EyeGlyph(open: Boolean, tint: Color) {
     }
 }
 
-/** COUI 输入型确认弹窗：标题 + 下划线输入框 + 保存/取消。 */
+/** 祭献密码弹窗：标题 + 安全输入框 + 保存/取消。 */
 @Composable
 private fun ExchangePasswordDialog(
     hasSaved: Boolean,
@@ -7454,13 +7481,15 @@ private fun ExchangePasswordDialog(
     val material = if (glassAllowed() && windowBackdrop != null) {
         CouiDialogDefaults.material(dark)
     } else null
-    var text by remember { mutableStateOf("") }
+    val state = rememberTextFieldState()
+    val password = state.text.toString()
     var reveal by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    // 弹窗里的输入框固定从空开始；autoFocus 会请求焦点，这里再补一次键盘，
-    // 避免独立窗口首帧焦点还没落定就拉起键盘失败。
+    // 独立窗口首帧焦点还没落定，晚一点再请求焦点并拉起键盘。
     LaunchedEffect(Unit) {
         delay(140)
+        runCatching { focusRequester.requestFocus() }
         keyboard?.show()
     }
     com.itos.coui.dialog.Dialog(
@@ -7471,8 +7500,8 @@ private fun ExchangePasswordDialog(
         material = material,
         confirmAction = CouiDialogAction(
             text = "保存",
-            onClick = { onConfirm(text.trim()) },
-            enabled = text.isNotBlank(),
+            onClick = { onConfirm(password.trim()) },
+            enabled = password.isNotBlank(),
             style = CouiDialogActionStyle.Primary,
             colors = CouiDialogDefaults.primaryActionColors(colors.accent)
         ),
@@ -7486,30 +7515,61 @@ private fun ExchangePasswordDialog(
                     .fillMaxWidth()
                     .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
             ) {
-                UnderlinedTextField(
-                    modifier = Modifier.fillMaxWidth(),
-                    value = text,
-                    onValueChange = { text = it },
-                    autoFocus = true,
-                    clearable = false,
-                    placeholder = "输入新密码",
-                    visualTransformation = if (reveal) VisualTransformation.None
-                        else PasswordVisualTransformation(),
+                BasicSecureTextField(
+                    state = state,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                    textStyle = TextStyle(color = colors.onSurface, fontSize = 16.sp),
+                    cursorBrush = SolidColor(colors.accent),
                     keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        keyboardType = if (reveal) KeyboardType.PasswordVisible
+                            else KeyboardType.Password,
                         imeAction = ImeAction.Done
                     ),
-                    keyboardActions = KeyboardActions(onDone = {
-                        if (text.isNotBlank()) onConfirm(text.trim())
-                    }),
-                    trailing = {
-                        Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .clickable { reveal = !reveal }
-                                .padding(4.dp)
-                        ) {
-                            EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
+                    onKeyboardAction = { _ ->
+                        val current = state.text.toString().trim()
+                        if (current.isNotEmpty()) onConfirm(current)
+                    },
+                    textObfuscationMode = if (reveal) TextObfuscationMode.Visible
+                        else TextObfuscationMode.RevealLastTyped,
+                    decorator = { innerTextField ->
+                        Column(Modifier.fillMaxWidth()) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 8.dp)
+                                ) {
+                                    if (state.text.isEmpty()) {
+                                        Txt(
+                                            "输入新密码",
+                                            size = 16.sp,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    innerTextField()
+                                }
+                                Box(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .clickable { reveal = !reveal }
+                                        .padding(4.dp)
+                                ) {
+                                    EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(colors.onSurface.copy(alpha = 0.22f))
+                            )
                         }
                     }
                 )

@@ -727,25 +727,75 @@ object Site {
         return FormDef(action, fields)
     }
 
-    /** 这个模板的登录标志是 header 里的“退出”链接（member.php?...action=logout） */
+    private val NON_NAME_LABELS = setOf(
+        "退出", "注销", "登录", "注册", "个人中心", "我的", "我的空间", "空间",
+        "设置", "消息", "提醒", "收藏", "好友", "关注", "帖子",
+        "标准版", "触屏版", "电脑版", "手机版", "首页", "回顶部"
+    )
+
+    fun avatarUrl(uid: String): String = SITE + "uc_server/avatar.php?uid=$uid&size=middle"
+
+    /** 这个模板的登录标志是 header/footer 里的“退出”链接（member.php?...action=logout） */
     fun isLoggedIn(html: String): Boolean = html.contains("action=logout")
 
-    /** 这个模板的昵称在 #wp_user 的 .u-info-name 里，头像在 .u-pic */
+    /**
+     * 提取当前登录用户的数字 UID（只看全局脚本和顶栏/底栏个人区，绝不扫帖子列表以免把楼主当成自己）。
+     */
+    fun parseLoginUid(html: String): String? {
+        if (!isLoggedIn(html)) return null
+        Regex("""discuz_uid\s*=\s*['"]?([1-9]\d*)['"]?""").find(html)?.groupValues?.get(1)?.let { return it }
+        val doc = Jsoup.parse(html, SITE)
+        for (el in doc.select("#wp_user a[href], #um a[href], #wp_user img[src], #um img[src]")) {
+            val raw = el.attr("href") + " " + el.attr("src")
+            Regex("""(?:space-uid-|uid=)([1-9]\d*)""").find(raw)?.groupValues?.get(1)?.let { return it }
+        }
+        doc.selectFirst("a[href*=mycenter=1], a[href*=do=profile][href*=uid=]")?.attr("href")?.let { href ->
+            Regex("""uid=([1-9]\d*)""").find(href)?.groupValues?.get(1)?.let { return it }
+        }
+        val logout = doc.selectFirst("a[href*=action=logout]")
+        val box = logout?.parent()
+        if (box != null) {
+            for (a in box.select("a[href]")) {
+                if (a === logout) continue
+                val href = a.attr("href")
+                Regex("""(?:space-uid-|uid=)([1-9]\d*)""").find(href)?.groupValues?.get(1)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 桌面版昵称在 #wp_user / #um 的 .u-info-name；手机版兜底取退出链接旁的个人中心链接文字。 */
     fun parseLoginName(html: String): String? {
         if (!isLoggedIn(html)) return null
         val doc = Jsoup.parse(html, SITE)
-        val name = doc.selectFirst("#wp_user .u-info-name a")?.text()
+        val desktop = doc.selectFirst("#wp_user .u-info-name a")?.text()
             ?: doc.selectFirst("#um .u-info-name a")?.text()
-        val t = name?.trim()?.replace(Regex("\\s+"), " ")
-        return t?.takeIf { it.isNotBlank() && it.length <= 24 }
+            ?: doc.selectFirst("#vwmy a, .vwmy a")?.text()
+        desktop?.trim()?.replace(Regex("\\s+"), " ")
+            ?.takeIf { it.isNotBlank() && it.length <= 24 && it !in NON_NAME_LABELS }
+            ?.let { return it }
+
+        val logout = doc.selectFirst("a[href*=action=logout]")
+        val candidates = buildList {
+            doc.selectFirst("a[href*=mycenter=1]")?.let { add(it) }
+            logout?.parent()?.select("a[href*=space], a[href*=mycenter], a[href*=uid=]")?.let { addAll(it) }
+        }
+        for (a in candidates) {
+            val t = a.text().trim().replace(Regex("\\s+"), " ")
+            if (t.isNotBlank() && t.length <= 24 && t !in NON_NAME_LABELS) return t
+        }
+        return null
     }
 
-    /** 顶栏头像 */
+    /** 顶栏头像；手机模板没有顶栏头像节点时，按登录 UID 拼出 UCenter 标准头像地址。 */
     fun parseLoginAvatar(html: String): String? {
         if (!isLoggedIn(html)) return null
         val doc = Jsoup.parse(html, SITE)
         val img = doc.selectFirst("#wp_user .u-pic img") ?: doc.selectFirst("#um .u-pic img")
-        return img?.absUrl("src")?.takeIf { it.startsWith("http") }
+        val direct = img?.absUrl("src")?.takeIf { it.startsWith("http") && !it.contains("uid=0") }
+        if (direct != null) return direct
+        val uid = parseLoginUid(html) ?: return null
+        return avatarUrl(uid)
     }
 
     /** 帖子正文里的前 n 张图片（列表页没有缩略图时用来补预览） */

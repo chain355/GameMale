@@ -349,20 +349,13 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        Diag.init(this)
         // 账号表：上次用在哪个账号，启动时先按它展示
         accounts = Accounts.load(this)
         currentAccountId = Accounts.currentId(this)
         history = HistoryStore.load(this)
         attachments = AttachmentStore.load(this)
         Diag.log("history", "启动载入 " + history.size + " 条")
-        // 覆盖升级/进程被杀后，CookieManager 里的登录 Cookie 可能丢，但账号表里有快照
-        runCatching {
-            val saved = accounts.firstOrNull { it.id == currentAccountId } ?: accounts.firstOrNull()
-            if (saved != null && !hasLoginCookie()) {
-                Diag.log("account", "Cookie 缺失，用账号快照恢复 " + saved.name)
-                Accounts.apply(saved.cookie) { }
-            }
-        }
 
         val prefs = getSharedPreferences("gm", MODE_PRIVATE)
         // 没手动选过就跟随系统的深浅色
@@ -401,25 +394,21 @@ class MainActivity : ComponentActivity() {
         ImageStore.init(this)
         ThumbStore.init(this)
         SnapshotStore.init(this)
-        Diag.init(this)
         // 冷启动先沿用上次的登录态：头像/昵称直接显示，别再闪一下默认人头。
-        // 注意不要在这里读 CookieManager：冷启动时 Cookie 还没初始化完，
-        // 读到空值会把「上次明明是登录状态」误判成未登录。
-        // 只有刷新后明确看到站点登录入口（action=login）才判定掉登录。
         loggedIn = prefs.getBoolean("wasLoggedIn", false)
+        val startupAcc = currentAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+            ?: if (loggedIn) accounts.firstOrNull() else null
         loginName = prefs.getString("lastLoginName", null)?.takeIf { it.isNotBlank() }
-        avatarUrl = prefs.getString("lastAvatar", null)
-            ?.takeIf { it.isNotBlank() && !it.contains("uid=0") }
-        if (avatarUrl.isNullOrBlank()) {
-            // 兜底：账号表里存着上次的头像（老版本可能没写 lastAvatar）
-            val accs = Accounts.load(this)
-            val curId = Accounts.currentId(this)
-            avatarUrl = accs.firstOrNull { it.id == curId && it.avatar.isNotBlank() }?.avatar
-                ?: accs.firstOrNull { loginName != null && it.name == loginName && it.avatar.isNotBlank() }?.avatar
-                ?: accs.firstOrNull { it.avatar.isNotBlank() }?.avatar
-            if (!avatarUrl.isNullOrBlank()) {
-                prefs.edit().putString("lastAvatar", avatarUrl).apply()
-            }
+            ?: if (loggedIn) startupAcc?.name?.takeIf { it.isNotBlank() } else null
+        avatarUrl = if (!loggedIn) null else {
+            prefs.getString("lastAvatar", null)
+                ?.takeIf { it.isNotBlank() && !it.contains("uid=0") }
+                ?: startupAcc?.avatar?.takeIf { it.isNotBlank() && !it.contains("uid=0") }
+                ?: startupAcc?.id?.takeIf(Accounts::isValidUid)?.let(Site::avatarUrl)
+                ?: accounts.firstOrNull { loginName != null && it.name == loginName && it.avatar.isNotBlank() }?.avatar
+        }
+        if (!avatarUrl.isNullOrBlank()) {
+            prefs.edit().putString("lastAvatar", avatarUrl).apply()
         }
         appVersionName = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
@@ -441,6 +430,19 @@ class MainActivity : ComponentActivity() {
 
         browserHost = FrameLayout(this)
         fetcher = Fetcher(this)
+        // WebView 引擎初始化后再核对 CookieManager：若登录 Cookie 丢失，直接同步补写快照，
+        // 不调异步 removeAllCookies，避免把首屏请求清空成游客态。
+        runCatching {
+            if (startupAcc != null && Accounts.hasAuth(startupAcc.cookie) && !hasLoginCookie()) {
+                Diag.log("account", "Cookie 缺失，用账号快照恢复 " + startupAcc.name)
+                Accounts.restoreMissing(startupAcc.cookie)
+                if (currentAccountId != startupAcc.id) {
+                    currentAccountId = startupAcc.id
+                    Accounts.setCurrent(this, startupAcc.id)
+                    refreshExchangeState()
+                }
+            }
+        }
 
         val root = ComposeView(this)
         val deepAtLaunch = threadUrlFromIntent(intent)
@@ -733,8 +735,11 @@ class MainActivity : ComponentActivity() {
                     },
                     exchangeNeedsPassword = exchangeNeedsPassword,
                     onSaveExchangePassword = { text ->
-                        ExchangeSecret.put(this, currentAccountId, text)
-                        refreshExchangeState()
+                        val uid = currentAccountId
+                        if (loggedIn && !uid.isNullOrBlank()) {
+                            ExchangeSecret.put(this, uid, text)
+                            refreshExchangeState()
+                        }
                     },
                     historySelecting = historySelecting,
                     onHistorySelecting = { historySelecting = it },
@@ -2322,7 +2327,6 @@ class MainActivity : ComponentActivity() {
     /** 读取当前账号的祭献密码状态：是否已保存、明文（仅内存）、是否需要提示补填。 */
     private fun refreshExchangeState() {
         val uid = currentAccountId
-        ExchangeSecret.migrate(this, uid)
         val value = ExchangeSecret.get(this, uid).orEmpty()
         exchangePasswordSet = value.isNotEmpty()
         exchangePasswordValue = value
@@ -2685,24 +2689,78 @@ class MainActivity : ComponentActivity() {
         private const val REQ_EXPORT_CRASH = 2001
     }
 
-    private fun refreshLogin(html: String) {
+    private var profileProbing = false
+    private var lastProfileProbeAt = 0L
+
+    private fun refreshLogin(html: String, allowFallbackName: Boolean = false) {
         if (Site.isLoggedIn(html)) {
             loggedIn = true
+            val pageUid = Site.parseLoginUid(html)?.takeIf(Accounts::isValidUid)
             Site.parseLoginName(html)?.takeIf { it.isNotBlank() }?.let { loginName = it }
             val newAvatar = Site.parseLoginAvatar(html)
-            if (!newAvatar.isNullOrBlank() && !newAvatar.contains("uid=0")) avatarUrl = newAvatar
+            if (!newAvatar.isNullOrBlank() && !newAvatar.contains("uid=0")) {
+                avatarUrl = newAvatar
+            } else if (avatarUrl.isNullOrBlank() && pageUid != null) {
+                avatarUrl = Site.avatarUrl(pageUid)
+            }
             persistLoginState()
-            commitPendingAccount()
-            ensureAccountForCurrentLogin()
+            commitPendingAccount(pageUid, allowFallbackName)
+            ensureAccountForCurrentLogin(pageUid)
+            val needIdentity = pendingCookie != null ||
+                !Accounts.isValidUid(currentAccountId) ||
+                loginName.isNullOrBlank() ||
+                avatarUrl.isNullOrBlank()
+            if (needIdentity) {
+                probeLoginProfile(force = false)
+            }
             return
         }
-        // 只有「像完整页面」且明确出现登录入口时才判掉登录，
+        // 只有「像完整站点页」且明确出现登录入口时才判掉登录，
         // 避免网络失败时拿到的 2KB 异常页/验证页把登录态误杀。
-        if (html.length > 30_000 && html.contains("action=login")) {
+        val realSitePage = html.length > 10_000 &&
+            !html.contains("challenges.cloudflare.com") &&
+            !html.contains("Just a moment")
+        if (realSitePage && html.contains("action=login")) {
             loggedIn = false
             loginName = null
             avatarUrl = null
             persistLoginState()
+            refreshExchangeState()
+        }
+    }
+
+    /**
+     * 首页列表走手机模板（mobile=yes）时可能拿不到完整顶栏昵称/UID；
+     * 后台探测一次轻量的桌面设置页把真实 UID、昵称、头像补齐。
+     */
+    private fun probeLoginProfile(force: Boolean) {
+        if (profileProbing) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (!force && lastProfileProbeAt > 0L && now - lastProfileProbeAt < 15_000L) return
+        if (!loggedIn && pendingCookie == null && !hasLoginCookie()) return
+        profileProbing = true
+        lastProfileProbeAt = now
+        val profileUrl = SITE + "home.php?mod=spacecp"
+        Diag.log("login", "探测桌面资料页 force=" + force)
+        HttpFetch.get(profileUrl) { res ->
+            val html = res.getOrNull()
+            if (html != null && Site.isLoggedIn(html) && Site.parseLoginUid(html) != null) {
+                profileProbing = false
+                refreshLogin(html, allowFallbackName = true)
+                return@get
+            }
+            // 直连若遇 Cloudflare 拦截，回退到带真实会话的隐藏 WebView 再取一次桌面页
+            fetcher.fetch(profileUrl + "&mobile=no", fresh = true) { webRes ->
+                runOnUiThread {
+                    profileProbing = false
+                    val webHtml = webRes.getOrNull()
+                    if (webHtml != null) {
+                        refreshLogin(webHtml, allowFallbackName = true)
+                    } else {
+                        Diag.log("login", "桌面资料页探测失败: " + webRes.exceptionOrNull()?.message)
+                    }
+                }
+            }
         }
     }
 
@@ -2715,55 +2773,80 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 从旧版本升级上来（或刚在别的入口登录成功）时，账号表里是空的，
-     * 但 CookieManager 里已经有登录态 —— 这里把当前登录顺手登记成一个账号，
-     * 否则会出现"头像有、账号列表空"的矛盾。
+     * 把当前有效登录同步到账号表（仅限真实数字 UID，不再生成时间戳假账号）。
      */
-    private fun ensureAccountForCurrentLogin() {
+    private fun ensureAccountForCurrentLogin(uidFromPage: String?) {
         if (!loggedIn) return
         val cookie = Accounts.capture()
-        if (cookie.isBlank()) return
-        val uid = Regex("uid=(\\d+)").find(avatarUrl.orEmpty())?.groupValues?.get(1)
-        if (uid == null) return
-        val name = loginName?.takeIf { it.isNotBlank() } ?: ("账号 " + uid.takeLast(4))
+        if (!Accounts.hasAuth(cookie)) return
+        val uid = uidFromPage
+            ?: Regex("uid=([1-9]\\d*)").find(avatarUrl.orEmpty())?.groupValues?.get(1)
+                ?.takeIf(Accounts::isValidUid)
+            ?: return
         val existing = accounts.firstOrNull { it.id == uid }
-        if (existing != null && existing.cookie == cookie) {
+        val name = loginName?.takeIf { it.isNotBlank() }
+            ?: existing?.name?.takeIf { it.isNotBlank() }
+            ?: return
+        val avatar = avatarUrl?.takeIf { it.isNotBlank() && !it.contains("uid=0") }
+            ?: existing?.avatar?.takeIf { it.isNotBlank() }
+            ?: Site.avatarUrl(uid)
+        if (avatarUrl.isNullOrBlank()) avatarUrl = avatar
+        if (loginName.isNullOrBlank()) loginName = name
+        if (existing != null &&
+            existing.cookie == cookie &&
+            existing.name == name &&
+            existing.avatar == avatar
+        ) {
             if (currentAccountId != uid) {
                 currentAccountId = uid
                 Accounts.setCurrent(this, uid)
+                persistLoginState()
+                refreshExchangeState()
             }
             return
         }
-        accounts = Accounts.upsert(this, Accounts.Acc(uid, name, avatarUrl.orEmpty(), cookie))
+        val prevId = currentAccountId
+        accounts = Accounts.upsert(this, Accounts.Acc(uid, name, avatar, cookie))
         currentAccountId = uid
         Accounts.setCurrent(this, uid)
-        Diag.log("account", "登记当前登录为账号 " + name)
+        persistLoginState()
+        if (prevId != uid) refreshExchangeState()
+        if (existing == null) {
+            Diag.log("account", "登记当前登录为账号 " + name + " uid=" + uid)
+        }
     }
 
-    /** 登录成功后把当前 Cookie 存成一个账号，并设为当前账号 */
-    private fun commitPendingAccount() {
-        val cookie = pendingCookie ?: return
-        // 已经是同一份 Cookie：直接切过去，不重复添加
-        val same = accounts.firstOrNull { it.cookie == cookie }
-        if (same != null) {
+    /** 登录成功后把当前 Cookie 绑定到真实 UID 存成账号，绝不用时间戳伪造账号 ID。 */
+    private fun commitPendingAccount(uidFromPage: String?, allowFallbackName: Boolean = false): Boolean {
+        val rawCookie = pendingCookie ?: return false
+        val latestCookie = Accounts.capture().takeIf { Accounts.hasAuth(it) } ?: rawCookie
+        if (!Accounts.hasAuth(latestCookie)) {
             pendingCookie = null
-            currentAccountId = same.id
-            Accounts.setCurrent(this, same.id)
-            Diag.log("account", "新增的是已存在的账号，直接切换 " + same.name)
-            toast("这个账号已经在列表里了：" + same.name)
-            return
+            return false
         }
-        val uid = Regex("uid=(\\d+)").find(avatarUrl.orEmpty())?.groupValues?.get(1)
-            ?: Regex("uid=(\\d+)").find(cookie)?.groupValues?.get(1)
-            ?: System.currentTimeMillis().toString()
-        val name = loginName?.takeIf { it.isNotBlank() } ?: ("账号 " + uid.takeLast(4))
-        val acc = Accounts.Acc(uid, name, avatarUrl.orEmpty(), cookie)
+        val uid = uidFromPage
+            ?: Regex("uid=([1-9]\\d*)").find(avatarUrl.orEmpty())?.groupValues?.get(1)
+                ?.takeIf(Accounts::isValidUid)
+            ?: return false
+        val existing = accounts.firstOrNull { it.id == uid }
+        val name = loginName?.takeIf { it.isNotBlank() }
+            ?: existing?.name?.takeIf { it.isNotBlank() }
+            ?: if (allowFallbackName) "UID $uid" else return false
+        val avatar = avatarUrl?.takeIf { it.isNotBlank() && !it.contains("uid=0") }
+            ?: existing?.avatar?.takeIf { it.isNotBlank() }
+            ?: Site.avatarUrl(uid)
+        loginName = name
+        avatarUrl = avatar
+        persistLoginState()
+        val acc = Accounts.Acc(uid, name, avatar, latestCookie)
         accounts = Accounts.upsert(this, acc)
         currentAccountId = uid
         Accounts.setCurrent(this, uid)
         pendingCookie = null
-        Diag.log("account", "已保存账号 " + name + " 共" + accounts.size + "个")
-        toast("已切换账号：" + name)
+        refreshExchangeState()
+        Diag.log("account", "已保存账号 " + name + " uid=" + uid + " 共" + accounts.size + "个")
+        toast(if (existing != null) "已登录：" + name else "已切换账号：" + name)
+        return true
     }
 
     /** jsoup 解析一律放到后台单线程：650KB 级页面在主线程解析很容易 OOM */
@@ -4269,6 +4352,7 @@ class MainActivity : ComponentActivity() {
     private fun failNeedLogin() {
         loggedIn = false
         persistLoginState()
+        refreshExchangeState()
         Diag.log("login", "提交时发现登录已失效")
         val flow = taskFlow
         if (flow == null) {
@@ -5144,8 +5228,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var loginInitialAuth: String? = null
+
+    private fun currentAuthToken(): String? =
+        Accounts.authToken(CookieManager.getInstance().getCookie(SITE))
+            ?: Accounts.authToken(CookieManager.getInstance().getCookie(SITE + "/"))
+
     /** 登录：全屏 WebView 页，右上角 ✓ 表示登录完成；同时实时盯着 Cookie，一旦拿到就弹确认 */
     fun openLogin() {
+        loginInitialAuth = currentAuthToken()
         val web = WebView(this)
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
@@ -5173,9 +5264,11 @@ class MainActivity : ComponentActivity() {
             if (!loginPage) return
             if (!loginPrompted) {
                 loginPageHasLogout { logged ->
-                    if (logged || hasLoginCookie()) {
+                    val curAuth = currentAuthToken()
+                    val authUpdated = curAuth != null && curAuth != loginInitialAuth
+                    if (logged || authUpdated) {
                         loginPrompted = true
-                        Diag.log("login", "检测到登录成功 cookie=" + hasLoginCookie() + " dom=" + logged)
+                        Diag.log("login", "检测到登录成功 authUpdated=" + authUpdated + " dom=" + logged)
                         askReturnHome()
                     }
                 }
@@ -5189,20 +5282,7 @@ class MainActivity : ComponentActivity() {
      * 所以不写死名字：任何以 auth 结尾的 Cookie 有有效值就算登录；
      * 同时用页面 DOM 里有没有 action=logout 作为硬判据。
      */
-    private fun hasLoginCookie(): Boolean {
-        val cookies = listOfNotNull(
-            CookieManager.getInstance().getCookie(SITE),
-            CookieManager.getInstance().getCookie(SITE + "/")
-        )
-        for (cookie in cookies) {
-            val m = Regex("(?:^|;\\s*)([A-Za-z0-9_]*auth)=([^;]*)").find(cookie)
-            if (m != null) {
-                val v = m.groupValues[2].trim()
-                if (v.isNotEmpty() && v != "deleted") return true
-            }
-        }
-        return false
-    }
+    private fun hasLoginCookie(): Boolean = currentAuthToken() != null
 
     /** 页面里出现 action=logout 就说明已经登录成功（不管 Cookie 名字叫啥） */
     private fun webHasLogout(web: WebView?, cb: (Boolean) -> Unit) {
@@ -5222,34 +5302,99 @@ class MainActivity : ComponentActivity() {
         android.app.AlertDialog.Builder(this)
             .setTitle("已获取到登录信息")
             .setMessage("检测到登录 Cookie，是否返回首页并刷新帖子列表？")
-            .setPositiveButton("返回首页") { d, _ -> d.dismiss(); finishLogin() }
+            .setPositiveButton("返回首页") { d, _ -> d.dismiss(); completeLogin() }
             .setNegativeButton("继续浏览") { d, _ -> d.dismiss() }
             .setCancelable(false)
             .show()
     }
 
-    /** 点击 ✓ / 确认返回：收起登录页并刷新列表 */
+    /** 点击右上角 ✓：先核对是否真已登录，避免误触关窗后留下空 Cookie。 */
     private fun finishLogin() {
+        if (!loginPage) return
+        if (hasLoginCookie()) {
+            completeLogin()
+            return
+        }
+        loginPageHasLogout { logged ->
+            if (logged || hasLoginCookie()) {
+                completeLogin()
+            } else {
+                toast("还没有检测到登录状态，请先完成登录")
+            }
+        }
+    }
+
+    /** 收起登录页、退回可刷新的页面并补齐账号信息。 */
+    private fun completeLogin() {
         if (!loginPage) return
         handler.removeCallbacks(loginPoller)
         loginPage = false
-        runCatching { CookieManager.getInstance().flush() }
-        pendingCookie = Accounts.capture()
+        accountsOpen = false
         addMode = false
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setCookie("https://www.gamemale.com", "mobile=no; Path=/")
+            cm.flush()
+        }
+        val captured = Accounts.capture()
+        pendingCookie = captured.takeIf { Accounts.hasAuth(it) }
+        if (pendingCookie != null) {
+            loggedIn = true
+            persistLoginState()
+        }
         val web = loginWeb
         loginWeb = null
         if (web != null) {
-            handler.postDelayed({
-                runCatching {
-                    (web.parent as? android.view.ViewGroup)?.removeView(web)
-                    web.destroy()
+            runCatching {
+                web.evaluateJavascript(
+                    "(function(){try{return document.documentElement.outerHTML||''}catch(e){return ''}})()"
+                ) { raw ->
+                    val domHtml = runCatching {
+                        (org.json.JSONTokener(raw).nextValue() as? String).orEmpty()
+                    }.getOrDefault("")
+                    if (domHtml.isNotBlank() && Site.isLoggedIn(domHtml)) {
+                        refreshLogin(domHtml)
+                    }
+                    handler.postDelayed({
+                        runCatching {
+                            (web.parent as? android.view.ViewGroup)?.removeView(web)
+                            web.destroy()
+                        }
+                    }, 80)
                 }
-            }, 120)
+            }.onFailure {
+                handler.postDelayed({
+                    runCatching {
+                        (web.parent as? android.view.ViewGroup)?.removeView(web)
+                        web.destroy()
+                    }
+                }, 120)
+            }
         }
         homeWarmed = false
         homeAlt = false
-        Diag.log("login", "登录完成，回首页刷新")
-        reload()
+        forumCache.clear()
+        gameFirstSwitchPending = true
+        while (routes.top is AppRoute.Settings ||
+            routes.top == AppRoute.Attachments ||
+            routes.top == AppRoute.Search
+        ) {
+            if (routes.pop() == null) break
+        }
+        Diag.log("login", "登录完成，回页面刷新 top=" + routes.top)
+        when (routes.top) {
+            AppRoute.Home -> {
+                if (homeTab > 1) {
+                    homeTab = 0
+                    requestHomeTab(0)
+                }
+                load(homeBoardUrl(), fresh = true)
+            }
+            is AppRoute.Forum -> load((routes.top as AppRoute.Forum).url, fresh = true)
+            is AppRoute.Thread -> reload()
+            else -> load(animeUrl, fresh = true)
+        }
+        probeLoginProfile(force = true)
     }
 
     fun openAccounts() {
@@ -5259,19 +5404,32 @@ class MainActivity : ComponentActivity() {
 
     fun switchAccount(acc: Accounts.Acc) {
         accountsOpen = false
-        Diag.log("account", "切换账号 " + acc.name)
+        Diag.log("account", "切换账号 " + acc.name + " id=" + acc.id)
         Accounts.apply(acc.cookie) {
+            pendingCookie = null
             currentAccountId = acc.id
             Accounts.setCurrent(this, acc.id)
-            loginName = acc.name
-            if (acc.avatar.isNotBlank()) avatarUrl = acc.avatar
-            loggedIn = true
+            loginName = acc.name.takeIf { it.isNotBlank() }
+            avatarUrl = acc.avatar.takeIf { it.isNotBlank() && !it.contains("uid=0") }
+                ?: acc.id.takeIf(Accounts::isValidUid)?.let(Site::avatarUrl)
+            loggedIn = Accounts.hasAuth(acc.cookie)
             persistLoginState()
-            // 密码跟着账号走：切过来就按新账号重新读一次，旧密码已在上次保存时绑定到旧账号。
+            // 密码跟着账号走：切过来就按新账号重新读一次。
             refreshExchangeState()
             homeWarmed = false
             homeAlt = false
-            reload()
+            forumCache.clear()
+            gameFirstSwitchPending = true
+            toast("已切换账号：" + acc.name)
+            when (routes.top) {
+                is AppRoute.Thread, is AppRoute.Forum -> reload()
+                AppRoute.Home -> {
+                    if (homeTab <= 1) load(homeBoardUrl(), fresh = true)
+                    else fetchForumForRefresh(animeUrl, attempt = 0)
+                }
+                else -> fetchForumForRefresh(homeBoardUrl(), attempt = 0)
+            }
+            if (loggedIn) probeLoginProfile(force = true)
         }
     }
 
@@ -5287,32 +5445,41 @@ class MainActivity : ComponentActivity() {
             switchAccount(next)
             accountsOpen = true
         } else {
+            pendingCookie = null
             currentAccountId = null
             Accounts.setCurrent(this, null)
             loggedIn = false
             loginName = null
             avatarUrl = null
             persistLoginState()
+            refreshExchangeState()
             Accounts.clear {
                 homeWarmed = false
                 homeAlt = false
-                reload()
+                forumCache.clear()
+                gameFirstSwitchPending = true
+                when (routes.top) {
+                    is AppRoute.Thread, is AppRoute.Forum -> reload()
+                    AppRoute.Home -> if (homeTab <= 1) load(homeBoardUrl(), fresh = true)
+                    else -> fetchForumForRefresh(homeBoardUrl(), attempt = 0)
+                }
             }
             accountsOpen = true
         }
     }
 
-    /** 新增账号：先把当前 Cookie 备份到账号表，再清空 CookieManager，登录页才会显示空表单 */
+    /** 新增账号：先把当前有效 Cookie 备份到账号表，再清空 CookieManager，登录页才会显示空表单 */
     fun addAccount() {
         accountsOpen = false
         val cur = accounts.firstOrNull { it.id == currentAccountId }
         if (cur != null) Accounts.upsert(this, cur)
         addMode = true
         val backup = Accounts.capture()
-        if (backup.isNotBlank()) {
-            currentAccountId?.let { id ->
-                val name = loginName ?: "账号"
-                accounts = Accounts.upsert(this, Accounts.Acc(id, name, avatarUrl.orEmpty(), backup))
+        if (loggedIn && Accounts.hasAuth(backup)) {
+            currentAccountId?.takeIf(Accounts::isValidUid)?.let { id ->
+                val name = loginName?.takeIf { it.isNotBlank() } ?: cur?.name ?: "UID $id"
+                val avatar = avatarUrl?.takeIf { it.isNotBlank() } ?: cur?.avatar.orEmpty()
+                accounts = Accounts.upsert(this, Accounts.Acc(id, name, avatar, backup))
             }
         }
         Accounts.clear {
