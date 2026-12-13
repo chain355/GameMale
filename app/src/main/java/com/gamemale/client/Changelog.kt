@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "6.6.3",
+            changes = listOf(
+                "高对比度模式下设置页的分隔线也改用浅灰，与浅色模式一致",
+                "「高对比度模式」开关的左边距与同卡片其他设置项对齐"
+            )
+        ),
+        Release(
             "6.6.2",
             changes = listOf(
                 "设置页所有含多条功能的模块（内容偏好、自动任务）都补上和「界面设置」一样的细分隔线",

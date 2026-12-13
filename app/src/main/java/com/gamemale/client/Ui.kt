@@ -6946,13 +6946,14 @@ private fun SettingsView(
         }
     }
 
-    /** 卡片内行与行之间的极细分隔线：深色用主题描边，浅色统一压成浅灰。 */
+    /** 卡片内行与行之间的极细分隔线：浅色与高对比度统一用浅灰，普通深色跟随主题描边。 */
     @Composable
     fun itemSplit() {
-        val line = if (colors.onSurface.luminance() > 0.5f) {
-            colors.outlineVariant.copy(alpha = 0.55f)
-        } else {
+        val dark = colors.onSurface.luminance() > 0.5f
+        val line = if (!dark || highContrast) {
             LightDivider
+        } else {
+            colors.outlineVariant.copy(alpha = 0.55f)
         }
         Box(
             Modifier
@@ -7358,7 +7359,7 @@ private fun ToggleRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 2.dp, vertical = 6.dp),
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
