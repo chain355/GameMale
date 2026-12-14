@@ -59,6 +59,13 @@ class AppNavigation(
     private var arrivalRoute: AppRoute? = null
     private var arrival: NavArrival = NavArrival.Enter
 
+    /**
+     * 每次真正打开另一页加一。预测性返回取消不改栈，也不会加这个数，
+     * 用来区分「新的点击进入」和「手势撤销后被导航库当成的正向过渡」。
+     */
+    var enterToken: Int = 0
+        private set
+
     fun arrivalOf(route: AppRoute): NavArrival =
         if (route === arrivalRoute) arrival else NavArrival.Enter
 
@@ -84,12 +91,14 @@ class AppNavigation(
 
     fun push(route: AppRoute) {
         arrivalRoute = null
+        enterToken++
         stack().add(route)
     }
 
     fun replaceTop(route: AppRoute, arrival: NavArrival = NavArrival.Enter) {
         arrivalRoute = route
         this.arrival = arrival
+        if (arrival == NavArrival.Enter) enterToken++
         // 栈顶路由对象就是页面 key。换对象等于换页，正在播的进入过渡会被即时快照截断，
         // 这里留一条日志，方便确认「打开生硬」是否由某次 replaceTop 引起。
         val prev = stack().lastOrNull()
@@ -104,6 +113,7 @@ class AppNavigation(
     }
 
     fun openDeepLink(thread: AppRoute.Thread) {
+        enterToken++
         val deep = stacks.getValue(AppRoute.Deep)
         deep.clear()
         deep.add(thread)

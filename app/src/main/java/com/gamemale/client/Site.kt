@@ -87,6 +87,36 @@ data class PostItem(
     val links: List<Pair<String, String>> = emptyList()
 )
 
+data class PollOption(
+    val id: String,
+    val text: String,
+    val percent: Float? = null,
+    val votes: Int? = null,
+    val color: String? = null,
+    /** 点开看的大图 */
+    val image: String? = null,
+    /** 列表里用的小图；没有就用 image */
+    val thumb: String? = null
+)
+
+/**
+ * 帖子里的 Discuz 投票。
+ * 未投票且「投票后结果可见」时只有选项；结果公开或已经投过时带百分比和票数。
+ * canVote 为真时才有可提交的选项 id、action 和 formhash。
+ */
+data class ThreadPoll(
+    val action: String,
+    val formhash: String,
+    val multiple: Boolean,
+    val maxChoices: Int,
+    val voters: Int,
+    val summary: String,
+    val timer: String,
+    val note: String,
+    val canVote: Boolean,
+    val options: List<PollOption>
+)
+
 data class ThreadPage(
     val subject: String,
     val typeName: String?,
@@ -95,7 +125,8 @@ data class ThreadPage(
     val pageNo: Int,
     val pageCount: Int,
     val forumUrl: String?,
-    val lastEdit: String = ""
+    val lastEdit: String = "",
+    val poll: ThreadPoll? = null
 )
 
 /**
@@ -643,8 +674,136 @@ object Site {
             ?.let { t -> Regex("于\\s*(.+?)\\s*编辑").find(t)?.groupValues?.get(1) ?: t }
             .orEmpty().trim()
         val (pages, pageNo, pageCount) = pagination(doc)
-        return ThreadPage(subject, typeName, posts, pages, pageNo, pageCount, forumUrl, lastEdit)
+        return ThreadPage(subject, typeName, posts, pages, pageNo, pageCount, forumUrl, lastEdit, parsePoll(doc))
     }
+
+    /**
+     * 投票表单。电脑版模板把 #poll 放在楼主正文后面：
+     * 能投时是 radio/checkbox（name=pollanswers[]），结果可见时在下一行用 .pbr 画得票条。
+     * 图片投票走 div.polltd。页头「发起投票」链接不在这个表单里，不会被当成投票。
+     */
+    fun parsePoll(html: String): ThreadPoll? = parsePoll(Jsoup.parse(html, SITE))
+
+    private fun parsePoll(doc: org.jsoup.nodes.Document): ThreadPoll? {
+        val form = doc.selectFirst("form#poll")
+            ?: doc.select("form").firstOrNull { it.attr("action").contains("votepoll") }
+            ?: return null
+        val summary = tidy(form.selectFirst(".pinf")?.text().orEmpty())
+            .replace("查看投票参与人", "")
+            .replace(Regex("^[\\s,，]+|[\\s,，]+$"), "")
+            .trim()
+        val timer = tidy(form.selectFirst("p.ptmr")?.text().orEmpty())
+        val inputs = form.select("input[name^=pollanswers]")
+        val multiple = inputs.any { it.attr("type").equals("checkbox", ignoreCase = true) } ||
+            (inputs.isEmpty() && summary.contains("多选"))
+        val maxChoices = Regex("最多可选\\s*(\\d+)").find(summary)?.groupValues?.get(1)?.toIntOrNull()
+            ?: if (multiple) 0 else 1
+        val voters = Regex("(\\d+)\\s*人参与").find(summary)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val canVote = inputs.any { !it.hasAttr("disabled") } &&
+            form.selectFirst("#pollsubmit, button[name=pollsubmit]") != null
+        val note = pollNote(form)
+        val options = if (form.selectFirst("div.polltd") != null) parseImagePoll(form) else parseTextPoll(form)
+        if (options.isEmpty()) return null
+        val action = form.absUrl("action").ifBlank { form.attr("action") }
+        val formhash = form.selectFirst("input[name=formhash]")?.attr("value").orEmpty()
+        return ThreadPoll(
+            action = action,
+            formhash = formhash,
+            multiple = multiple,
+            maxChoices = maxChoices,
+            voters = voters,
+            summary = summary,
+            timer = timer,
+            note = note,
+            canVote = canVote && formhash.isNotBlank() && action.isNotBlank(),
+            options = options
+        )
+    }
+
+    private fun parseTextPoll(form: Element): List<PollOption> {
+        val options = ArrayList<PollOption>()
+        var current: PollOption? = null
+        fun flush() {
+            current?.takeIf { it.text.isNotEmpty() || it.id.isNotEmpty() }?.let { options.add(it) }
+            current = null
+        }
+        for (tr in form.select("div.pcht tr")) {
+            val input = tr.selectFirst("input[name^=pollanswers]")
+            if (input == null && tr.selectFirst("button, #pollsubmit") != null) {
+                flush()
+                continue
+            }
+            val label = tidy(tr.selectFirst("label")?.text().orEmpty())
+                .ifEmpty { tidy(tr.selectFirst("td.pvt")?.text().orEmpty()) }
+            val bar = tr.selectFirst(".pbr")
+            if (input != null || label.isNotEmpty()) {
+                flush()
+                current = PollOption(id = input?.attr("value").orEmpty(), text = label)
+            }
+            val pending = current
+            if (bar != null && pending != null) {
+                val stat = barStat(bar, tr.text())
+                current = pending.copy(percent = stat.first, votes = stat.second, color = stat.third)
+                flush()
+            }
+        }
+        flush()
+        return options
+    }
+
+    private fun parseImagePoll(form: Element): List<PollOption> {
+        val options = ArrayList<PollOption>()
+        for (cell in form.select("div.polltd")) {
+            val input = cell.selectFirst("input[name^=pollanswers]")
+            val text = tidy(cell.selectFirst("p")?.text().orEmpty())
+            if (text.isEmpty() && input == null) continue
+            val img = cell.selectFirst("img")
+            fun imageUrl(attr: String): String? {
+                val u = img?.absUrl(attr).orEmpty()
+                if (!u.startsWith("http") || u.contains("nophoto") || u.contains("/static/image/")) return null
+                return u
+            }
+            val thumb = imageUrl("src")
+            val image = imageUrl("zoomfile") ?: imageUrl("file") ?: thumb
+            val jdt = cell.selectFirst(".jdt")
+            val stat = if (jdt != null) barStat(jdt, cell.text()) else Triple(null, null, null)
+            options.add(
+                PollOption(
+                    id = input?.attr("value").orEmpty(),
+                    text = text,
+                    percent = stat.first,
+                    votes = stat.second,
+                    color = stat.third,
+                    image = image,
+                    thumb = thumb?.takeIf { it != image }
+                )
+            )
+        }
+        return options
+    }
+
+    /** .pbr / .jdt 的宽度、颜色，以及旁边的「70% (7)」或「7票」 */
+    private fun barStat(bar: Element, around: String): Triple<Float?, Int?, String?> {
+        val style = bar.attr("style")
+        val width = Regex("width:\\s*([0-9.]+)\\s*%?").find(style)?.groupValues?.get(1)?.toFloatOrNull()
+        val color = Regex("background-color:\\s*#?([0-9A-Fa-f]{6})").find(style)?.groupValues?.get(1)
+            ?.let { "#" + it.uppercase() }
+        val percent = Regex("([0-9.]+)\\s*%").find(around)?.groupValues?.get(1)?.toFloatOrNull() ?: width
+        val votes = Regex("\\((\\d+)\\)").find(around)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex("(\\d+)\\s*票").find(around)?.groupValues?.get(1)?.toIntOrNull()
+        return Triple(percent, votes, color)
+    }
+
+    private fun pollNote(form: Element): String {
+        val cell = form.select("div.pcht tr").lastOrNull() ?: return ""
+        val text = tidy(cell.text())
+        if (cell.selectFirst("#pollsubmit, button[name=pollsubmit]") != null) {
+            return if (text.contains("公开投票")) "公开投票，其他人可以看到你的选择" else ""
+        }
+        return text
+    }
+
+    private fun tidy(s: String): String = s.replace('\u00A0', ' ').replace(Regex("\\s+"), " ").trim()
 
     /**
      * 搜索结果兜底解析：搜索页模板和版块页不一样，直接抓所有 thread-<tid> 链接，
@@ -811,6 +970,36 @@ object Site {
             if (out.add(u) && out.size >= n) break
         }
         return out
+    }
+
+    /**
+     * Discuz ajax 回包里的提示文案。
+     * 回复、评分带 handlekey，是 succeedhandle_fastpost('url','文案')。
+     * 投票走 inajax 且带 location 时，正文只有一句跳回帖子的脚本，没有 succeedhandle_。
+     * WebView 把 XML 展成页面时，单引号会变成 &#39;，先还原再匹配。
+     */
+    fun ajaxNotice(html: String): String? {
+        val decoded = html
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+        fun unescape(raw: String) = raw
+            .replace("\\'", "'")
+            .replace("\\\"", "\"")
+            .replace("\\n", " ")
+            .trim()
+        val succeed = Regex("""succeedhandle_\w*\(\s*'((?:\\'|[^'])*)'\s*,\s*'((?:\\'|[^'])*)'""")
+        succeed.find(decoded)?.groupValues?.get(2)?.let { unescape(it) }?.takeIf { it.isNotBlank() }
+            ?.let { return it.take(140) }
+        val error = Regex("""errorhandle_\w*\(\s*'((?:\\'|[^'])*)'""")
+        error.find(decoded)?.groupValues?.get(1)?.let { unescape(it) }?.takeIf { it.isNotBlank() }
+            ?.let { return it.take(140) }
+        val jump = Regex("""window\.location\.href\s*=\s*'([^']*)'""").find(decoded)?.groupValues?.get(1).orEmpty()
+        if (jump.contains("viewthread") || jump.contains("thread-")) return "已跳回帖子"
+        return null
     }
 
     /** 页面里任意表单的 formhash，回复兜底用 */

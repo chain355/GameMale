@@ -83,6 +83,10 @@ class Fetcher(private val ctx: Context) {
                     "fetch",
                     "主框架错误 code=" + error.errorCode + " " + error.description + " url=" + request.url
                 )
+                // 本地提交页被拒绝时不要干等超时，界面会一直停在「正在提交」。
+                if (!done && request.url?.scheme == "file") {
+                    finish(Result.failure(IllegalStateException("无法打开本地提交页")))
+                }
             }
 
             override fun onReceivedHttpError(
@@ -371,9 +375,15 @@ class Fetcher(private val ctx: Context) {
                 .append(htmlEscape(v)).append("\" />")
         }
         sb.append("</form><script>document.getElementById('f').submit();</script></body></html>")
-        val f = java.io.File(ctx.filesDir, "submit.html")
-        f.writeText(sb.toString(), Charsets.UTF_8)
-        web.loadUrl("file://" + f.absolutePath)
+        // 用站点做基址，表单才算同域提交，Cookie 和编码都跟浏览器点按钮一致。
+        // 直接 loadUrl(file://) 在这台 WebView 上会被拒绝。
+        web.loadDataWithBaseURL(
+            "https://www.gamemale.com/",
+            sb.toString(),
+            "text/html",
+            "UTF-8",
+            null
+        )
     }
 
     private fun htmlEscape(v: String): String = v
@@ -396,57 +406,153 @@ class Fetcher(private val ctx: Context) {
         val g = gen
         web.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { value ->
             if (done || g != gen) return@evaluateJavascript
-            val html = runCatching {
-                (JSONTokener(value).nextValue() as? String) ?: ""
-            }.getOrDefault("")
-            val tid = currentUrl?.let { Regex("thread-(\\d+)").find(it)?.groupValues?.get(1) }
-            // 手机版列表的翻页在帖子后面。threadListTit 第一张卡片就有，
-            // 页面一过 40KB 就收的话，底部分页还没进 DOM，首页页码会整条消失。
-            // WebView 模板是 select#dumppage，触屏版才是 div.pg。
-            val mobileListReady = html.contains("threadListTit") &&
-                (html.contains("id=\"dumppage\"") ||
-                    html.contains("class=\"pg\"") || html.contains("class=\"pg ") ||
-                    html.contains("class=\"nxt\""))
-            val looksComplete = html.contains("id=\"postlist\"") ||
-                html.contains("id=\"threadlist\"") || html.contains("normalthread_") ||
-                html.contains("id=\"messagetext\"") ||
-                mobileListReady
-            when {
-                html.isBlank() -> if (early) return@evaluateJavascript else retryOrFail("页面为空")
-                // 只收 WebView 展示的 ajax XML。帖子页脚本里也会出现 succeedhandle_，不能靠这个词判断。
-                isAjaxResult(html) -> finish(Result.success(html))
-                // Cloudflare 的验证页是"活的"：它要靠页面里的 JS 自己算完再跳转。
-                // 之前一见验证页就失败重载，等于每次把验证重新开始一遍，永远过不去。
-                // 这里改成原地等它自己跳走。
-                isChallenge(html) -> {
-                    if (early) return@evaluateJavascript
-                    challengeWait++
-                    if (challengeWait > 6) {
-                        retryOrFail("遇到 Cloudflare 验证")
-                    } else {
-                        Diag.log("fetch", "等待验证通过 第" + challengeWait + "次")
-                        main.postDelayed({
-                            if (!done && g == gen) extract()
-                        }, 900)
-                    }
+            val html = jsString(value)
+            // 投票这类 inajax 回包经常被 WebView 包成 XML 查看页，outerHTML 里没有脚本。
+            // 再读源节点、shadow 和可见文本，并把几份原文落盘，方便对照判定。
+            if (shouldProbeAjax(html)) {
+                web.evaluateJavascript(AJAX_PROBE) { extra ->
+                    if (done || g != gen) return@evaluateJavascript
+                    val picked = takeAjaxBody(html, jsString(extra))
+                    handleExtract(picked, early, g)
                 }
-                // 帖子被删/审核中：站点返回的页面里没有自己的 thread 链接，
-                // 之前会被当成「拿到的不是目标帖子」重试三次，白等一轮。直接判定、直接失败。
-                (html.contains("主题不存在") || html.contains("已被删除") ||
-                    html.contains("正在被审核") || html.contains("指定的主题不存在")) &&
-                    (html.length < 60_000 || !html.contains("id=\"postlist\"")) -> {
-                    if (early) return@evaluateJavascript
-                    finish(Result.failure(IllegalStateException("帖子已被删除或正在审核")))
-                }
-                tid != null && !html.contains("thread-$tid") && !html.contains("id=\"messagetext\"") ->
-                    if (early) return@evaluateJavascript else retryOrFail("拿到的不是目标帖子")
-                // 提前取到的可能只是半截 DOM，没看到正文容器就等 onPageFinished 再取
-                early && (html.length < 40_000 || !looksComplete) -> return@evaluateJavascript
-                else -> {
-                    if (early) Diag.log("fetch", "提前取到 bytes=" + html.length)
-                    finish(Result.success(html))
+                return@evaluateJavascript
+            }
+            handleExtract(html, early, g)
+        }
+    }
+
+    private fun handleExtract(html: String, early: Boolean, g: Int) {
+        if (done || g != gen) return
+        val tid = currentUrl?.let { Regex("thread-(\\d+)").find(it)?.groupValues?.get(1) }
+        // 手机版列表的翻页在帖子后面。threadListTit 第一张卡片就有，
+        // 页面一过 40KB 就收的话，底部分页还没进 DOM，首页页码会整条消失。
+        // WebView 模板是 select#dumppage，触屏版才是 div.pg。
+        val mobileListReady = html.contains("threadListTit") &&
+            (html.contains("id=\"dumppage\"") ||
+                html.contains("class=\"pg\"") || html.contains("class=\"pg ") ||
+                html.contains("class=\"nxt\""))
+        val looksComplete = html.contains("id=\"postlist\"") ||
+            html.contains("id=\"threadlist\"") || html.contains("normalthread_") ||
+            html.contains("id=\"messagetext\"") ||
+            mobileListReady
+        when {
+            html.isBlank() -> if (early) return else retryOrFail("页面为空")
+            // 只收 WebView 展示的 ajax XML。帖子页脚本里也会出现 succeedhandle_，不能靠这个词判断。
+            isAjaxResult(html) -> finish(Result.success(html))
+            // Cloudflare 的验证页是"活的"：它要靠页面里的 JS 自己算完再跳转。
+            // 之前一见验证页就失败重载，等于每次把验证重新开始一遍，永远过不去。
+            // 这里改成原地等它自己跳走。
+            isChallenge(html) -> {
+                if (early) return
+                challengeWait++
+                if (challengeWait > 6) {
+                    retryOrFail("遇到 Cloudflare 验证")
+                } else {
+                    Diag.log("fetch", "等待验证通过 第" + challengeWait + "次")
+                    main.postDelayed({
+                        if (!done && g == gen) extract()
+                    }, 900)
                 }
             }
+            // 帖子被删/审核中：站点返回的页面里没有自己的 thread 链接，
+            // 之前会被当成「拿到的不是目标帖子」重试三次，白等一轮。直接判定、直接失败。
+            (html.contains("主题不存在") || html.contains("已被删除") ||
+                html.contains("正在被审核") || html.contains("指定的主题不存在")) &&
+                (html.length < 60_000 || !html.contains("id=\"postlist\"")) -> {
+                if (early) return
+                finish(Result.failure(IllegalStateException("帖子已被删除或正在审核")))
+            }
+            tid != null && !html.contains("thread-$tid") && !html.contains("id=\"messagetext\"") ->
+                if (early) return else retryOrFail("拿到的不是目标帖子")
+            // 提前取到的可能只是半截 DOM，没看到正文容器就等 onPageFinished 再取
+            early && (html.length < 40_000 || !looksComplete) -> return
+            else -> {
+                if (early) Diag.log("fetch", "提前取到 bytes=" + html.length)
+                finish(Result.success(html))
+            }
+        }
+    }
+
+    private fun jsString(value: String?): String = runCatching {
+        (JSONTokener(value).nextValue() as? String) ?: ""
+    }.getOrDefault("")
+
+    /** outerHTML 里没有成功/失败脚本时，再挖 XML 查看器的源节点。 */
+    private fun shouldProbeAjax(html: String): Boolean {
+        val url = currentUrl.orEmpty()
+        val ajax = url.contains("votepoll") || url.contains("inajax=1") || html.contains("xml-viewer-style")
+        if (!ajax) return false
+        return !html.contains("succeedhandle_") && !html.contains("errorhandle_")
+    }
+
+    /**
+     * 探测 XML 查看页里 outerHTML 藏不住的原文。
+     * 返回值再被 evaluateJavascript 包成 JSON 字符串。
+     */
+    private val AJAX_PROBE =
+        "(function(){function cut(s){s=s||'';return s.length>80000?s.slice(0,80000):s;}" +
+            "var src=document.getElementById('webkit-xml-viewer-source-xml');" +
+            "var shadow='';try{if(src&&src.shadowRoot)shadow=src.shadowRoot.innerHTML||src.shadowRoot.textContent||'';}catch(e){}" +
+            "var bodyText='';try{bodyText=document.body?(document.body.innerText||''):'';}catch(e){}" +
+            "return JSON.stringify({src:src?(src.innerHTML||''):'',srcText:src?(src.textContent||''):'',shadow:cut(shadow)," +
+            "bodyText:cut(bodyText),title:document.title||'',kids:document.body?document.body.childElementCount:-1});})()"
+
+    /** 几份原文里优先用带 succeedhandle_ / errorhandle_ / root 的那份，并整份落盘。 */
+    private fun takeAjaxBody(outer: String, probeJson: String): String {
+        val obj = runCatching { org.json.JSONObject(probeJson) }.getOrNull()
+        val src = obj?.optString("src").orEmpty()
+        val srcText = obj?.optString("srcText").orEmpty()
+        val shadow = obj?.optString("shadow").orEmpty()
+        val bodyText = obj?.optString("bodyText").orEmpty()
+        val parts = listOf("src" to src, "srcText" to srcText, "shadow" to shadow, "bodyText" to bodyText, "outer" to outer)
+        val picked = parts.firstOrNull { (_, v) ->
+            v.contains("succeedhandle_") || v.contains("errorhandle_") || v.contains("<root") || v.contains("CDATA")
+        } ?: ("outer" to outer)
+        saveAjaxCapture(outer, obj, picked.first)
+        Diag.log(
+            "fetch",
+            "ajax探测 outer=" + outer.length +
+                " src=" + src.length +
+                " srcText=" + srcText.length +
+                " shadow=" + shadow.length +
+                " text=" + bodyText.length +
+                " kids=" + (obj?.optInt("kids", -1) ?: -1) +
+                " title=" + obj?.optString("title").orEmpty().take(40) +
+                " 选用=" + picked.first +
+                " 句柄=" + handleFlag(picked.second)
+        )
+        return picked.second
+    }
+
+    private fun handleFlag(text: String): String = when {
+        text.contains("succeedhandle_") -> "succeed"
+        text.contains("errorhandle_") -> "error"
+        else -> "无"
+    }
+
+    private fun saveAjaxCapture(outer: String, obj: org.json.JSONObject?, picked: String) {
+        runCatching {
+            val dir = java.io.File(ctx.filesDir, "logs")
+            dir.mkdirs()
+            val body = buildString {
+                append("url=").append(currentUrl).append('\n')
+                append("picked=").append(picked).append('\n')
+                append("title=").append(obj?.optString("title").orEmpty()).append('\n')
+                append("kids=").append(obj?.optInt("kids", -1) ?: -1).append('\n')
+                append("\n===== OUTER =====\n")
+                append(outer)
+                append("\n===== SRC =====\n")
+                append(obj?.optString("src").orEmpty())
+                append("\n===== SRC TEXT =====\n")
+                append(obj?.optString("srcText").orEmpty())
+                append("\n===== SHADOW =====\n")
+                append(obj?.optString("shadow").orEmpty())
+                append("\n===== BODY TEXT =====\n")
+                append(obj?.optString("bodyText").orEmpty())
+            }
+            java.io.File(dir, "vote-capture.txt").writeText(body)
+        }.onFailure {
+            Diag.log("fetch", "ajax原文保存失败 " + it.message)
         }
     }
 
