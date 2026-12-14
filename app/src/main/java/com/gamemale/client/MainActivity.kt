@@ -584,6 +584,7 @@ class MainActivity : ComponentActivity() {
                         replyOpen = true
                     },
                     onRate = { pid -> openRate(pid) },
+                    onVote = { poll, ids, done -> sendVote(poll, ids, done) },
                     onAttach = { at -> openAttach(at) },
                     onImage = { url ->
                         imageGroup = previewImagesFor(url)
@@ -1443,10 +1444,10 @@ class MainActivity : ComponentActivity() {
         toast("没能调起浏览器，请检查默认应用设置")
     }
 
-    /** 帖子页手动刷新：重抓正文并保留当前页，失败只提示 */
-    private fun reloadThread(url: String) {
+    /** 帖子页手动刷新：重抓正文并保留当前页，失败只提示。quiet 用于投票后刷新，不再重复说「正在刷新」。 */
+    private fun reloadThread(url: String, quiet: Boolean = false, onDone: ((Boolean) -> Unit)? = null) {
         Diag.log("thread", "手动刷新 " + url)
-        toast("正在刷新正文…")
+        if (!quiet) toast("正在刷新正文…")
         val keep = threadPage
         fetcher.fetch(url, fresh = true) { r ->
             runOnUiThread {
@@ -1454,12 +1455,14 @@ class MainActivity : ComponentActivity() {
                     if (!looksLikeThread(html)) {
                         val notice = Site.parseThreadNotice(html)?.message
                         toast(if (notice != null) "刷新失败：$notice" else "刷新失败：这次没拿到正文，稍后再试")
+                        onDone?.invoke(false)
                         return@onSuccess
                     }
                     val tp = Site.parseThread(html)
                     if (tp.posts.isEmpty()) {
                         val notice = Site.parseThreadNotice(html)?.message
                         toast(if (notice != null) "刷新失败：$notice" else "刷新失败：页面里没有楼层")
+                        onDone?.invoke(false)
                         return@onSuccess
                     }
                     showThread(url, tp)
@@ -1468,10 +1471,81 @@ class MainActivity : ComponentActivity() {
                     tidOf(url)?.let { cache.save(it, tp.subject, tp.lastEdit, html) }
                     refreshCacheStats()
                     prefetchThreadImages(tp)
-                    toast("正文已刷新")
+                    if (!quiet) toast("正文已刷新")
+                    onDone?.invoke(true)
                 }.onFailure {
                     if (keep != null) showThread(url, keep) else threadPage = null
                     toast("刷新失败：" + (it.message ?: ""))
+                    onDone?.invoke(false)
+                }
+            }
+        }
+    }
+
+    /** 提交 Discuz 投票。成功或「已经投过票」都静默刷新正文，把得票条拉回来。 */
+    private fun sendVote(poll: ThreadPoll, optionIds: List<String>, done: (VoteUi) -> Unit) {
+        if (!loggedIn) {
+            toast("登录后才能投票")
+            openLogin()
+            done(VoteUi.Idle)
+            return
+        }
+        if (!poll.canVote || poll.formhash.isBlank() || poll.action.isBlank()) {
+            toast("这个投票现在不能提交")
+            done(VoteUi.Idle)
+            return
+        }
+        if (optionIds.isEmpty()) {
+            toast("先选一个选项")
+            done(VoteUi.Idle)
+            return
+        }
+        if (poll.multiple && poll.maxChoices > 0 && optionIds.size > poll.maxChoices) {
+            toast("最多可选 " + poll.maxChoices + " 项")
+            done(VoteUi.Idle)
+            return
+        }
+        // 和浏览器点「提交」一样：让 WebView 自己编码 pollanswers[]。
+        // 预先拼好的 postUrl 请求体曾被站点判成参数错误。
+        val fields = mutableListOf("formhash" to poll.formhash, "pollsubmit" to "true")
+        optionIds.forEach { fields.add("pollanswers[]" to it) }
+        val action = poll.action + (if (poll.action.contains("?")) "&" else "?") + "inajax=1"
+        Diag.log(
+            "vote",
+            "表单提交 选项=" + optionIds.size + " ids=" + optionIds.joinToString(",") +
+                " 多选=" + poll.multiple
+        )
+        fetcher.postForm(action, fields) { r ->
+            runOnUiThread {
+                r.onSuccess { xml ->
+                    acceptSubmit("vote", xml) { ok, detail ->
+                        val already = detail.contains("已经投过票")
+                        val rejected = listOf("抱歉", "失败", "不能", "无权", "错误").any { detail.contains(it) }
+                        when {
+                            already || (ok && !rejected) -> {
+                                toast(when {
+                                    already -> "你已经投过票"
+                                    detail.contains("成功") || detail.contains("感谢") -> detail.take(40)
+                                    else -> "投票已提交"
+                                })
+                                done(VoteUi.Fetching)
+                                val url = (routes.top as? AppRoute.Thread)?.url
+                                if (url == null) done(VoteUi.Idle)
+                                else reloadThread(url, quiet = true) { done(VoteUi.Idle) }
+                            }
+                            isLoginExpired(detail) -> {
+                                done(VoteUi.Idle)
+                                failNeedLogin()
+                            }
+                            else -> {
+                                toast(detail.ifBlank { "投票没有提交成功" })
+                                done(VoteUi.Idle)
+                            }
+                        }
+                    }
+                }.onFailure {
+                    toast("投票失败：" + (it.message ?: ""))
+                    done(VoteUi.Idle)
                 }
             }
         }
@@ -4318,19 +4392,20 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 成功回包往往只剩一段脚本：succeedhandle_fastpost(url, message)。
-     * 把脚本整段剥掉之后正文是空的，要先把 message 参数拿出来。
+     * 投票不带 handlekey，函数名是 succeedhandle_，下划线后没有名字。
      */
-    private fun ajaxScriptMessage(xml: String): String? {
-        fun unescape(raw: String) = raw
-            .replace("\\'", "'")
-            .replace("\\\"", "\"")
-            .replace("\\n", " ")
-            .trim()
-        val succeed = Regex("""succeedhandle_\w+\(\s*'((?:\\'|[^'])*)'\s*,\s*'((?:\\'|[^'])*)'""")
-        succeed.find(xml)?.groupValues?.get(2)?.let { unescape(it) }?.takeIf { it.isNotBlank() }
-            ?.let { return it.take(140) }
-        val error = Regex("""errorhandle_\w+\(\s*'((?:\\'|[^'])*)'""")
-        return error.find(xml)?.groupValues?.get(1)?.let { unescape(it) }?.takeIf { it.isNotBlank() }?.take(140)
+    private fun ajaxScriptMessage(xml: String): String? = Site.ajaxNotice(xml)
+
+    /** 回包里 succeed/error 句柄的样子。空句柄记成「空」，避免和「没找到」混在一起。地址不写进日志。 */
+    private fun ajaxHandleNote(xml: String): String {
+        val call = Regex("""(succeed|error)handle_(\w*)\(""").find(xml)
+            ?: Regex("""(succeed|error)handle_(\w*)\(""").find(
+                xml.replace("&#39;", "'").replace("&apos;", "'").replace("&quot;", "\"")
+            )
+        if (call == null) return "句柄=无"
+        val kind = call.groupValues[1]
+        val name = call.groupValues[2].ifEmpty { "空" }
+        return "句柄=" + kind + ":" + name
     }
 
     /** 站点返回里出现"请先登录"这类文案，说明 Cookie 已经过期 */
@@ -4391,7 +4466,11 @@ class MainActivity : ComponentActivity() {
      */
     private fun acceptSubmit(dumpKind: String, xml: String, onXml: (Boolean, String) -> Unit) {
         val (ok, detail) = judgeXml(xml)
-        Diag.log("submit", "判定 kind=" + dumpKind + " ok=" + ok + " detail=" + detail)
+        Diag.log(
+            "submit",
+            "判定 kind=" + dumpKind + " ok=" + ok + " detail=" + detail +
+                " len=" + xml.length + " " + ajaxHandleNote(xml)
+        )
         if (!ok && !detail.contains("已经回复过") && !xml.contains("已经回复过")) {
             dumpText("submit-$dumpKind", xml)
         }

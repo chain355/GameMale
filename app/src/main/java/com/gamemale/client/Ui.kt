@@ -221,9 +221,6 @@ import androidx.compose.ui.node.requireView
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import android.os.Build
-import android.provider.Settings
-import android.util.Log
 import android.view.ViewTreeObserver
 import kotlin.math.ceil
 import com.itos.coui.icons.CouiIcons
@@ -1004,24 +1001,6 @@ private fun SearchDialog(
     backdrop: CouiBackdrop?
 ) {
     val colors = CouiTheme.colorScheme
-    val materialCtx = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(backdrop != null, history.size) {
-        val resolver = materialCtx.contentResolver
-        val sysBlur = runCatching {
-            Settings.System.getInt(resolver, "system_material_blur_enable", 1)
-        }.getOrElse { -1 }
-        val stroke = runCatching {
-            Settings.System.getInt(resolver, "system_material_stroke_enable", 1)
-        }.getOrElse { -1 }
-        val low = runCatching { Settings.Global.getInt(resolver, "low_power", 0) }.getOrElse { -1 }
-        glassLog(
-            "search open backdrop=" + (backdrop != null) +
-                " history=" + history.size +
-                " sdk=" + Build.VERSION.SDK_INT +
-                " floating=" + floatingChromeAllowed() +
-                " sysBlur=" + sysBlur + " stroke=" + stroke + " lowPower=" + low
-        )
-    }
     var text by remember { mutableStateOf("") }
     // 首帧先保持不可见，再切到可见，才能让遮罩和输入栏真正播放入场动画。
     var shown by remember { mutableStateOf(false) }
@@ -1121,11 +1100,7 @@ private fun HistoryChip(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val shape = RoundedCornerShape(18.dp)
-    val chipGlass = BackdropSupportsChip(backdrop)
-    LaunchedEffect(text, chipGlass) {
-        glassLog("history chip glass=" + chipGlass + " backdrop=" + (backdrop != null) + " text=" + text)
-    }
-    val glass = if (chipGlass) {
+    val glass = if (BackdropSupportsChip(backdrop)) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop!!,
             shape = { shape },
@@ -1214,11 +1189,6 @@ private fun CouiFallbackSearchBar(
 private fun BackdropSupportsChip(backdrop: CouiBackdrop?): Boolean =
     backdrop != null
 
-private fun glassLog(msg: String) {
-    Log.i("GameMaleGlass", msg)
-    Diag.log("glass", msg)
-}
-
 @Composable
 fun Txt(
     text: String,
@@ -1259,7 +1229,15 @@ internal object NavMotion {
     var gestureCommit = false
     /** NavigationEvent.EDGE_LEFT = 0，EDGE_RIGHT = 1。 */
     var gestureEdge = 0
+    /**
+     * 已经在屏幕上展开过的进入代号。预测性返回取消时栈顶没变，代号也不会变，
+     * 导航库却会再跑一场正向过渡；代号对得上就说明这不是一次新的点击进入。
+     */
+    var settledToken = 0
 }
+
+/** 每个点击区域对应的进入代号。同一页再次打开会换成新代号，取消手势不会。 */
+private val pageEnterTokens = HashMap<String, Int>()
 
 private val openSpots = mutableStateMapOf<String, Rect>()
 
@@ -1330,8 +1308,20 @@ private fun Modifier.markSpot(key: String?): Modifier {
  * 比页面底色更亮，会整屏闪一下。
  */
 @Composable
-private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifier {
+private fun Modifier.motionFrom(
+    key: String?,
+    inPlace: Boolean = false,
+    isTop: Boolean = false,
+    enterToken: Int = 0,
+): Modifier {
     if (key == null || inPlace) return this
+    // 新的点击进入才换代号。手势取消时代号已经结算，不能把正在显示的页又记成一次新进入。
+    val myToken = if (isTop && enterToken != NavMotion.settledToken) {
+        pageEnterTokens[key] = enterToken
+        enterToken
+    } else {
+        pageEnterTokens.getOrPut(key) { enterToken }
+    }
     // 进入详情后固定本次导航的点击区域。异步缩略图、缓存正文首帧或列表位移
     // 不能再改变正在插值的 spot，否则从第二项等会发生尺寸变化的卡片进入时会顿一下。
     val spot = remember(key) { openSpots[key] }
@@ -1366,6 +1356,8 @@ private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifie
     }
     // 侧滑的位移由导航库那一场滑出负责。这里再挂点击位置的缩放会叠上去。
     if (NavMotion.predictive || NavMotion.gestureCommit) {
+        // 手势已经把这一页留在屏幕上。取消后的正向过渡不能再从点击处展开。
+        if (isTop && enterToken > NavMotion.settledToken) NavMotion.settledToken = enterToken
         logOnce(1, "enter $key skip=gesture")
         return this
     }
@@ -1389,7 +1381,10 @@ private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifie
     val needManual = remember(key) { arriving && !running }
     val manual = remember(key) { Animatable(if (needManual) 0f else 1f) }
     LaunchedEffect(key) {
-        if (needManual) manual.animateTo(1f, tween(420, easing = pageMotionEasing))
+        if (needManual && myToken > NavMotion.settledToken) {
+            manual.animateTo(1f, tween(420, easing = pageMotionEasing))
+            NavMotion.settledToken = maxOf(NavMotion.settledToken, myToken)
+        }
     }
     if (needManual && NavMotion.enterHeld) {
         NavMotion.enterHeld = false
@@ -1399,12 +1394,22 @@ private fun Modifier.motionFrom(key: String?, inPlace: Boolean = false): Modifie
         NavMotion.enterHeld = false
         logOnce(2, "enter $key hold released t=$t running=$running fresh=$freshEnter")
     }
+    // 这一页已经展开过。预测性返回取消时，导航库会把当前页再当成一次正向进入，
+    // 状态常常是 PreEnter→Visible，而不是 PostExit→Visible，上面的 restoring 判断拦不住。
+    if (!leaving && myToken > 0 && NavMotion.settledToken >= myToken) {
+        NavMotion.enterHeld = false
+        logOnce(1, "enter $key skip=already-shown")
+        return this
+    }
     // 过渡还停在终点时，新页会先被画成整屏。这段时间不画，底下仍是上一页。
     // 不用 graphicsLayer(alpha=0)：那会建一张离屏层，第一帧清成白色。
     if (arriving && NavMotion.enterHeld) {
         return drawWithContent { }
     }
     if (!needManual && (!running || (!leaving && !arriving))) {
+        if (isTop && arriving && myToken > NavMotion.settledToken) {
+            NavMotion.settledToken = myToken
+        }
         logOnce(1, "enter $key skip=settled running=$running leaving=$leaving arriving=$arriving")
         return this
     }
@@ -1472,6 +1477,7 @@ fun AppUi(
     onDeleteHistory: (List<Long>) -> Unit = {},
     onReply: () -> Unit,
     onRate: (String) -> Unit,
+    onVote: (ThreadPoll, List<String>, (VoteUi) -> Unit) -> Unit = { _, _, done -> done(VoteUi.Idle) },
     onAttach: (AttachItem) -> Unit,
     onImage: (String) -> Unit,
     replyOpen: Boolean,
@@ -2032,7 +2038,12 @@ fun AppUi(
                 }
                 Box(
                     Modifier
-                        .motionFrom(pageBoundsKey(page), inPlace)
+                        .motionFrom(
+                            pageBoundsKey(page),
+                            inPlace = inPlace,
+                            isTop = page == nav.top,
+                            enterToken = nav.enterToken,
+                        )
                         .fillMaxSize()
                         .background(colors.background)
                 ) {
@@ -2262,7 +2273,9 @@ fun AppUi(
                                 // 缓存命中与网络打开因此走完全相同的过渡负载。
                                 val navTransition = LocalNavAnimatedContentScope.current.transition
                                 val entering = nav.top == thread &&
-                                    nav.arrivalOf(thread) == NavArrival.Enter && !NavMotion.popping
+                                    nav.arrivalOf(thread) == NavArrival.Enter &&
+                                    !NavMotion.popping &&
+                                    nav.enterToken != NavMotion.settledToken
                                 var bodyMounted by remember(thread.url) { mutableStateOf(!entering) }
                                 LaunchedEffect(thread.url, entering) {
                                     val bodyClock = System.currentTimeMillis()
@@ -2327,7 +2340,7 @@ fun AppUi(
                                         } else {
                                             ThreadView(
                                                 page = body, loading = ui.loading, onLoad = onLoad, onExternal = onExternal,
-                                                onReply = onReply, onRate = onRate, onAttach = onAttach, onImage = onImage,
+                                                onReply = onReply, onRate = onRate, onVote = onVote, onAttach = onAttach, onImage = onImage,
                                                 listState = threadListState, threadTid = threadTid,
                                                 attachments = attachments, attachLoads = attachLoads, attachTexts = attachTexts,
                                                 attachFocus = attachFocus, onFocusConsumed = onFocusConsumed,
@@ -2419,7 +2432,9 @@ fun AppUi(
                 modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
                     val inPlace = nav.arrivalOf(nav.top) == NavArrival.InPlace
-                    val gestureReturn = NavMotion.predictive || NavMotion.gestureCommit
+                    // 手势取消不改 enterToken，但导航库会走这条正向过渡。已经展开过的页不能再设 enterHeld。
+                    val gestureReturn = NavMotion.predictive || NavMotion.gestureCommit ||
+                        (nav.enterToken > 0 && nav.enterToken == NavMotion.settledToken)
                     NavMotion.popping = false
                     if (gestureReturn) {
                         // 侧滑取消会被当成一次正向过渡。不能再置 enterHeld，否则当前页会从点击位置重新展开。
@@ -2462,6 +2477,8 @@ fun AppUi(
                     NavMotion.gestureCommit = true
                     NavMotion.gestureEdge = edge
                     NavMotion.enterHeld = false
+                    // 手指按下时这一页已经在屏幕上。之后无论滑回去取消还是松手确认，都不再从点击处展开。
+                    if (nav.enterToken > NavMotion.settledToken) NavMotion.settledToken = nav.enterToken
                     backSlideTransform(edge, release = false)
                 },
                 onBack = { onBack() },
@@ -2479,10 +2496,13 @@ fun AppUi(
                         state.direction == androidx.navigationevent.NavigationEventTransitionState.TRANSITIONING_BACK
                     ) {
                         gestureTop = nav.top
+                        if (nav.enterToken > NavMotion.settledToken) NavMotion.settledToken = nav.enterToken
                     } else if (NavMotion.gestureCommit) {
                         NavMotion.predictive = false
                         if (nav.top == gestureTop) {
                             // 松手取消，栈没变。确认返回时栈已经弹出，滑出还留在弹出过渡上。
+                            if (nav.enterToken > NavMotion.settledToken) NavMotion.settledToken = nav.enterToken
+                            NavMotion.enterHeld = false
                             NavMotion.gestureCommit = false
                             NavMotion.popping = false
                         }
@@ -5429,6 +5449,303 @@ private fun PagerRow(pageNo: Int, pageCount: Int, pages: List<Pair<Int, String>>
 }
 
 // ---------------- 帖子页 ----------------
+
+/** 投票按钮：正在提交、成功后拉结果、空闲。 */
+enum class VoteUi { Submitting, Fetching, Idle }
+
+@Composable
+private fun PollCard(
+    poll: ThreadPoll,
+    onVote: (ThreadPoll, List<String>, (VoteUi) -> Unit) -> Unit,
+    onImage: (String) -> Unit,
+    onPlaced: (Float) -> Unit = {}
+) {
+    val colors = CouiTheme.colorScheme
+    val picked = remember(poll) { mutableStateListOf<String>() }
+    var phase by remember(poll) { mutableStateOf(VoteUi.Idle) }
+    val busy = phase != VoteUi.Idle
+    fun toggle(id: String) {
+        if (!poll.canVote || busy || id.isEmpty()) return
+        if (!poll.multiple) {
+            picked.clear()
+            picked.add(id)
+            return
+        }
+        if (picked.contains(id)) {
+            picked.remove(id)
+            return
+        }
+        if (poll.maxChoices > 0 && picked.size >= poll.maxChoices) return
+        picked.add(id)
+    }
+    Column(Modifier.fillMaxWidth().onGloballyPositioned { onPlaced(it.positionInParent().y) }) {
+        Txt(
+            poll.summary.ifBlank { if (poll.multiple) "多选投票" else "单选投票" },
+            size = 13.sp,
+            weight = FontWeight.SemiBold,
+            color = colors.onSurface
+        )
+        if (poll.timer.isNotEmpty()) {
+            Spacer(Modifier.height(2.dp))
+            Txt(poll.timer, size = 12.sp, color = colors.onSurfaceVariant)
+        }
+        val imageCount = poll.options.count { !it.image.isNullOrBlank() }
+        // 有的选项只有文字（占位图会被丢掉）。只要有两张真图，就和文字项排进同一张网格。
+        if (imageCount >= 2) {
+            PollImageGrid(poll, picked, busy, ::toggle, onImage)
+        } else poll.options.forEach { opt ->
+            val on = picked.contains(opt.id)
+            val result = opt.percent != null || opt.votes != null
+            Spacer(Modifier.height(4.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (on) colors.accent.copy(alpha = 0.10f) else Color.Transparent)
+                    .clickable(enabled = poll.canVote && !busy && opt.id.isNotEmpty()) { toggle(opt.id) }
+                    .padding(vertical = 4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (poll.canVote && opt.id.isNotEmpty()) {
+                        PollMark(on = on, multiple = poll.multiple)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Txt(
+                        opt.text,
+                        modifier = Modifier.weight(1f),
+                        size = 14.sp,
+                        color = colors.onSurface,
+                        lineHeight = 1.35f
+                    )
+                    if (result) {
+                        val bits = ArrayList<String>()
+                        opt.percent?.let { bits.add(formatPercent(it)) }
+                        opt.votes?.let { bits.add(it.toString() + " 票") }
+                        Spacer(Modifier.width(8.dp))
+                        Txt(bits.joinToString("  "), size = 12.sp, color = colors.onSurfaceVariant)
+                    }
+                }
+                opt.image?.let { url ->
+                    Spacer(Modifier.height(6.dp))
+                    // 列表里也用大图。缩略图长宽比常常和大图不一样，按小图排会把画面裁掉。
+                    PollFitImage(url, maxHeight = 200.dp) { onImage(url) }
+                }
+                if (result) {
+                    Spacer(Modifier.height(4.dp))
+                    val frac = ((opt.percent ?: 0f) / 100f).coerceIn(0f, 1f)
+                    val bar = pollBarColor(opt.color, colors.accent)
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(colors.onSurfaceVariant.copy(alpha = 0.16f))
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(frac)
+                                .background(bar)
+                        )
+                    }
+                }
+            }
+        }
+        if (poll.note.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Txt(poll.note, size = 12.sp, color = colors.onSurfaceVariant)
+        }
+        if (poll.canVote) {
+            Spacer(Modifier.height(8.dp))
+            val ready = picked.isNotEmpty() && !busy
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(if (ready) colors.accent else colors.accent.copy(alpha = 0.35f))
+                    .clickable(enabled = ready) {
+                        phase = VoteUi.Submitting
+                        onVote(poll, picked.toList()) { phase = it }
+                    }
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Txt(
+                    when (phase) {
+                        VoteUi.Submitting -> "正在提交"
+                        VoteUi.Fetching -> "正在获取投票结果"
+                        VoteUi.Idle -> "投票"
+                    },
+                    size = 14.sp,
+                    weight = FontWeight.SemiBold,
+                    color = colors.onAccent
+                )
+            }
+        }
+    }
+}
+
+/** 带图投票：按可用宽度除以单格最小宽度决定列数。图按原比例缩小，不裁切。 */
+@Composable
+private fun PollImageGrid(
+    poll: ThreadPoll,
+    picked: List<String>,
+    busy: Boolean,
+    onToggle: (String) -> Unit,
+    onImage: (String) -> Unit
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        val gap = 8.dp
+        val minCell = 140.dp
+        val cols = ((maxWidth + gap) / (minCell + gap)).toInt()
+            .coerceAtLeast(1)
+            .coerceAtMost(poll.options.size.coerceAtLeast(1))
+        val cell = (maxWidth - gap * (cols - 1)) / cols
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            poll.options.chunked(cols).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    row.forEach { opt ->
+                        PollImageCell(
+                            opt, cell, picked.contains(opt.id),
+                            poll.canVote && !busy && opt.id.isNotEmpty(),
+                            poll.multiple,
+                            onToggle, onImage
+                        )
+                    }
+                    repeat(cols - row.size) { Spacer(Modifier.width(cell)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PollImageCell(
+    opt: PollOption,
+    width: androidx.compose.ui.unit.Dp,
+    on: Boolean,
+    canToggle: Boolean,
+    multiple: Boolean,
+    onToggle: (String) -> Unit,
+    onImage: (String) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val result = opt.percent != null || opt.votes != null
+    Column(
+        Modifier
+            .width(width)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (on) colors.accent.copy(alpha = 0.10f) else Color.Transparent)
+            .clickable(enabled = canToggle) { onToggle(opt.id) }
+            .padding(4.dp)
+    ) {
+        opt.image?.let { url ->
+            PollFitImage(url, maxHeight = 168.dp) { onImage(url) }
+            Spacer(Modifier.height(4.dp))
+        }
+        // 圆点跟选项文字同一行。没有图的项（「其他」）也不能把圆点单独堆在文字上面。
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (canToggle) {
+                PollMark(on = on, multiple = multiple)
+                Spacer(Modifier.width(6.dp))
+            }
+            Txt(
+                opt.text,
+                modifier = Modifier.weight(1f),
+                size = 12.sp,
+                color = colors.onSurface,
+                maxLines = 2,
+                lineHeight = 1.3f
+            )
+        }
+        if (result) {
+            val bits = ArrayList<String>()
+            opt.percent?.let { bits.add(formatPercent(it)) }
+            opt.votes?.let { bits.add(it.toString() + " 票") }
+            Spacer(Modifier.height(2.dp))
+            Txt(bits.joinToString("  "), size = 11.sp, color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(3.dp))
+            val frac = ((opt.percent ?: 0f) / 100f).coerceIn(0f, 1f)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(colors.onSurfaceVariant.copy(alpha = 0.16f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(frac)
+                        .background(pollBarColor(opt.color, colors.accent))
+                )
+            }
+        }
+    }
+}
+
+/** 整张图缩进格子里，高度随原比例走，超过上限就一起缩小，不裁掉画面。 */
+@Composable
+private fun PollFitImage(url: String, maxHeight: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    var ratio by remember(url) { mutableStateOf(0.75f) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val natural = maxWidth / ratio.coerceAtLeast(0.2f)
+        val capped = natural > maxHeight
+        val w = if (capped) maxHeight * ratio else maxWidth
+        val h = if (capped) maxHeight else natural
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            AsyncImage(
+                model = ImageStore.local(url) ?: url,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                onSuccess = { st ->
+                    val d = st.result.drawable
+                    if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                        ratio = d.intrinsicWidth.toFloat() / d.intrinsicHeight.toFloat()
+                    }
+                },
+                modifier = Modifier
+                    .width(w)
+                    .height(h)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onClick() }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PollMark(on: Boolean, multiple: Boolean) {
+    val colors = CouiTheme.colorScheme
+    val shape = if (multiple) RoundedCornerShape(4.dp) else CircleShape
+    Box(
+        Modifier
+            .size(18.dp)
+            .clip(shape)
+            .border(1.5.dp, if (on) colors.accent else colors.onSurfaceVariant, shape)
+            .background(if (on && multiple) colors.accent else Color.Transparent),
+        contentAlignment = Alignment.Center
+    ) {
+        if (on && multiple) {
+            Txt("✓", size = 11.sp, color = colors.onAccent)
+        } else if (on) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(colors.accent))
+        }
+    }
+}
+
+private fun pollBarColor(hex: String?, fallback: Color): Color {
+    val h = hex?.trim()?.removePrefix("#") ?: return fallback
+    if (h.length != 6) return fallback
+    val v = h.toLongOrNull(16) ?: return fallback
+    return Color(0xFF000000L or v)
+}
+
+private fun formatPercent(p: Float): String {
+    val rounded = kotlin.math.round(p * 10f) / 10f
+    return if (rounded == rounded.toInt().toFloat()) rounded.toInt().toString() + "%" else rounded.toString() + "%"
+}
+
 @Composable
 private fun ThreadView(
     page: ThreadPage?,
@@ -5437,6 +5754,7 @@ private fun ThreadView(
     onExternal: (String) -> Unit,
     onReply: () -> Unit,
     onRate: (String) -> Unit,
+    onVote: (ThreadPoll, List<String>, (VoteUi) -> Unit) -> Unit,
     onAttach: (AttachItem) -> Unit,
     onImage: (String) -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState,
@@ -5453,32 +5771,50 @@ private fun ThreadView(
 ) {
     val colors = CouiTheme.colorScheme
     val attachOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
+    val pollTop = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
+    var pollJump by remember { mutableStateOf(0) }
     val focusTopPx = with(androidx.compose.ui.platform.LocalDensity.current) { 84.dp.toPx() }
+    val cardPadPx = with(androidx.compose.ui.platform.LocalDensity.current) { 14.dp.toPx() }
     LaunchedEffect(attachFocus) {
         val key = attachFocus ?: return@LaunchedEffect
         val idx = page?.posts?.indexOfFirst { p ->
             p.attachments.any { attachKey(threadTid, it.name) == key }
         } ?: -1
         if (idx >= 0) {
+            val itemIndex = idx + 1
             // 购买成功/下载完成后不要再从顶部「动画滚过去」：那会先闪回整帖开头。
             // 用已知的附件块偏移直接定位，保证一次到位、不经过顶部。
             val off = attachOffsets[key]
             if (off != null) {
-                listState.scrollToItem(idx + 1, (off - focusTopPx).toInt().coerceAtLeast(0))
+                listState.scrollToItem(itemIndex, (off - focusTopPx).toInt().coerceAtLeast(0))
             } else {
                 // 首帧还没量到偏移（比如刚从附件管理跳进来）：先定位帖子，下一帧再补精确偏移
-                listState.scrollToItem(idx + 1)
+                listState.scrollToItem(itemIndex)
                 delay(90)
                 val measured = attachOffsets[key]
                 if (measured != null) {
                     listState.scrollToItem(
-                        idx + 1,
+                        itemIndex,
                         (measured - focusTopPx).toInt().coerceAtLeast(0)
                     )
                 }
             }
         }
         onFocusConsumed()
+    }
+    LaunchedEffect(pollJump) {
+        if (pollJump == 0 || page?.poll == null) return@LaunchedEffect
+        val y = pollTop.floatValue
+        if (y >= 0f) {
+            listState.scrollToItem(1, (y + cardPadPx - focusTopPx).toInt().coerceAtLeast(0))
+        } else {
+            listState.scrollToItem(1)
+            delay(90)
+            val measured = pollTop.floatValue
+            if (measured >= 0f) {
+                listState.scrollToItem(1, (measured + cardPadPx - focusTopPx).toInt().coerceAtLeast(0))
+            }
+        }
     }
     // 翻页后回到顶部
     var seenThreadPage by remember { mutableStateOf(-1) }
@@ -5499,13 +5835,27 @@ private fun ThreadView(
         item {
             CardBox {
                 Column {
-                    if (!p.typeName.isNullOrEmpty()) {
-                        Box(
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(colors.accent.copy(alpha = 0.14f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Txt(p.typeName, size = 11.sp, color = colors.accent) }
+                    if (!p.typeName.isNullOrEmpty() || p.poll != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!p.typeName.isNullOrEmpty()) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) { Txt(p.typeName, size = 11.sp, color = colors.accent) }
+                            }
+                            if (p.poll != null) {
+                                if (!p.typeName.isNullOrEmpty()) Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.accent.copy(alpha = 0.14f))
+                                        .clickable { pollJump++ }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) { Txt("投票", size = 11.sp, color = colors.accent) }
+                            }
+                        }
                         Spacer(Modifier.height(6.dp))
                     }
                     Txt(p.subject, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface)
@@ -5681,6 +6031,12 @@ private fun ThreadView(
                             }
                         }
                     }
+                    if (idx == 0) {
+                        p.poll?.let { poll ->
+                            Spacer(Modifier.height(12.dp))
+                            PollCard(poll, onVote, onImage) { y -> pollTop.floatValue = y }
+                        }
+                    }
                     // 评分
                     post.rating?.let { r ->
                         Spacer(Modifier.height(10.dp))
@@ -5753,11 +6109,7 @@ private fun CouiComposerBar(
     val shape = RoundedCornerShape(24.dp)
     val hint = colors.onSurface.copy(alpha = if (dark) 0.30f else 0.26f)
     val canSend = value.isNotBlank()
-    val composerGlass = glassAllowed() && backdrop != null
-    LaunchedEffect(composerGlass) {
-        glassLog("composer fallback glass=" + composerGlass + " backdrop=" + (backdrop != null))
-    }
-    val field = if (composerGlass) {
+    val field = if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
             shape = { shape },
@@ -5847,14 +6199,6 @@ private fun CouiMessageField(
     stateKey: Any? = Unit,
     allowEmpty: Boolean = false
 ) {
-    LaunchedEffect(backdrop != null, placeholder, stateKey, allowEmpty) {
-        glassLog(
-            "field CouiComposerBar backdrop=" + (backdrop != null) +
-                " sdk=" + Build.VERSION.SDK_INT +
-                " allowEmpty=" + allowEmpty +
-                " placeholder=" + placeholder
-        )
-    }
     // 官方输入栏会跟系统材质开关：关闭时改成不透明底，开启时底部渐变也会收到实色。
     // 搜索、回复、评分都用自己的采样胶囊，透明度不跟那个开关走。
     CouiComposerBar(

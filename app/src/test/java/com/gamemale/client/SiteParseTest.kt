@@ -185,4 +185,136 @@ class SiteParseTest {
         assertEquals("token%2B1", Accounts.authToken("a=1; TVj0_2132_auth=token%2B1; mobile=no"))
         assertNull(Accounts.authToken("TVj0_2132_auth=deleted; mobile=no"))
     }
+
+    @Test
+    fun voteAjaxNoticeWithoutHandleKey() {
+        val raw = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <root><![CDATA[<script type="text/javascript" reload="1">if(typeof succeedhandle_=='function') {succeedhandle_('forum.php?mod=viewthread&tid=89023', '投票成功', {});}</script>]]></root>
+        """.trimIndent()
+        assertEquals("投票成功", Site.ajaxNotice(raw))
+        val escaped = raw.replace("'", "&#39;")
+        assertEquals("投票成功", Site.ajaxNotice(escaped))
+        assertEquals(
+            "回复发布成功",
+            Site.ajaxNotice("succeedhandle_fastpost('forum.php?mod=viewthread&tid=1', '回复发布成功');")
+        )
+        assertEquals(
+            "您已经投过票，谢谢您的参与",
+            Site.ajaxNotice("if(typeof errorhandle_=='function') {errorhandle_('您已经投过票，谢谢您的参与', {});}")
+        )
+        val jump = """
+            <root><![CDATA[<script type="text/javascript" reload="1">window.location.href='forum.php?mod=viewthread&tid=201012';</script>]]></root>
+        """.trimIndent()
+        assertEquals("已跳回帖子", Site.ajaxNotice(jump))
+    }
+
+    @Test
+    fun pollBeforeVoteIsSingleChoiceWithoutResults() {
+        val html = """
+            <div id="postlist"><table class="plhin" id="pid1"><tr><td class="plc">
+            <div class="pi"><div class="authi"><a class="xi2">griefseed</a><em>发表于 2026-11-30</em><strong>楼主</strong></div></div>
+            <table><tr><td class="t_f">正文</td></tr></table>
+            <form id="poll" method="post" action="forum.php?mod=misc&amp;action=votepoll&amp;fid=60&amp;tid=200682&amp;pollsubmit=yes&amp;quickforward=yes">
+            <input type="hidden" name="formhash" value="abc123" />
+            <div class="pinf"><strong>单选投票</strong> , 投票后结果可见, 共有 173 人参与投票</div>
+            <div class="pcht"><table>
+            <tr class="ptl">
+            <td class="pslt"><input class="pr" type="radio" id="option_1" name="pollanswers[]" value="42523" /></td>
+            <td class="pvt"><label for="option_1">1. &nbsp;不会，这种一看就是骗子！</label></td>
+            <td class="pvts"></td>
+            </tr>
+            <tr class="ptl">
+            <td class="pslt"><input class="pr" type="radio" id="option_2" name="pollanswers[]" value="42524" /></td>
+            <td class="pvt"><label for="option_2">2. &nbsp;会吧</label></td>
+            <td class="pvts"></td>
+            </tr>
+            <tr><td class="selector">&nbsp;</td><td colspan="2">
+            <button class="pn" type="submit" disabled="disabled" name="pollsubmit" id="pollsubmit" value="true"><span>提交</span></button>
+            </td></tr>
+            </table></div></form>
+            </td></tr></table></div>
+        """.trimIndent()
+        val poll = Site.parseThread(html).poll
+        assertTrue(poll != null)
+        poll!!
+        assertEquals(false, poll.multiple)
+        assertEquals(1, poll.maxChoices)
+        assertEquals(173, poll.voters)
+        assertTrue(poll.canVote)
+        assertEquals("abc123", poll.formhash)
+        assertTrue(poll.action.contains("action=votepoll"))
+        assertTrue(poll.action.contains("tid=200682"))
+        assertTrue(poll.summary.contains("投票后结果可见"))
+        assertEquals(2, poll.options.size)
+        assertEquals("42523", poll.options[0].id)
+        assertEquals("1. 不会，这种一看就是骗子！", poll.options[0].text)
+        assertNull(poll.options[0].percent)
+        assertEquals("", poll.note)
+    }
+
+    @Test
+    fun pollAfterVoteShowsBarsAndClosedNote() {
+        val html = """
+            <form id="poll" action="forum.php?mod=misc&amp;action=votepoll&amp;fid=1&amp;tid=2&amp;pollsubmit=yes">
+            <input type="hidden" name="formhash" value="deadbeef" />
+            <div class="pinf"><strong>多选投票</strong>: ( 最多可选 2 项 ), 共有 10 人参与投票</div>
+            <p class="ptmr"><strong>投票已经结束</strong></p>
+            <div class="pcht"><table>
+            <tr><td class="pvt"><label>1. &nbsp;甲</label></td><td class="pvts"></td></tr>
+            <tr><td><div class="pbg"><div class="pbr" style="width: 70%; background-color:#E92725"></div></div></td>
+            <td>70% <em style="color:#E92725">(7)</em></td></tr>
+            <tr><td class="pvt"><label>2. &nbsp;乙</label></td><td class="pvts"></td></tr>
+            <tr><td><div class="pbg"><div class="pbr" style="width: 30%; background-color:#F4840C"></div></div></td>
+            <td>30% <em style="color:#F4840C">(3)</em></td></tr>
+            <tr><td colspan="2">您已经投过票，谢谢您的参与</td></tr>
+            </table></div></form>
+        """.trimIndent()
+        val poll = Site.parsePoll(html)
+        assertTrue(poll != null)
+        poll!!
+        assertEquals(true, poll.multiple)
+        assertEquals(2, poll.maxChoices)
+        assertEquals(10, poll.voters)
+        assertEquals(false, poll.canVote)
+        assertTrue(poll.timer.contains("投票已经结束"))
+        assertTrue(poll.note.contains("已经投过票"))
+        assertEquals(2, poll.options.size)
+        assertEquals("1. 甲", poll.options[0].text)
+        assertEquals(70.0, poll.options[0].percent!!.toDouble(), 0.01)
+        assertEquals(7, poll.options[0].votes)
+        assertEquals("#E92725", poll.options[0].color)
+        assertEquals(30.0, poll.options[1].percent!!.toDouble(), 0.01)
+        assertEquals(3, poll.options[1].votes)
+    }
+
+    @Test
+    fun imagePollKeepsPictureAndPercent() {
+        val html = """
+            <form id="poll" action="forum.php?mod=misc&amp;action=votepoll&amp;tid=9&amp;pollsubmit=yes">
+            <input type="hidden" name="formhash" value="ff00aa" />
+            <div class="pinf"><strong>单选投票</strong>, 共有 4 人参与投票</div>
+            <div class="pcht"><table><tr>
+            <td id="polloption_8"><div class="polltd">
+            <img src="https://img.gamemale.com/small.jpg" zoomfile="https://img.gamemale.com/big.jpg" />
+            <p class="mtn"><label><input class="pr" type="radio" name="pollanswers[]" value="8" /></label>角色甲</p>
+            <div class="imgf"><span class="jdt" style="width: 25%; background-color:#0099CC">&nbsp;</span>
+            <p class="imgfc"><span class="z">1票</span><span class="y">25% </span></p></div>
+            </div></td>
+            </tr>
+            <tr><td><button id="pollsubmit" name="pollsubmit">提交</button></td></tr>
+            </table></div></form>
+        """.trimIndent()
+        val poll = Site.parsePoll(html)
+        assertTrue(poll != null)
+        poll!!
+        assertEquals(true, poll.canVote)
+        assertEquals(1, poll.options.size)
+        assertEquals("8", poll.options[0].id)
+        assertEquals("角色甲", poll.options[0].text)
+        assertEquals("https://img.gamemale.com/big.jpg", poll.options[0].image)
+        assertEquals("https://img.gamemale.com/small.jpg", poll.options[0].thumb)
+        assertEquals(25.0, poll.options[0].percent!!.toDouble(), 0.01)
+        assertEquals(1, poll.options[0].votes)
+    }
 }
