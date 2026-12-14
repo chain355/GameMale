@@ -1002,6 +1002,26 @@ object Site {
         return null
     }
 
+    /**
+     * 这份 HTML 已经是 Discuz 的 inajax 回包，可以结束本次请求。
+     * 带 succeedhandle_ / errorhandle_ 的回复、评分，以及投票成功时只有
+     * window.location.href 的 XML，都算完整。后一种没有句柄，若不当成结果，
+     * 提前取值会把它放过去，再干等永远不来的 onPageFinished，直到 30 秒超时。
+     * 普通帖子页即使脚本里有跳转，也不算。
+     */
+    fun isAjaxPayload(html: String, requestUrl: String = ""): Boolean {
+        if (html.contains("id=\"postlist\"") || html.contains("id=\"threadlist\"") ||
+            html.contains("normalthread_") || html.contains("fastpostform") ||
+            html.contains("threadListTit")
+        ) return false
+        val xml = html.contains("xml-viewer-style") || html.contains("<root") ||
+            html.trimStart().startsWith("<?xml") || html.contains("<![CDATA[")
+        if (!xml) return false
+        if (html.contains("succeedhandle_") || html.contains("errorhandle_")) return true
+        val ajaxRequest = requestUrl.contains("inajax=1") || requestUrl.contains("action=votepoll")
+        return ajaxRequest && ajaxNotice(html) != null
+    }
+
     /** 页面里任意表单的 formhash，回复兜底用 */
     fun parseFormhash(html: String): String? =
         Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)

@@ -557,15 +557,7 @@ class Fetcher(private val ctx: Context) {
     }
 
     /** Discuz 的 inajax 回包经 WebView 会变成 XML 查看页，和带快速回复脚本的帖子页不是一类。 */
-    private fun isAjaxResult(html: String): Boolean {
-        if (!html.contains("succeedhandle_") && !html.contains("errorhandle_")) return false
-        if (html.contains("id=\"postlist\"") || html.contains("id=\"threadlist\"") ||
-            html.contains("normalthread_") || html.contains("fastpostform") ||
-            html.contains("threadListTit")
-        ) return false
-        return html.contains("xml-viewer-style") || html.contains("<root") ||
-            html.trimStart().startsWith("<?xml")
-    }
+    private fun isAjaxResult(html: String): Boolean = Site.isAjaxPayload(html, currentUrl.orEmpty())
 
     private fun isChallenge(html: String): Boolean =
         html.contains("challenges.cloudflare.com") ||

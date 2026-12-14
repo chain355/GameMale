@@ -1,6 +1,7 @@
 package com.gamemale.client
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -207,6 +208,15 @@ class SiteParseTest {
             <root><![CDATA[<script type="text/javascript" reload="1">window.location.href='forum.php?mod=viewthread&tid=201012';</script>]]></root>
         """.trimIndent()
         assertEquals("已跳回帖子", Site.ajaxNotice(jump))
+        val voteUrl = "https://www.gamemale.com/forum.php?mod=misc&action=votepoll&tid=161215&inajax=1"
+        assertTrue(Site.isAjaxPayload(jump, voteUrl))
+        assertTrue(Site.isAjaxPayload(jump.replace("'", "&#39;"), voteUrl))
+        assertTrue(Site.isAjaxPayload(raw, voteUrl))
+        assertFalse(Site.isAjaxPayload(jump, "https://www.gamemale.com/thread-161215-1-1.html"))
+        val shell = "<html><head><style id=\"xml-viewer-style\"></style></head><body></body></html>"
+        assertFalse(Site.isAjaxPayload(shell, voteUrl))
+        val thread = "<div id=\"postlist\"></div><script>window.location.href='forum.php?mod=viewthread&tid=1';</script>"
+        assertFalse(Site.isAjaxPayload(thread, voteUrl))
     }
 
     @Test
