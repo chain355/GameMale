@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "6.7.1",
+            fixes = listOf(
+                "投票提交成功后按钮仍卡住约 30 秒：这类回包没有句柄，之前被当成页面还在加载，现在直接判定为完成"
+            )
+        ),
+        Release(
             "6.7.0",
             features = listOf(
                 "支持帖子投票：投票选项、票数与结果直接显示在帖子里，可按要求选择后提交",
