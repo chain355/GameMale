@@ -823,6 +823,7 @@ class MainActivity : ComponentActivity() {
                     followPage = followPage,
                     followUrl = followUrl,
                     follows = follows,
+                    followTabActive = homeTab == 0 && routes.top == AppRoute.Home,
                     onReorderFollows = { from, to ->
                         if (from in follows.indices && to in follows.indices && from != to) {
                             val next = follows.toMutableList()
@@ -1037,8 +1038,18 @@ class MainActivity : ComponentActivity() {
             return home != null && (home.feeds.isNotEmpty() || home.groups.isNotEmpty())
         }
         val loaded = loadedForumUrl ?: return false
-        return pageKey(loaded) == key && forumPage?.threads?.isNotEmpty() == true
+        if (pageKey(loaded) == key) return forumPage?.threads?.isNotEmpty() == true
+        // 同一个板块换标签/换排序：列表还在，沿用旧内容 + 顶部刷新圈，
+        // 不再整片清空成骨架（切换标签时的刷新动画就来自这里）。
+        val a = boardFidOf(loaded)
+        val b = boardFidOf(url)
+        return a != null && a == b && forumPage?.threads?.isNotEmpty() == true
     }
+
+    /** 列表地址里的板块 fid，用来判断两次请求是不是同一个板块的不同标签。 */
+    private fun boardFidOf(url: String): String? =
+        Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
+            ?: Regex("/forum-(\\d+)-\\d+\\.html").find(url)?.groupValues?.get(1)
 
     /** 这一页开始请求：已有内容走顶部圆圈，空白页走骨架。只改这个地址。 */
     private fun begin(url: String) {
@@ -1488,7 +1499,9 @@ class MainActivity : ComponentActivity() {
             showForum(key, cached.copy(title = title))
             loadedForumUrl = key
             loadedForumTitle = title
-            ok(key)
+            // 先铺快照，但不再直接 return：同步发一次请求，页面顶部转刷新圈，
+            // 新结果回来再替换。之前直接 return 会一直停在旧快照上。
+            load(url)
             return
         }
         forumPage = null
@@ -1510,13 +1523,15 @@ class MainActivity : ComponentActivity() {
 
     private fun load(rawUrl: String, fresh: Boolean = false) {
         val url = normalizedListUrl(rawUrl)
-        if (!fresh) {
-            val last = loadCooldown[url] ?: 0L
-            if (System.currentTimeMillis() - last < 600L) {
-                Diag.log("load", "冷却中丢弃 url=" + url)
-                return
-            }
+        // 同一地址 600ms 内只发一次，fresh 也不例外：刷新按钮连点、页面状态回写
+        // 触发的重复请求都会打满取页队列（日志里出现过 2ms 一轮的 [load] fail 循环）。
+        val nowMs = System.currentTimeMillis()
+        val last = loadCooldown[url] ?: 0L
+        if (nowMs - last < 600L) {
+            Diag.log("load", "冷却中丢弃 url=" + url)
+            return
         }
+        loadCooldown[url] = nowMs
         if (forumSurface() && forumPage == null) {
             val snap = forumCache[url] ?: SnapshotStore.get(url)
             if (snap != null) {
@@ -1630,7 +1645,7 @@ class MainActivity : ComponentActivity() {
                                         ?.let { runCatching { Uri.decode(it) }.getOrNull() } ?: ""
                                     if (retryCount < 1) {
                                         retryCount++
-                                        load(url)
+                                        window?.decorView?.postDelayed({ load(url) }, 700L)
                                         return@onSuccess
                                     }
                                     retryCount = 0
@@ -1751,7 +1766,8 @@ class MainActivity : ComponentActivity() {
                     if (forumSurface() && retryCount < 1) {
                         retryCount++
                         stopBusy(url)
-                        load(url)
+                        // 退开 700ms 再重试，否则会被 load() 的 600ms 冷却直接丢掉。
+                        window?.decorView?.postDelayed({ load(url) }, 700L)
                     } else {
                         retryCount = 0
                         fail(url, (it.message ?: "加载失败") + "（可以下拉再试一次）")
@@ -2631,6 +2647,72 @@ class MainActivity : ComponentActivity() {
         return VerifyOutcome.Miss("第 " + first.pageNo + " 页未找到本次回复")
     }
 
+    /**
+     * 每月回帖奖励：站点只认「本月发布的主题」，同一主题重复回复不计。
+     * 这里记一笔本地账，累计到阈值再去站点读真实进度并领取。
+     */
+    private fun noteReplyReward() {
+        val tid = threadTid() ?: return
+        val postedAt = threadPage?.posts?.firstOrNull()?.time.orEmpty()
+        val (state, crossed) = ReplyRewardStore.record(this, tid, postedAt)
+        Diag.log("reward", "当前 " + state.count + "/" + ReplyRewardStore.TARGET + " claimed=" + state.claimed)
+        if (crossed) claimReplyReward()
+    }
+
+    /**
+     * 后台打开回帖奖励页：先读站点进度（站点是权威，本地可能漏记），
+     * 确认已达阈值且页面给出了领取入口才真正领取；领到就记下来，这个月不再碰。
+     */
+    private fun claimReplyReward() {
+        if (ReplyRewardStore.load(this).claimed) return
+        val page = SITE + "reply_reward-reply_reward.html"
+        Diag.log("reward", "打开奖励页 " + page)
+        HttpFetch.get(page) { r ->
+            val html = r.getOrNull()
+            if (html.isNullOrBlank()) {
+                Diag.log("reward", "奖励页读取失败")
+                return@get
+            }
+            val doc = runCatching { org.jsoup.Jsoup.parse(html, SITE) }.getOrNull()
+            val text = doc?.text().orEmpty()
+            val progress = Regex("已经回复了他人本月的\\s*(\\d+)\\s*个主题")
+                .find(text)?.groupValues?.get(1)?.toIntOrNull()
+            if (progress != null) ReplyRewardStore.syncCount(this, progress)
+            Diag.log(
+                "reward",
+                "站点进度=" + (progress?.toString() ?: "未读到") +
+                    " 尚未完成=" + text.contains("尚未完成")
+            )
+            if (text.contains("尚未完成")) {
+                runOnUiThread { toast("回帖奖励还差几个主题，达到 40 个后会自动领取") }
+                return@get
+            }
+            // 完成态才有领取入口，链接里带 reply_reward，按钮文案是「领取」。
+            val claimUrl = doc?.select("a[href*=reply_reward]")
+                ?.firstOrNull { it.text().contains("领取") }
+                ?.absUrl("href")
+            if (claimUrl.isNullOrBlank()) {
+                Diag.log("reward", "已达阈值但没有找到领取入口")
+                runOnUiThread { toast("回帖奖励页面已打开，但没找到领取入口") }
+                return@get
+            }
+            HttpFetch.get(claimUrl) { cr ->
+                val ok = cr.getOrNull()?.let { body ->
+                    !body.contains("尚未完成") && !body.contains("无法领取") && !body.contains("已经领取")
+                } ?: false
+                runOnUiThread {
+                    if (ok) {
+                        ReplyRewardStore.markClaimed(this)
+                        toast("本月回帖奖励已领取")
+                    } else {
+                        toast("回帖奖励领取没有成功，稍后可在站点手动领取")
+                    }
+                    Diag.log("reward", "领取结果 ok=" + ok)
+                }
+            }
+        }
+    }
+
     private fun pageHasProbe(page: ThreadPage, probe: String): Boolean =
         page.posts.any { p ->
             p.blocks.filterIsInstance<Block.Text>().any { it.text.contains(probe) }
@@ -2654,6 +2736,7 @@ class MainActivity : ComponentActivity() {
     private fun finishReplyCheck(found: Boolean, alreadyReplied: Boolean, detail: String = "") {
         Diag.log("reply", "核对结束 found=" + found + " already=" + alreadyReplied + " " + detail)
         if (found) {
+            if (!alreadyReplied) noteReplyReward()
             replyTextSatisfied()
             taskFlow = taskFlow
                 ?.finishRunning(StepMark.Done, detail.ifBlank {

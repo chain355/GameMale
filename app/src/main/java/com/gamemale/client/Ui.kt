@@ -636,6 +636,18 @@ private val CopyVector: ImageVector by lazy {
         .build()
 }
 
+/** 拖动排序把手：三条横线。 */
+private val DragHandleVector: ImageVector by lazy {
+    ImageVector.Builder("DragHandle", 24.dp, 24.dp, 24f, 24f)
+        .path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f) {
+            moveTo(5f, 8f); lineTo(19f, 8f)
+            moveTo(5f, 12f); lineTo(19f, 12f)
+            moveTo(5f, 16f); lineTo(19f, 16f)
+        }
+        .build()
+}
+
+
 private val RefreshVector: ImageVector by lazy {
     ImageVector.Builder("Refresh", 24.dp, 24.dp, 24f, 24f)
         .path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f) {
@@ -1279,7 +1291,9 @@ private fun threadBoundsKey(url: String): String {
 
 /** 板块卡片的锚点键：带标签的用 fid+typeid，普通板块只用 fid。 */
 private fun boardBoundsKey(url: String): String? {
-    val fid = Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1) ?: return null
+    val fid = Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
+        ?: Regex("/forum-(\\d+)-\\d+\\.html").find(url)?.groupValues?.get(1)
+        ?: return null
     val typeId = Regex("[?&]typeid=(\\d+)").find(url)?.groupValues?.get(1)
     return if (typeId != null) "board:" + fid + ":" + typeId else "board:" + fid
 }
@@ -1615,6 +1629,7 @@ fun AppUi(
     onOpenBoard: (String, String, String) -> Unit = { _, _, _ -> },
     follows: List<FollowStore.Entry> = emptyList(),
     followIndex: Int = 0,
+    followTabActive: Boolean = false,
     onFollowSelect: (Int) -> Unit = {},
     followedKeys: Set<String> = emptySet(),
     onToggleFollow: (String, String, String, String) -> Unit = { _, _, _, _ -> },
@@ -1791,12 +1806,13 @@ fun AppUi(
         else -> false
     }
     // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
+    val topBoardOrThread = route is AppRoute.Thread || route is AppRoute.Forum
     val topMenuItems = buildList {
         if (!loggedIn) add(Triple("登录", 4) { onLogin() })
-        if (route is AppRoute.Thread) add(Triple("分享", 0) { onShare() })
-        if (route is AppRoute.Thread) add(Triple("复制链接", 5) { onCopyLink() })
-        if (route is AppRoute.Thread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
-        if (route is AppRoute.Thread) add(Triple("刷新", 2) { onRefreshThread() })
+        if (topBoardOrThread) add(Triple("分享", 0) { onShare() })
+        if (topBoardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
+        if (topBoardOrThread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
+        if (topBoardOrThread) add(Triple("刷新", 2) { onRefreshThread() })
         if (route is AppRoute.Thread &&
             threadPage?.subject?.let(HistoryTitle::usable) == true
         ) {
@@ -2166,6 +2182,11 @@ fun AppUi(
                         onShare = onShare,
                         onDump = onDump,
                         title = title,
+                        titleContent = if (page == AppRoute.Home && followTabActive && follows.size > 3) {
+                            { FollowSwitchButton(follows, followIndex, onFollowSelect) }
+                        } else {
+                            null
+                        },
                         canBack = page != AppRoute.Home,
                         dark = dark,
                         onSettings = onSettings,
@@ -2240,7 +2261,12 @@ fun AppUi(
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 markBounds = rootPager.currentPage == 0,
-                                                onSort = onFollowSort
+                                                onSort = onFollowSort,
+                                                backdrop = if (android.os.Build.VERSION.SDK_INT >= 34 && blurBg) {
+                                                    chromeBackdrop
+                                                } else {
+                                                    null
+                                                }
                                             )
                                         }
                                         1 -> {
@@ -2264,7 +2290,13 @@ fun AppUi(
                                                 blocked = blockedWords,
                                                 watch = watchWords,
                                                 readTids = readTids,
-                                                backdrop = null,
+                                                // 分段器与 chip 的磨砂材质/轮廓光需要真实采样源；
+                                                // COUI 在 API34 以下不允许传 backdrop（会 check 失败闪退），此处兜底关闭。
+                                                backdrop = if (android.os.Build.VERSION.SDK_INT >= 34 && blurBg) {
+                                                    chromeBackdrop
+                                                } else {
+                                                    null
+                                                },
                                                 onActiveList = { exploreActiveList = it }
                                             )
                                         }
@@ -3437,7 +3469,8 @@ private fun TopBar(
     blur: Boolean = false,
     backdrop: CouiBackdrop? = null,
     menuAnchor: com.itos.coui.menu.CouiMenuAnchor? = null,
-    showMenu: Boolean = false
+    showMenu: Boolean = false,
+    titleContent: (@Composable () -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
 
@@ -3481,15 +3514,19 @@ private fun TopBar(
             dark = dark,
             colors = CouiTopAppBarDefaults.colors(dark = dark),
             title = {
-                Txt(
-                    title,
-                    size = 17.sp,
-                    weight = FontWeight.Bold,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { onDump() }
-                )
+                if (titleContent != null) {
+                    titleContent()
+                } else {
+                    Txt(
+                        title,
+                        size = 17.sp,
+                        weight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { onDump() }
+                    )
+                }
             },
             navigationIcon = {
                 when {
@@ -3547,15 +3584,19 @@ private fun TopBar(
                     CouiCircleButton(CouiIcons.Filled.Back, onBack, backdrop = backdrop, blurPx = 0f)
                     Spacer(Modifier.width(8.dp))
                 }
-                Txt(
-                    title,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp).clickable { onDump() },
-                    size = 17.sp,
-                    weight = FontWeight.Bold,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (titleContent != null) {
+                    Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { titleContent() }
+                } else {
+                    Txt(
+                        title,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp).clickable { onDump() },
+                        size = 17.sp,
+                        weight = FontWeight.Bold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (selectionMode) {
                     CouiCircleButton(
                         if (selectionAllSelected) CouiIcons.Filled.Close else CouiIcons.Outlined.ListFilter,
@@ -5147,6 +5188,7 @@ private fun FollowHomePage(
     readTids: Set<Long>,
     markBounds: Boolean,
     onSort: (Boolean) -> Unit = {},
+    backdrop: CouiBackdrop? = null,
 ) {
     Column(Modifier.fillMaxSize()) {
         val byReply = url.contains("filter=reply")
@@ -5164,6 +5206,7 @@ private fun FollowHomePage(
                     labels = follows.map { it.name },
                     selectedIndex = followIndex.coerceIn(0, follows.size - 1),
                     onSelected = onSelect,
+                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) backdrop else null,
                     dark = CouiTheme.isDark,
                 )
                 // 排序按钮选在分段器下方、列表右上角，显示当前排序方式。
@@ -5200,6 +5243,54 @@ private fun FollowHomePage(
     }
 }
 
+/** 关注项超过 3 个时的板块切换按钮：宽度自适应内容，点开是板块菜单。 */
+@Composable
+private fun FollowSwitchButton(
+    follows: List<FollowStore.Entry>,
+    followIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = CouiTheme.isDark
+    var open by remember { mutableStateOf(false) }
+    val anchor = rememberCouiMenuAnchor()
+    val current = follows.getOrNull(followIndex)
+    val buttonColors = CouiButtonDefaults.secondaryColors(dark)
+    CouiButton(
+        modifier = Modifier
+            .wrapContentWidth()
+            .couiMenuAnchor(anchor),
+        onClick = { anchor.open { open = true } },
+        backdrop = null,
+        dark = dark,
+        style = CouiButtonStyle.Secondary,
+        themeTint = colors.accent,
+        colors = buttonColors
+    ) {
+        CouiText(
+            text = current?.name ?: "关注",
+            kind = CouiTextKind.Button,
+            color = buttonColors.content,
+            maxLines = 1,
+        )
+        Spacer(Modifier.width(6.dp))
+        IconImg(CouiIcons.Filled.Popup, 16.dp, buttonColors.content)
+    }
+    CouiMenu(
+        expanded = open,
+        onDismissRequest = { open = false },
+        items = follows.mapIndexed { i, e -> CouiMenuItem(value = i, text = e.name) },
+        onItemClick = { picked ->
+            open = false
+            val idx = picked.value
+            if (idx in follows.indices) onSelect(idx)
+        },
+        anchor = anchor,
+        offset = DpOffset(0.dp, 8.dp)
+    )
+}
+
+/** 关注页表头：板块切换按钮已经在顶栏，这里只放排序入口。 */
 @Composable
 private fun FollowMenuBar(
     follows: List<FollowStore.Entry>,
@@ -5208,56 +5299,15 @@ private fun FollowMenuBar(
     byReply: Boolean = false,
     onSort: (Boolean) -> Unit = {},
 ) {
-    val colors = CouiTheme.colorScheme
-    val dark = CouiTheme.isDark
-    var open by remember { mutableStateOf(false) }
-    val anchor = rememberCouiMenuAnchor()
-    val current = follows.getOrNull(followIndex)
-    val buttonColors = CouiButtonDefaults.secondaryColors(dark)
     Column(
         Modifier
             .fillMaxWidth()
             .padding(top = LocalBarInset.current)
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CouiButton(
-                modifier = Modifier
-                    .wrapContentWidth()
-                    .couiMenuAnchor(anchor),
-                onClick = { anchor.open { open = true } },
-                backdrop = null,
-                dark = dark,
-                style = CouiButtonStyle.Secondary,
-                themeTint = colors.accent,
-                colors = buttonColors
-            ) {
-                CouiText(
-                    text = current?.name ?: "关注",
-                    kind = CouiTextKind.Button,
-                    color = buttonColors.content,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(6.dp))
-                IconImg(CouiIcons.Filled.Popup, 16.dp, buttonColors.content)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             ForumSortButton(byReply, onSort)
         }
-        CouiMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            items = follows.mapIndexed { i, e -> CouiMenuItem(value = i, text = e.name) },
-            onItemClick = { picked ->
-                open = false
-                val idx = picked.value
-                if (idx in follows.indices) onSelect(idx)
-            },
-            anchor = anchor,
-            offset = DpOffset(0.dp, 8.dp)
-        )
     }
 }
 
@@ -5367,31 +5417,42 @@ private fun BoardDetailHeader(
             val collapsed = 4
             val allFit = cats.size <= collapsed
             val shown = if (allFit) cats else cats.take(collapsed)
+            // 「全部分类」必须是本板块的无分类列表。站点给的链接有时指向默认子板块
+            // （点「全部分类」跳进了「天际SE重制版」），这里按当前板块 fid 归一。
+            fun tagTarget(cat: CatTab): String {
+                val curFid = Regex("[?&]fid=(\\d+)").find(boardUrl)?.groupValues?.get(1)
+                    ?: return cat.url
+                val base = boardUrl.substringBefore("?")
+                val isAll = cat.label.contains("全部")
+                val catFid = Regex("[?&]fid=(\\d+)").find(cat.url)?.groupValues?.get(1)
+                val catTid = Regex("[?&]typeid=(\\d+)").find(cat.url)?.groupValues?.get(1)
+                if (isAll) {
+                    return base + "?mod=forumdisplay&fid=" + curFid +
+                        "&filter=dateline&orderby=dateline&mobile=yes"
+                }
+                if (catFid != null && catFid != curFid) {
+                    return base + "?mod=forumdisplay&fid=" + curFid +
+                        (if (catTid != null) "&filter=typeid&typeid=" + catTid else "") +
+                        "&orderby=replies&mobile=yes"
+                }
+                return cat.url
+            }
             fun isCurrent(cat: CatTab): Boolean =
                 currentUrl.isNotBlank() && run {
                     val curType = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
                     val catType = Regex("[?&]typeid=(\\d+)").find(cat.url)?.groupValues?.get(1)
                     curType != null && curType == catType
                 }
-            Row(
+            // 标签行按实际宽度决定能放几枚：放不下才补「更多」，且「更多」与标签同组件同字号。
+            // 之前写死 4 枚，超宽时「更多」被挤出屏幕外，看起来像没显示。
+            androidx.compose.ui.layout.SubcomposeLayout(
                 Modifier
                     .fillMaxWidth()
-                    .onGloballyPositioned { anchorRect = it.boundsInWindow() },
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                shown.forEach { cat ->
-                    BoardTagChip(
-                        label = cat.label,
-                        selected = isCurrent(cat),
-                        followed = followedKeys.contains(cat.url),
-                        backdrop = backdrop ?: localTagSource,
-                        dark = dark,
-                        onOpen = { onOpenTag(cat.url) },
-                        onFollow = { onToggleFollow(cat.label, cat.url, "", "tag") },
-                    )
-                }
-                if (!allFit) {
+                    .onGloballyPositioned { anchorRect = it.boundsInWindow() }
+            ) { constraints ->
+                val maxW = constraints.maxWidth
+                val gap = 6.dp.roundToPx()
+                val morePlaceable = subcompose("more") {
                     BoardTagChip(
                         label = "更多",
                         selected = false,
@@ -5401,6 +5462,44 @@ private fun BoardDetailHeader(
                         onOpen = { tagsExpanded = true },
                         onFollow = null,
                     )
+                }.first().measure(androidx.compose.ui.unit.Constraints())
+                val places = mutableListOf<androidx.compose.ui.layout.Placeable>()
+                var used = 0
+                var overflow = false
+                for ((i, cat) in cats.withIndex()) {
+                    val p = subcompose("tag" + i) {
+                        BoardTagChip(
+                            label = cat.label,
+                            selected = isCurrent(cat),
+                            followed = followedKeys.contains(cat.url),
+                            backdrop = backdrop ?: localTagSource,
+                            dark = dark,
+                            onOpen = { onOpenTag(tagTarget(cat)) },
+                            onFollow = { onToggleFollow(cat.label, tagTarget(cat), "", "tag") },
+                        )
+                    }.first().measure(androidx.compose.ui.unit.Constraints())
+                    val need = used + (if (places.isEmpty()) 0 else gap) + p.width
+                    // 还要给行尾的「更多」留出位置
+                    if (need + gap + morePlaceable.width > maxW) {
+                        overflow = true
+                        break
+                    }
+                    places.add(p)
+                    used = need
+                }
+                val rowH = maxOf(places.maxOfOrNull { it.height } ?: 0, 0)
+                layout(maxW, rowH) {
+                    var x = 0
+                    places.forEachIndexed { i, p ->
+                        if (i > 0) x += gap
+                        p.placeRelative(x, (rowH - p.height) / 2)
+                        x += p.width
+                    }
+                    if (overflow) {
+                        val mx = (if (places.isEmpty()) 0 else x + gap)
+                            .coerceAtMost(maxW - morePlaceable.width)
+                        morePlaceable.placeRelative(mx, (rowH - morePlaceable.height) / 2)
+                    }
                 }
             }
             // 展开层用浮层落下来，压住帖子列表，带底色，展开/收起都有动画。
@@ -5443,9 +5542,9 @@ private fun BoardDetailHeader(
                                     dark = dark,
                                     onOpen = {
                                         tagsExpanded = false
-                                        onOpenTag(cat.url)
+                                        onOpenTag(tagTarget(cat))
                                     },
-                                    onFollow = { onToggleFollow(cat.label, cat.url, "", "tag") },
+                                    onFollow = { onToggleFollow(cat.label, tagTarget(cat), "", "tag") },
                                 )
                             }
                             BoardTagChip(
@@ -5481,13 +5580,15 @@ private fun FollowToggleButton(followed: Boolean, onToggle: () -> Unit) {
     CouiButton(
         modifier = Modifier
             .widthIn(min = 92.dp)
+            .height(40.dp)
             .animateContentSize(animationSpec = androidx.compose.animation.core.tween(220)),
         onClick = onToggle,
         backdrop = null,
         dark = dark,
         style = if (primary) CouiButtonStyle.Primary else CouiButtonStyle.Secondary,
         themeTint = colors.accent,
-        colors = btnColors
+        colors = btnColors,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
     ) {
         androidx.compose.animation.AnimatedContent(
             targetState = followed,
@@ -5637,6 +5738,7 @@ private fun ExploreHomePage(
                         modifier = Modifier.fillMaxWidth(),
                         labels = listOf("最新", "热门", "版块"),
                         selectedIndex = group,
+                        backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) backdrop else null,
                         onSelected = { g ->
                             val target = targetOf(g).coerceIn(0, pageCount - 1)
                             if (target != pager.currentPage) scope.launch { pager.animateScrollToPage(target) }
@@ -8728,6 +8830,26 @@ private fun SettingsView(
             }
         }
         item {
+            section("关注管理") {
+                Txt(
+                    "长按拖动调整顺序，关注页按这里的顺序展示。",
+                    size = 12.sp,
+                    color = colors.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                if (follows.isEmpty()) {
+                    Txt("还没有关注任何板块", size = 13.sp, color = colors.onSurfaceVariant)
+                } else {
+                    FollowManageList(
+                        follows = follows,
+                        dark = CouiTheme.isDark,
+                        onReorder = onReorderFollows,
+                        onRemove = onRemoveFollow,
+                    )
+                }
+            }
+        }
+        item {
             section("内容偏好") {
                 Row(
                     Modifier
@@ -8917,26 +9039,6 @@ private fun SettingsView(
                     size = 11.sp,
                     color = colors.onSurfaceVariant
                 )
-            }
-        }
-        item {
-            section("关注管理") {
-                Txt(
-                    "长按拖动调整顺序，关注页按这里的顺序展示。",
-                    size = 12.sp,
-                    color = colors.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                if (follows.isEmpty()) {
-                    Txt("还没有关注任何板块", size = 13.sp, color = colors.onSurfaceVariant)
-                } else {
-                    FollowManageList(
-                        follows = follows,
-                        dark = CouiTheme.isDark,
-                        onReorder = onReorderFollows,
-                        onRemove = onRemoveFollow,
-                    )
-                }
             }
         }
         item {
@@ -10591,11 +10693,16 @@ private fun FollowManageList(
     val rowHeight = 52.dp
     val density = androidx.compose.ui.platform.LocalDensity.current
     val rowPx = with(density) { rowHeight.toPx() }
-    var draggingKey by remember { mutableStateOf<String?>(null) }
+    // 拖动期间只在本地列表里挪位置做预览，手指抬起才回调一次排序并落盘。
+    // 之前每越过半行就立刻回调节点，边拖边保存，手指还没松顺序已经变了。
+    var local by remember { mutableStateOf(follows) }
+    var dragKey by remember { mutableStateOf<String?>(null) }
+    var startIndex by remember { mutableStateOf(-1) }
     var dragOffset by remember { mutableStateOf(0f) }
+    if (dragKey == null && local != follows) local = follows
     Column {
-        follows.forEachIndexed { index, entry ->
-            val dragging = draggingKey == entry.key
+        local.forEachIndexed { index, entry ->
+            val dragging = dragKey == entry.key
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -10603,49 +10710,48 @@ private fun FollowManageList(
                     .zIndex(if (dragging) 1f else 0f)
                     .offset { androidx.compose.ui.unit.IntOffset(0, if (dragging) dragOffset.toInt() else 0) }
                     .background(if (dragging) colors.card else Color.Transparent)
-                    .pointerInput(entry.key, follows.size) {
+                    .pointerInput(entry.key, local.size) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
-                                draggingKey = entry.key
+                                dragKey = entry.key
+                                startIndex = local.indexOfFirst { it.key == entry.key }
                                 dragOffset = 0f
                             },
                             onDrag = { change, delta ->
                                 change.consume()
                                 dragOffset += delta.y
-                                val at = follows.indexOfFirst { it.key == entry.key }
+                                val at = local.indexOfFirst { it.key == entry.key }
                                 if (at < 0) return@detectDragGesturesAfterLongPress
-                                if (dragOffset > rowPx * 0.6f && at < follows.lastIndex) {
-                                    onReorder(at, at + 1)
+                                if (dragOffset > rowPx * 0.6f && at < local.lastIndex) {
+                                    local = local.toMutableList().also { it.add(at + 1, it.removeAt(at)) }
                                     dragOffset -= rowPx
                                 } else if (dragOffset < -rowPx * 0.6f && at > 0) {
-                                    onReorder(at, at - 1)
+                                    local = local.toMutableList().also { it.add(at - 1, it.removeAt(at)) }
                                     dragOffset += rowPx
                                 }
                             },
-                            onDragEnd = { draggingKey = null; dragOffset = 0f },
-                            onDragCancel = { draggingKey = null; dragOffset = 0f }
+                            onDragEnd = {
+                                val key = dragKey
+                                val from = startIndex
+                                val to = local.indexOfFirst { it.key == key }
+                                dragKey = null
+                                dragOffset = 0f
+                                if (key != null && from >= 0 && to >= 0 && from != to) {
+                                    onReorder(from, to)
+                                }
+                            },
+                            onDragCancel = {
+                                dragKey = null
+                                dragOffset = 0f
+                                local = follows
+                            }
                         )
                     }
                     .padding(start = 4.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconImg(CouiIcons.Filled.More, 16.dp, colors.onSurfaceVariant)
-                Spacer(Modifier.width(10.dp))
-                if (entry.icon.isNotBlank()) {
-                    AsyncImage(
-                        model = entry.icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Box(
-                        Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(colors.container),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Txt(entry.name.take(1), size = 13.sp, color = colors.onSurface)
-                    }
-                }
+                // 左侧是拖动把手（三条横线），右侧是垃圾桶删除。
+                IconImg(DragHandleVector, 16.dp, colors.onSurfaceVariant)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Txt(entry.name, size = 14.sp, color = colors.onSurface, maxLines = 1)
@@ -10660,7 +10766,7 @@ private fun FollowManageList(
                         .clickable { onRemove(entry.key) },
                     contentAlignment = Alignment.Center
                 ) {
-                    IconImg(CouiIcons.Filled.Close, 16.dp, Color(0xFFE5484D))
+                    IconImg(TrashVector, 16.dp, Color(0xFFE5484D))
                 }
             }
         }
