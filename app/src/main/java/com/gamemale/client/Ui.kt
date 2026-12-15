@@ -2064,6 +2064,12 @@ fun AppUi(
                 val contentBackdrop = rememberCouiBackdrop(drawSource = {
                     if (pageBlur.ready) drawLayer(pageBlur.layer)
                 })
+                // 首页四栏是 30 条图文长列表，API34 以下每帧录制整页再模糊会把主线程和
+                // 渲染线程压满：日志里 forum ok 之后整 55 秒没有心跳，随后 ANR 被杀，
+                // 干净重启也没有异常栈。这里在低版本为列表页关掉整页录制，顶栏底栏走
+                // 纯色（solidNav），其余页面维持原样。
+                val homeListSolid = page is AppRoute.Home && android.os.Build.VERSION.SDK_INT < 34
+                val pageBlurOn = blurBg && !homeListSolid
                 if (page == nav.top) SideEffect {
                     menuBlur = pageBlur
                     chromeBackdrop = contentBackdrop
@@ -2110,7 +2116,7 @@ fun AppUi(
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .then(if (blurBg) Modifier.capturePageBlur(pageBlur) else Modifier)
+                            .then(if (pageBlurOn) Modifier.capturePageBlur(pageBlur) else Modifier)
                     ) {
                         Box(Modifier.fillMaxSize().background(colors.background))
                         content()
@@ -2121,8 +2127,8 @@ fun AppUi(
                         onSelectAll = { selectAllSignal++ },
                         selectionAllSelected = selectionAllSelected,
                         source = pageBlur,
-                        blur = blurBg,
-                        backdrop = if (blurBg) contentBackdrop else null,
+                        blur = pageBlurOn,
+                        backdrop = if (pageBlurOn) contentBackdrop else null,
                         menuAnchor = topMenuAnchor,
                         showMenu = pageMenu.isNotEmpty() && page !is AppRoute.Settings && page != AppRoute.Attachments,
                         menuOpen = topMenuOpen && page == nav.top,
@@ -2152,7 +2158,7 @@ fun AppUi(
                         onLogin = onLogin
                     )
                     when (page) {
-                        AppRoute.Home -> HomeChrome(pageBlur, if (blurBg) contentBackdrop else null, solidNav = !blurBg)
+                        AppRoute.Home -> HomeChrome(pageBlur, if (pageBlurOn) contentBackdrop else null, solidNav = !pageBlurOn)
                         is AppRoute.Thread -> if (!replyOpen) ReplyChrome(pageBlur, if (blurBg) contentBackdrop else null)
                         else -> Unit
                     }
@@ -2237,7 +2243,7 @@ fun AppUi(
                                                 blocked = blockedWords,
                                                 watch = watchWords,
                                                 readTids = readTids,
-                                                backdrop = if (blurBg) chromeBackdrop else null,
+                                                backdrop = null,
                                                 onActiveList = { exploreActiveList = it }
                                             )
                                         }
@@ -2255,7 +2261,7 @@ fun AppUi(
                                             emptyText = "还没有收藏",
                                             deleteText = "移除",
                                             markBounds = rootPager.currentPage == 2,
-                                            backdrop = if (blurBg) chromeBackdrop else null,
+                                            backdrop = null,
                                             blur = blurBg
                                         )
                                         3 -> HistoryView(
@@ -2272,7 +2278,7 @@ fun AppUi(
                                             onSelectionMode = onHistorySelecting,
                                             onDeleteSelected = onDeleteHistory,
                                             markBounds = rootPager.currentPage == 3,
-                                            backdrop = if (blurBg) chromeBackdrop else null,
+                                            backdrop = null,
                                             blur = blurBg
                                         )
                                     }
@@ -2439,7 +2445,7 @@ fun AppUi(
                                     exitSignal = historyExitSignal,
                                     selectAllSignal = selectAllSignal,
                                     clearSelectionSignal = clearSelectionSignal,
-                                    backdrop = if (blurBg) chromeBackdrop else null,
+                                    backdrop = null,
                                     blur = blurBg
                                 )
                                 }
@@ -5376,26 +5382,24 @@ private fun FollowToggleButton(followed: Boolean, onToggle: () -> Unit) {
 @Composable
 private fun ForumSortButton(byReply: Boolean = false, onSort: (Boolean) -> Unit) {
     val colors = CouiTheme.colorScheme
-    val dark = CouiTheme.isDark
     var open by remember { mutableStateOf(false) }
     val anchor = rememberCouiMenuAnchor()
-    val btnColors = CouiButtonDefaults.secondaryColors(dark)
-    CouiButton(
-        modifier = Modifier.couiMenuAnchor(anchor),
-        onClick = { anchor.open { open = true } },
-        backdrop = null,
-        dark = dark,
-        style = CouiButtonStyle.Secondary,
-        themeTint = colors.accent,
-        colors = btnColors
+    // 与「浏览记录」页右上角「清空」同款：纯文字 + 强调色，无背景无边框。
+    Row(
+        modifier = Modifier
+            .couiMenuAnchor(anchor)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { anchor.open { open = true } }
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        CouiText(
-            text = if (byReply) "按回复时间" else "按发布时间",
-            kind = CouiTextKind.Button,
-            color = btnColors.content,
+        Txt(
+            if (byReply) "按回复时间" else "按发布时间",
+            size = 12.sp,
+            color = colors.accent
         )
-        Spacer(Modifier.width(4.dp))
-        IconImg(CouiIcons.Filled.Popup, 16.dp, btnColors.content)
+        Spacer(Modifier.width(2.dp))
+        IconImg(CouiIcons.Filled.Popup, 13.dp, colors.accent)
     }
     CouiMenu(
         expanded = open,
