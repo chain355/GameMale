@@ -32,6 +32,36 @@ object Diag {
         }
     }
 
+    /** 导出到系统下载目录：不弹分享面板，直接把日志拷进 Download。 */
+    fun saveToDownload(ctx: Context) {
+        val f = file ?: return
+        if (!f.exists()) {
+            f.parentFile?.mkdirs()
+            f.writeText("(还没有日志)\n")
+        }
+        val name = "gamemale-log-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+            .format(java.util.Date()) + ".txt"
+        runCatching {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                        android.os.Environment.DIRECTORY_DOWNLOADS)
+                }
+            }
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
+            ) ?: throw IllegalStateException("无法在下载目录创建文件")
+            resolver.openOutputStream(uri)?.use { out ->
+                f.inputStream().use { it.copyTo(out) }
+            }
+        }
+    }
+
+    fun hasLog(): Boolean = file?.exists() == true
+
     fun export(ctx: Context) {
         val f = file ?: return
         if (!f.exists()) {

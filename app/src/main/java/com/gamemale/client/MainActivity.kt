@@ -610,6 +610,11 @@ class MainActivity : ComponentActivity() {
                     onLoginRefreshCode = { loginSession.refreshCaptcha() },
                     onLoginRetry = { loginSession.retry() },
                     onLoginUseWeb = { loginSession.useWeb() },
+                    onSaveLogs = {
+                        runCatching { Diag.saveToDownload(this@MainActivity) }
+                            .onSuccess { toast("日志已导出到 Download") }
+                            .onFailure { toast("导出失败：" + (it.message ?: "未知错误")) }
+                    },
                     onLoginUseForm = { loginSession.useForm() },
                     verifyPage = verifyPage,
                     verifyWeb = verifyWeb,
@@ -1631,10 +1636,18 @@ class MainActivity : ComponentActivity() {
                                 // 不再顺手在后台刷新另一个板块：冷启动与日常刷新都只动当前板块，
                                 // 另一个板块等用户真正切过去时再取
                                 if (fp.threads.isEmpty()) {
+                                    // 兜底：有些老地址（forum-138-1.html）打开其实是帖子页。
+                                    // 但列表地址本身绝不能走这条路——取页偶尔会残留上一篇帖子页
+                                    // （日志：fid=138 回来 631899 字节、threads=0，正好是刚才那篇帖子的大小），
+                                    // 那样就会把「勋章博物馆」误开成一篇不相关的帖子。
+                                    val looksThreadUrl = url.contains("viewthread") ||
+                                        Regex("thread-\\d+-\\d+-\\d+").containsMatchIn(url)
                                     val tp = Site.parseThread(html)
-                                    if (tp.posts.isNotEmpty()) {
+                                    if (tp.posts.isNotEmpty() && looksThreadUrl) {
                                         showThread(url, tp)
                                         showAsThread(url, tp.subject)
+                                    } else if (tp.posts.isNotEmpty()) {
+                                        Diag.log("load", "列表页疑似取到旧帖子页，按空列表处理 url=" + url)
                                     }
                                 }
                             }
