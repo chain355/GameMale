@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -134,6 +135,15 @@ class MainActivity : ComponentActivity() {
     private var gameFirstSwitchPending: Boolean
         get() = homeVm.gameFirstSwitchPending
         set(value) { homeVm.gameFirstSwitchPending = value }
+    private var exploreHome: ExploreHome?
+        get() = homeVm.exploreHome
+        set(value) { homeVm.exploreHome = value }
+    private var exploreFeed: Int
+        get() = homeVm.exploreFeed
+        set(value) { homeVm.exploreFeed = value }
+    private var exploreOpened: Boolean
+        get() = homeVm.exploreOpened
+        set(value) { homeVm.exploreOpened = value }
     private var threadPage: ThreadPage?
         get() = threadVm.threadPage
         set(value) { threadVm.threadPage = value }
@@ -561,8 +571,14 @@ class MainActivity : ComponentActivity() {
                     onOpenSite = { openInBrowser(SITE + "forum.php") },
                     loginPage = loginPage,
                     loginWeb = loginWeb,
-                    onLoginDone = { finishLogin() },
+                    loginUi = loginUi,
+                    onLoginDone = { loginSession.confirmDone() },
                     onLoginClose = { closeLogin() },
+                    onLoginSubmit = { loginSession.submit(it) },
+                    onLoginRefreshCode = { loginSession.refreshCaptcha() },
+                    onLoginRetry = { loginSession.retry() },
+                    onLoginUseWeb = { loginSession.useWeb() },
+                    onLoginUseForm = { loginSession.useForm() },
                     verifyPage = verifyPage,
                     verifyWeb = verifyWeb,
                     onVerifyClose = { closeVerify() },
@@ -755,6 +771,13 @@ class MainActivity : ComponentActivity() {
                     gamePage = gamePage,
                     animeUrl = animeUrl,
                     gameUrl = gameUrl,
+                    exploreHome = exploreHome,
+                    exploreFeed = exploreFeed,
+                    onExploreFeed = {
+                        exploreFeed = it
+                        if (it >= 0) prefetchExplore()
+                    },
+                    onOpenBoard = { name, url -> openQuick(Site.boardListUrl(url), name) },
                     onRootTab = { selectRootTab(it) },
                     onMarkAllRead = { markAllRead(it) },
                     homeJump = homeJump,
@@ -916,6 +939,10 @@ class MainActivity : ComponentActivity() {
         }
         if (key == pageKey(animeUrl) && animePage?.threads?.isNotEmpty() == true) return true
         if (key == pageKey(gameUrl) && gamePage?.threads?.isNotEmpty() == true) return true
+        if (key == pageKey(EXPLORE_URL)) {
+            val home = exploreHome
+            return home != null && (home.feeds.isNotEmpty() || home.groups.isNotEmpty())
+        }
         val loaded = loadedForumUrl ?: return false
         return pageKey(loaded) == key && forumPage?.threads?.isNotEmpty() == true
     }
@@ -1129,6 +1156,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             2 -> watchLater = WatchStore.load(this)
+            EXPLORE_TAB -> openExplore()
             else -> {
                 history = HistoryStore.load(this)
                 logHistoryView()
@@ -1136,20 +1164,133 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 探索首页：先铺上次的电脑版首页，这次进程里第一次进来再联网刷新。 */
+    private fun openExplore() {
+        if (exploreHome == null) restoreExploreSnapshot()
+        if (!exploreOpened || exploreHome == null) {
+            exploreOpened = true
+            loadExplore(fresh = false)
+        }
+    }
+
+    private fun exploreFile() = File(filesDir, "explore.html")
+
+    private fun restoreExploreSnapshot() {
+        Thread {
+            val html = runCatching {
+                val f = exploreFile()
+                if (!f.isFile || f.length() < 1000) null else f.readText()
+            }.getOrNull() ?: return@Thread
+            val parsed = runCatching { Site.parseExploreHome(html) }.getOrNull() ?: return@Thread
+            if (parsed.feeds.isEmpty() && parsed.groups.isEmpty()) return@Thread
+            runOnUiThread {
+                if (exploreHome == null) {
+                    exploreHome = withStoredThumbs(parsed)
+                    prefetchExplore()
+                }
+            }
+        }.start()
+    }
+
+    private fun loadExplore(fresh: Boolean) {
+        val url = EXPLORE_URL
+        if (statusOf(url).loading || statusOf(url).refreshing) return
+        if (fresh) {
+            prefetchToken++
+            fetcher.dropPending()
+        }
+        begin(url)
+        fetcher.fetch(url, fresh) { r ->
+            runOnUiThread {
+                r.onSuccess { html ->
+                    Thread {
+                        val parsed = runCatching { Site.parseExploreHome(html) }.getOrElse { e ->
+                            runOnUiThread {
+                                if (exploreHome != null) {
+                                    stopBusy(url)
+                                    toast("刷新失败，列表保持不变")
+                                } else {
+                                    fail(url, "解析失败：" + (e.message ?: e.javaClass.simpleName))
+                                }
+                            }
+                            return@Thread
+                        }
+                        runOnUiThread {
+                            if (parsed.feeds.isEmpty() && parsed.groups.isEmpty()) {
+                                val challenge = html.contains("Just a moment") ||
+                                    html.contains("challenges.cloudflare.com") ||
+                                    html.contains("turnstile")
+                                if (exploreHome != null) {
+                                    stopBusy(url)
+                                    toast(if (challenge) "站点安全验证未通过" else "刷新失败，列表保持不变")
+                                } else if (!loggedIn && !challenge && isLoginRequired(html)) {
+                                    gate(url, login = true)
+                                } else {
+                                    fail(
+                                        url,
+                                        if (challenge) "站点安全验证未通过，点重试再来一次"
+                                        else "首页没有解析到内容，点重试再来一次"
+                                    )
+                                }
+                                return@runOnUiThread
+                            }
+                            exploreHome = withStoredThumbs(parsed)
+                            ok(url)
+                            prefetchExplore()
+                            Thread {
+                                runCatching { exploreFile().writeText(html) }
+                            }.start()
+                        }
+                    }.start()
+                }.onFailure {
+                    val reason = it.message ?: "加载失败"
+                    if (reason.contains("Cloudflare")) {
+                        stopBusy(url)
+                        openVerify(url)
+                        return@onFailure
+                    }
+                    if (exploreHome != null) {
+                        stopBusy(url)
+                        toast("刷新失败，列表保持不变")
+                    } else {
+                        fail(url, reason + "（可以再试一次）")
+                    }
+                }
+            }
+        }
+    }
+
     /** 长按底栏「和谐动漫 / 和谐游戏」：把对应列表里已加载的未读帖一次标为已读。 */
     private fun markAllRead(tab: Int) {
         Diag.log("nav", "long press mark all read tab=" + tab)
-        val page = when (tab) {
-            0 -> animePage
-            1 -> gamePage
+        val ids = when (tab) {
+            0, 1 -> {
+                val page = if (tab == 0) animePage else gamePage
+                page?.threads
+                    ?.filter { !ContentPrefs.hit(it.title, blockedWords) }
+                    ?.mapNotNull { it.tid.toLongOrNull() }
+                    ?.filter { it > 0 }
+                    ?.toSet()
+                    .orEmpty()
+            }
+            EXPLORE_TAB -> {
+                if (exploreHome == null) {
+                    toast("列表还没加载好")
+                    return
+                }
+                val feed = exploreHome?.feeds?.getOrNull(exploreFeed)
+                if (feed == null) {
+                    toast("当前是版块目录")
+                    return
+                }
+                feed.threads
+                    .filter { !ContentPrefs.hit(it.title, blockedWords) }
+                    .mapNotNull { it.tid.toLongOrNull() }
+                    .filter { it > 0 }
+                    .toSet()
+            }
             else -> return
         }
-        val ids = page?.threads
-            ?.filter { !ContentPrefs.hit(it.title, blockedWords) }
-            ?.mapNotNull { it.tid.toLongOrNull() }
-            ?.filter { it > 0 }
-            ?.toSet()
-            .orEmpty()
         if (ids.isEmpty()) {
             toast("列表还没加载好")
             return
@@ -1365,6 +1506,10 @@ class MainActivity : ComponentActivity() {
                 }.onFailure {
                     val reason = it.message ?: it.javaClass.simpleName
                     Diag.log("load", "fail url=" + url + " reason=" + reason)
+                    if (reason == "登录中") {
+                        stopBusy(url)
+                        return@onFailure
+                    }
                     if (reason.contains("Cloudflare")) {
                         stopBusy(url)
                         openVerify(url)
@@ -1559,6 +1704,7 @@ class MainActivity : ComponentActivity() {
                 when (homeTab) {
                     0 -> load(animeUrl)
                     1 -> load(gameUrl)
+                    EXPLORE_TAB -> loadExplore(fresh = true)
                     else -> {}
                 }
                 report(false)
@@ -2036,6 +2182,10 @@ class MainActivity : ComponentActivity() {
     /** 下拉刷新：不动现有列表，成功后再整体替换 */
     private fun refreshCurrentForum() {
         Diag.log("refresh", "nav=" + routes.top)
+        if (routes.top == AppRoute.Home && homeTab == EXPLORE_TAB) {
+            loadExplore(fresh = true)
+            return
+        }
         val url = forumUrl() ?: loadedForumUrl ?: return
         if (statusOf(url).refreshing) return
         editPage(url) { it.copy(refreshing = true, error = null) }
@@ -3162,10 +3312,14 @@ class MainActivity : ComponentActivity() {
     private var loginPage: Boolean
         get() = accountVm.loginPage
         set(value) { accountVm.loginPage = value }
-    private var loginWeb: WebView? = null
-    private var loginPrompted: Boolean
-        get() = accountVm.loginPrompted
-        set(value) { accountVm.loginPrompted = value }
+    private var loginUi: LoginUiModel
+        get() = accountVm.loginUi
+        set(value) { accountVm.loginUi = value }
+    private val loginSession by lazy {
+        LoginSession(this, accountVm, handler, ::toast, ::completeLogin)
+    }
+    private val loginWeb: WebView?
+        get() = loginSession.web
     private var verifyPage: Boolean
         get() = accountVm.verifyPage
         set(value) { accountVm.verifyPage = value }
@@ -3208,15 +3362,24 @@ class MainActivity : ComponentActivity() {
         set(value) { threadVm.rateSourceHtml = value }
 
     /** 列表页本身没有缩略图（这个模板没开图文插件），就用正文首图补，最多补 6 条 */
+    /** 帖子正文地址。版块列表有的只有 tid，链接本身不带 thread-。 */
+    private fun thumbPageUrl(t: ThreadItem): String? {
+        val tid = t.tid.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: tidOf(t.url)
+        return tid?.let { "https://www.gamemale.com/thread-" + it + "-1-1.html" }
+    }
+
     /** 单条帖子的预览图：本地有缓存就直接解析出来，不再联网 */
     fun ensureThumb(t: ThreadItem) {
-        if (t.thumbs.isNotEmpty() || !t.url.contains("thread-")) return
+        if (t.thumbs.isNotEmpty() || thumbPageUrl(t) == null) return
         val saved = ThumbStore.get(t.tid)
         if (saved.isNotEmpty()) {
             applyThumb(t, saved)
             return
         }
-        if (thumbBusy) return
+        if (thumbBusy) {
+            if (thumbWait.none { it.tid == t.tid } && thumbWait.size < 24) thumbWait.add(t)
+            return
+        }
         thumbBusy = true
         bgParse({
             val local = cache.read(t.tid)?.first ?: threadCache[t.tid]
@@ -3226,8 +3389,23 @@ class MainActivity : ComponentActivity() {
             val imgs = r.getOrNull()
             if (imgs != null) {
                 applyThumb(t, imgs)
+                drainThumbs()
             } else {
                 fetchThumb(t)
+            }
+        }
+    }
+
+    private val thumbWait = mutableListOf<ThreadItem>()
+
+    private fun drainThumbs() {
+        while (thumbWait.isNotEmpty()) {
+            val next = thumbWait.removeAt(0)
+            val saved = ThumbStore.get(next.tid)
+            if (saved.isNotEmpty()) applyThumb(next, saved)
+            else {
+                ensureThumb(next)
+                return
             }
         }
     }
@@ -3237,22 +3415,30 @@ class MainActivity : ComponentActivity() {
     private var thumbQueue = 0
 
     private fun fetchThumb(t: ThreadItem) {
-        if (thumbQueue > 2) return
+        val pageUrl = thumbPageUrl(t) ?: return
+        if (thumbQueue > 2) {
+            if (thumbWait.none { it.tid == t.tid } && thumbWait.size < 24) thumbWait.add(t)
+            return
+        }
         thumbQueue++
-        fetcher.fetch(t.url) { r ->
+        fetcher.fetch(pageUrl) { r ->
             runOnUiThread {
                 thumbQueue--
                 r.onSuccess { html ->
-                    val tid = Regex("thread-(\\d+)").find(t.url)?.groupValues?.get(1)
+                    val tid = Regex("thread-(\\d+)").find(pageUrl)?.groupValues?.get(1)
                     // 内容必须属于这个 tid，否则说明拿到的是别的页面，直接丢弃
-                    if (tid == null || !html.contains("thread-$tid")) return@onSuccess
+                    if (tid == null || !html.contains("thread-$tid")) {
+                        drainThumbs()
+                        return@onSuccess
+                    }
                     bgParse({ Site.parseFirstImages(html, 3) }) { pr ->
                         pr.getOrNull()?.takeIf { it.isNotEmpty() }?.let { imgs ->
                             rememberThreadHtml(tid, html)
                             applyThumb(t, imgs)
                         }
+                        drainThumbs()
                     }
-                }
+                }.onFailure { drainThumbs() }
             }
         }
     }
@@ -3260,6 +3446,19 @@ class MainActivity : ComponentActivity() {
     private fun applyThumb(t: ThreadItem, imgs: List<String>) {
         if (imgs.isEmpty()) return
         ThumbStore.put(t.tid, imgs)
+        val home = exploreHome
+        if (home != null) {
+            var hit = false
+            val feeds = home.feeds.map { feed ->
+                feed.copy(threads = feed.threads.map { item ->
+                    if (item.tid == t.tid && item.thumbs != imgs) {
+                        hit = true
+                        item.copy(thumbs = imgs)
+                    } else item
+                })
+            }
+            if (hit) exploreHome = home.copy(feeds = feeds)
+        }
         val cur = forumPage ?: return
         val updated = cur.copy(threads = cur.threads.map { item ->
             if (item.tid == t.tid) item.copy(thumbs = imgs) else item
@@ -3276,15 +3475,46 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun prefetchThumbs(page: ForumPage) {
+        prefetchThreadThumbs(page.threads, onlyWhileForum = true, limit = 8)
+    }
+
+    /** 发现页当前这一栏的帖子。切走后不再继续抓。 */
+    private fun prefetchExplore() {
+        val threads = exploreHome?.feeds?.getOrNull(exploreFeed)?.threads ?: return
+        prefetchThreadThumbs(
+            threads.map {
+                ThreadItem(
+                    it.tid, it.title, it.url, it.board.ifBlank { null }, it.author,
+                    "", "", "", false, it.thumbs
+                )
+            },
+            onlyWhileForum = false,
+            limit = 12
+        )
+    }
+
+    private fun withStoredThumbs(home: ExploreHome): ExploreHome {
+        return home.copy(feeds = home.feeds.map { feed ->
+            feed.copy(threads = feed.threads.map { item ->
+                val saved = ThumbStore.get(item.tid)
+                if (saved.isEmpty() || item.thumbs.isNotEmpty()) item else item.copy(thumbs = saved)
+            })
+        })
+    }
+
+    private fun prefetchThreadThumbs(threads: List<ThreadItem>, onlyWhileForum: Boolean, limit: Int) {
         val token = ++prefetchToken
-        val targets = page.threads
-            .filter { it.thumbs.isEmpty() && it.url.contains("thread-") }
+        val targets = threads
+            .filter { it.thumbs.isEmpty() && thumbPageUrl(it) != null }
             .filter { ThumbStore.get(it.tid).isEmpty() }
-            .take(8)
+            .take(limit)
         if (targets.isEmpty()) return
         fun step(i: Int) {
-            if (i >= targets.size || token != prefetchToken || !forumSurface()) return
+            if (i >= targets.size || token != prefetchToken) return
+            if (onlyWhileForum && !forumSurface()) return
+            if (!onlyWhileForum && !(routes.top == AppRoute.Home && homeTab == EXPLORE_TAB)) return
             val t = targets[i]
+            val pageUrl = thumbPageUrl(t) ?: return
             val local = cache.read(t.tid)?.first ?: threadCache[t.tid]
             if (local != null) {
                 bgParse({ Site.parseFirstImages(local, 3) }) { pr ->
@@ -3293,11 +3523,11 @@ class MainActivity : ComponentActivity() {
                 }
                 return
             }
-            fetcher.fetch(t.url) { r ->
+            fetcher.fetch(pageUrl) { r ->
                 runOnUiThread {
                     r.onSuccess { html ->
                         if (token != prefetchToken) return@onSuccess
-                        val tid = Regex("thread-(\\d+)").find(t.url)?.groupValues?.get(1)
+                        val tid = Regex("thread-(\\d+)").find(pageUrl)?.groupValues?.get(1)
                         if (tid == null || !html.contains("thread-$tid")) { step(i + 1); return@onSuccess }
                         bgParse({ Site.parseFirstImages(html, 3) }) { pr ->
                             rememberThreadHtml(tid, html)
@@ -3306,7 +3536,7 @@ class MainActivity : ComponentActivity() {
                             }
                             step(i + 1)
                         }
-                    }
+                    }.onFailure { step(i + 1) }
                 }
             }
         }
@@ -5287,10 +5517,6 @@ class MainActivity : ComponentActivity() {
                 verifyWeb = null
                 verifyTarget = null
                 verifyPage = false
-            } else if (tag == "login") {
-                handler.removeCallbacks(loginPoller)
-                loginWeb = null
-                loginPage = false
             }
             toast("网页渲染进程被系统回收，已退回应用")
             return true
@@ -5301,53 +5527,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private var loginInitialAuth: String? = null
-
     private fun currentAuthToken(): String? =
         Accounts.authToken(CookieManager.getInstance().getCookie(SITE))
             ?: Accounts.authToken(CookieManager.getInstance().getCookie(SITE + "/"))
 
-    /** 登录：全屏 WebView 页，右上角 ✓ 表示登录完成；同时实时盯着 Cookie，一旦拿到就弹确认 */
     fun openLogin() {
-        loginInitialAuth = currentAuthToken()
-        val web = WebView(this)
-        web.settings.javaScriptEnabled = true
-        web.settings.domStorageEnabled = true
-        web.webViewClient = webClient("login")
-        web.isFocusableInTouchMode = true
-        web.isFocusable = true
-        web.setOnTouchListener { v, _ ->
-            v.requestFocus()
-            runCatching {
-                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
-                    .showSoftInput(v, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
-            }
-            false
-        }
-        web.loadUrl(SITE + "member.php?mod=logging&action=login")
-        loginWeb = web
-        loginPage = true
-        loginPrompted = false
-        handler.postDelayed(loginPoller, 800)
-        Diag.log("login", "打开登录页")
-    }
-
-    private val loginPoller = object : Runnable {
-        override fun run() {
-            if (!loginPage) return
-            if (!loginPrompted) {
-                loginPageHasLogout { logged ->
-                    val curAuth = currentAuthToken()
-                    val authUpdated = curAuth != null && curAuth != loginInitialAuth
-                    if (logged || authUpdated) {
-                        loginPrompted = true
-                        Diag.log("login", "检测到登录成功 authUpdated=" + authUpdated + " dom=" + logged)
-                        askReturnHome()
-                    }
-                }
-            }
-            handler.postDelayed(this, 900)
-        }
+        fetcher.parkForLogin()
+        loginSession.open()
     }
 
     /**
@@ -5357,92 +5543,21 @@ class MainActivity : ComponentActivity() {
      */
     private fun hasLoginCookie(): Boolean = currentAuthToken() != null
 
-    /** 页面里出现 action=logout 就说明已经登录成功（不管 Cookie 名字叫啥） */
-    private fun webHasLogout(web: WebView?, cb: (Boolean) -> Unit) {
-        if (web == null) return cb(false)
-        runCatching {
-            web.evaluateJavascript(
-                "(function(){try{return document.documentElement.innerHTML.indexOf('action=logout')>=0}catch(e){return false}})()"
-            ) { v -> cb(v.contains("true")) }
-        }.onFailure { cb(false) }
-    }
-
-    private fun loginPageHasLogout(cb: (Boolean) -> Unit) {
-        webHasLogout(loginWeb, cb)
-    }
-
-    private fun askReturnHome() {
-        android.app.AlertDialog.Builder(this)
-            .setTitle("已获取到登录信息")
-            .setMessage("检测到登录 Cookie，是否返回首页并刷新帖子列表？")
-            .setPositiveButton("返回首页") { d, _ -> d.dismiss(); completeLogin() }
-            .setNegativeButton("继续浏览") { d, _ -> d.dismiss() }
-            .setCancelable(false)
-            .show()
-    }
-
-    /** 点击右上角 ✓：先核对是否真已登录，避免误触关窗后留下空 Cookie。 */
-    private fun finishLogin() {
-        if (!loginPage) return
-        if (hasLoginCookie()) {
-            completeLogin()
-            return
-        }
-        loginPageHasLogout { logged ->
-            if (logged || hasLoginCookie()) {
-                completeLogin()
-            } else {
-                toast("还没有检测到登录状态，请先完成登录")
-            }
-        }
-    }
 
     /** 收起登录页、退回可刷新的页面并补齐账号信息。 */
     private fun completeLogin() {
         if (!loginPage) return
-        handler.removeCallbacks(loginPoller)
-        loginPage = false
         accountsOpen = false
         addMode = false
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.setCookie("https://www.gamemale.com", "mobile=no; Path=/")
-            cm.flush()
+        fetcher.resumeAfterLogin()
+        loginSession.finish { html ->
+            if (html.isNotBlank() && Site.isLoggedIn(html)) refreshLogin(html)
         }
         val captured = Accounts.capture()
         pendingCookie = captured.takeIf { Accounts.hasAuth(it) }
         if (pendingCookie != null) {
             loggedIn = true
             persistLoginState()
-        }
-        val web = loginWeb
-        loginWeb = null
-        if (web != null) {
-            runCatching {
-                web.evaluateJavascript(
-                    "(function(){try{return document.documentElement.outerHTML||''}catch(e){return ''}})()"
-                ) { raw ->
-                    val domHtml = runCatching {
-                        (org.json.JSONTokener(raw).nextValue() as? String).orEmpty()
-                    }.getOrDefault("")
-                    if (domHtml.isNotBlank() && Site.isLoggedIn(domHtml)) {
-                        refreshLogin(domHtml)
-                    }
-                    handler.postDelayed({
-                        runCatching {
-                            (web.parent as? android.view.ViewGroup)?.removeView(web)
-                            web.destroy()
-                        }
-                    }, 80)
-                }
-            }.onFailure {
-                handler.postDelayed({
-                    runCatching {
-                        (web.parent as? android.view.ViewGroup)?.removeView(web)
-                        web.destroy()
-                    }
-                }, 120)
-            }
         }
         homeWarmed = false
         homeAlt = false
@@ -5457,11 +5572,15 @@ class MainActivity : ComponentActivity() {
         Diag.log("login", "登录完成，回页面刷新 top=" + routes.top)
         when (routes.top) {
             AppRoute.Home -> {
-                if (homeTab > 1) {
-                    homeTab = 0
-                    requestHomeTab(0)
+                when (homeTab) {
+                    EXPLORE_TAB -> loadExplore(fresh = true)
+                    0, 1 -> load(homeBoardUrl(), fresh = true)
+                    else -> {
+                        homeTab = 0
+                        requestHomeTab(0)
+                        load(homeBoardUrl(), fresh = true)
+                    }
                 }
-                load(homeBoardUrl(), fresh = true)
             }
             is AppRoute.Forum -> load((routes.top as AppRoute.Forum).url, fresh = true)
             is AppRoute.Thread -> reload()
@@ -5589,7 +5708,7 @@ class MainActivity : ComponentActivity() {
             }
             // 验证页里如果被站点跳到登录页并登录成功，也要立刻放行：
             // 同一个 CookieManager，登录态已经落地，直接回列表刷新即可
-            webHasLogout(verifyWeb) { logged ->
+            LoginGate.webHasLogout(verifyWeb) { logged ->
                 if (!verifyPage) return@webHasLogout
                 if (clearance || logged) {
                     Diag.log("verify", "验证页通过 clearance=" + clearance + " login=" + logged)
@@ -5628,22 +5747,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closeLogin() {
-        handler.removeCallbacks(loginPoller)
-        loginPage = false
+        if (!loginPage) return
+        loginSession.close()
+        fetcher.resumeAfterLogin()
         if (addMode) {
             addMode = false
             val cur = accounts.firstOrNull { it.id == currentAccountId }
-            if (cur != null) Accounts.apply(cur.cookie) { }
+            if (cur != null) {
+                Accounts.apply(cur.cookie) { reloadAfterLogin() }
+                return
+            }
         }
-        val web = loginWeb
-        loginWeb = null
-        if (web != null) {
-            handler.postDelayed({
-                runCatching {
-                    (web.parent as? android.view.ViewGroup)?.removeView(web)
-                    web.destroy()
-                }
-            }, 120)
+        reloadAfterLogin()
+    }
+
+    /** 登录把正在进行的取页停掉了，关掉或完成后把当前页面再取一次。 */
+    private fun reloadAfterLogin() {
+        when (routes.top) {
+            AppRoute.Home, is AppRoute.Forum, is AppRoute.Thread -> reload()
+            else -> load(homeBoardUrl())
         }
     }
 }

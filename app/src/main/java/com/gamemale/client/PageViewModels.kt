@@ -7,11 +7,11 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 
 /**
- * 首页：横向 Pager 的四个页（动漫、游戏、收藏、浏览记录）。
+ * 首页：横向 Pager 五页（动漫、游戏、收藏、浏览记录、探索首页）。
  * 拉列表、写缓存仍由 Activity 做，因为一次响应可能改导航或改成帖子。
  */
 class HomeViewModel : ViewModel() {
-    /** 0 动漫，1 游戏，2 收藏，3 浏览记录。Pager 停稳后才改；用 State 保证标题/加载状态同步重组。 */
+    /** 0 动漫，1 游戏，2 收藏，3 浏览记录，4 探索首页。Pager 停稳后才改。 */
     var homeTab by mutableIntStateOf(0)
 
     /** 需要把首页 Pager 滚到这一页时写入；界面只在序号变化时滚。 */
@@ -25,6 +25,13 @@ class HomeViewModel : ViewModel() {
 
     /** 冷启动后还没进过「和谐游戏」：第一次切过去要联网刷新。 */
     var gameFirstSwitchPending: Boolean = true
+
+    /** 电脑版首页解析结果。探索页自己用，不写进动漫/游戏列表。 */
+    var exploreHome by mutableStateOf<ExploreHome?>(null)
+    /** 0 起对应帖子流；-1 是版块目录。 */
+    var exploreFeed by mutableIntStateOf(0)
+    /** 这次进程里是否已经打开过探索页。打开过就不再每次切过去都刷新。 */
+    var exploreOpened: Boolean = false
 
     var history by mutableStateOf<List<HistoryStore.Entry>>(emptyList())
     var historySelectionCount by mutableStateOf(0)
@@ -267,6 +274,7 @@ class AccountViewModel : ViewModel() {
     var pendingCookie: String? = null
     var addMode: Boolean = false
     var loginPage by mutableStateOf(false)
+    var loginUi by mutableStateOf(LoginUiModel())
     var loginPrompted: Boolean = false
     var verifyPage by mutableStateOf(false)
     var verifyTarget: String? = null

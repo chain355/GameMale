@@ -71,6 +71,11 @@ class Fetcher(private val ctx: Context) {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 if (done) return
                 Diag.log("fetch", "开始 " + url)
+                // 登录表单正占着验证码 Cookie。隐藏页再打开登录地址会把验证码换成新的。
+                if (pausedForLogin && isLoginDocument(url)) {
+                    Diag.log("fetch", "登录期间中止跳转 " + url)
+                    main.post { leaveLoginPage() }
+                }
             }
 
             override fun onReceivedError(
@@ -179,6 +184,52 @@ class Fetcher(private val ctx: Context) {
         jobs.clear()
     }
 
+    private var pausedForLogin = false
+
+    /**
+     * 登录表单打开期间，隐藏 WebView 不再发请求，也不停在登录页上。
+     * 验证码 Cookie 是全局一份，第二份登录页会把用户正在看的验证码作废。
+     */
+    fun parkForLogin() {
+        pausedForLogin = true
+        val queued = jobs.size
+        jobs.clear()
+        gen++
+        done = true
+        running = false
+        callback = null
+        currentUrl = null
+        runCatching { web.stopLoading() }
+        if (isLoginDocument(web.url)) {
+            Diag.log("fetch", "登录期间离开登录页 丢弃排队=" + queued)
+            runCatching { web.loadUrl("about:blank") }
+        } else {
+            Diag.log("fetch", "登录期间暂停取页 丢弃排队=" + queued)
+        }
+    }
+
+    fun resumeAfterLogin() {
+        if (!pausedForLogin) return
+        pausedForLogin = false
+        Diag.log("fetch", "登录结束，恢复取页")
+    }
+
+    private fun isLoginDocument(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return url.contains("mod=logging") || url.contains("action=login")
+    }
+
+    private fun leaveLoginPage() {
+        if (!pausedForLogin) return
+        gen++
+        done = true
+        running = false
+        callback = null
+        currentUrl = null
+        runCatching { web.stopLoading() }
+        if (isLoginDocument(web.url)) runCatching { web.loadUrl("about:blank") }
+    }
+
     /** 刚回复或评分过的帖子，下一次打开它的页面时不走缓存。换到别的帖子则作废。 */
     private var freshTid: String? = null
     private var bypassCache = false
@@ -244,6 +295,11 @@ class Fetcher(private val ctx: Context) {
     private fun newGen(): Int { gen++; challengeWait = 0; return gen }
 
     fun fetch(url: String, fresh: Boolean = false, cb: (Result<String>) -> Unit) {
+        if (pausedForLogin) {
+            Diag.log("fetch", "登录期间跳过 " + url)
+            cb(Result.failure(IllegalStateException("登录中")))
+            return
+        }
         if (running && jobs.size >= 5) {
             Diag.log("fetch", "队列已满，丢弃 " + url)
             cb(Result.failure(IllegalStateException("请求太密集，稍后再试")))

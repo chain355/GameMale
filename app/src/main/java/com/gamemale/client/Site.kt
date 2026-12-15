@@ -18,7 +18,54 @@ const val ANIME_URL =
 const val GAME_URL =
     SITE + "forum.php?mod=forumdisplay&fid=152&filter=dateline&orderby=dateline&typeid=737&mobile=yes"
 
+/** 电脑版论坛首页。底栏「首页」用它做探索版刷帖，不替换动漫/游戏。 */
+const val EXPLORE_URL = SITE + "forum.php?mobile=no"
+
+/** 首页 Pager 下标。0–3 仍是动漫、游戏、收藏、浏览记录。 */
+const val EXPLORE_TAB = 4
+const val ROOT_TAB_COUNT = 5
+
 data class ForumItem(val name: String, val url: String, val icon: String?, val desc: String)
+
+/** 电脑版首页里一条可点开的帖子。版块名用来跳进对应列表。 */
+data class ExploreThread(
+    val tid: String,
+    val title: String,
+    val url: String,
+    val author: String,
+    val board: String,
+    val boardUrl: String,
+    val thumbs: List<String> = emptyList(),
+)
+
+data class ExploreFeed(val title: String, val threads: List<ExploreThread>)
+
+data class ExploreLink(val name: String, val url: String, val icon: String? = null)
+
+/** 分区里的一个版块。子版块挂在父版块里，并带上自己的图标。 */
+data class ExploreBoard(
+    val name: String,
+    val url: String,
+    val icon: String?,
+    val threads: String,
+    val posts: String,
+    val lastTitle: String,
+    val lastUrl: String,
+    /** 最后回复的短相对时间，例如「昨天」「3小时前」。 */
+    val lastMeta: String,
+    val lastAuthor: String = "",
+    val children: List<ExploreLink> = emptyList(),
+)
+
+data class ExploreGroup(val name: String, val boards: List<ExploreBoard>)
+
+data class ExploreNotice(val title: String, val url: String, val date: String)
+
+data class ExploreHome(
+    val notices: List<ExploreNotice>,
+    val feeds: List<ExploreFeed>,
+    val groups: List<ExploreGroup>,
+)
 
 data class ThreadItem(
     val tid: String,
@@ -367,6 +414,242 @@ object Site {
             out.add(ForumItem(name, href, icon, desc))
         }
         return out
+    }
+
+    /**
+     * 电脑版 forum.php：公告、几条帖子流（最新主题/回复/悬赏/热门）和分区版块。
+     * 排行、日志、群组、在线会员不进探索首页，避免一屏全是侧栏。
+     */
+    fun parseExploreHome(html: String): ExploreHome {
+        val doc = Jsoup.parse(html, SITE)
+        return ExploreHome(
+            notices = parseExploreNotices(doc),
+            feeds = parseExploreFeeds(doc),
+            groups = parseExploreGroups(doc),
+        )
+    }
+
+    /** `forum-150-1.html` 或带 fid 的地址，收成版块列表用的手机模板地址。 */
+    fun boardListUrl(raw: String): String {
+        val fid = forumFid(raw) ?: return raw
+        return SITE + "forum.php?mod=forumdisplay&fid=" + fid + "&filter=dateline&orderby=dateline"
+    }
+
+    private fun forumFid(url: String): String? =
+        Regex("forum-(\\d+)-").find(url)?.groupValues?.get(1)
+            ?: Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
+
+    private fun parseExploreNotices(doc: org.jsoup.nodes.Document): List<ExploreNotice> {
+        val out = ArrayList<ExploreNotice>()
+        for (li in doc.select("#ancl li")) {
+            val a = li.selectFirst("a[href]") ?: continue
+            val title = a.text().trim().replace(Regex("\\s+"), " ")
+            if (title.isEmpty()) continue
+            val date = li.selectFirst("em")?.text()?.trim()?.removeSurrounding("(", ")")?.trim().orEmpty()
+            out.add(ExploreNotice(title, a.absUrl("href"), date))
+        }
+        return out
+    }
+
+    private fun parseExploreFeeds(doc: org.jsoup.nodes.Document): List<ExploreFeed> {
+        val wanted = listOf("最新主题", "最新回复", "问题悬赏", "本月热门", "本月调查")
+        val best = HashMap<String, List<ExploreThread>>()
+        fun keep(title: String, threads: List<ExploreThread>) {
+            if (title !in wanted || threads.isEmpty()) return
+            val prev = best[title]
+            if (prev == null || threads.size > prev.size) best[title] = threads
+        }
+        for (block in doc.select("div.block")) {
+            val title = block.selectFirst(".titletext")?.text()?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+            keep(title, parseExploreThreads(block))
+        }
+        // 页面脚本会把模块标题收成页签，正文留在 portal_block_*_content。WebView 拿到的是收完之后的 DOM。
+        for (tab in doc.select("li[id^=portal_block_] > a")) {
+            val title = tab.text().trim().replace(Regex("\\s+"), " ")
+            val id = tab.parent()?.id().orEmpty()
+            if (id.isEmpty()) continue
+            val content = doc.getElementById(id + "_content") ?: continue
+            keep(title, parseExploreThreads(content))
+        }
+        return wanted.mapNotNull { name -> best[name]?.let { ExploreFeed(name, it) } }
+    }
+
+    private fun parseExploreThreads(block: Element): List<ExploreThread> {
+        val out = ArrayList<ExploreThread>()
+        val seen = HashSet<String>()
+        for (li in block.select("ol > li")) {
+            val threadA = li.select("a[href*=thread-]").lastOrNull() ?: continue
+            val href = threadA.attr("href")
+            val tid = Regex("thread-(\\d+)").find(href)?.groupValues?.get(1) ?: continue
+            if (!seen.add(tid)) continue
+            val visible = threadA.text().trim().replace(Regex("\\s+"), " ")
+            val attr = threadA.attr("title").trim().replace(Regex("\\s+"), " ")
+            val title = when {
+                attr.length > visible.length -> attr
+                visible.isNotEmpty() -> visible
+                else -> attr
+            }
+            if (title.isEmpty()) continue
+            val boardA = li.selectFirst("b a[href*=forum-]")
+            out.add(
+                ExploreThread(
+                    tid = tid,
+                    title = title,
+                    url = SITE + "thread-" + tid + "-1-1.html",
+                    author = li.selectFirst("em a")?.text()?.trim().orEmpty(),
+                    board = boardA?.text()?.trim().orEmpty(),
+                    boardUrl = boardA?.absUrl("href").orEmpty(),
+                )
+            )
+        }
+        return out
+    }
+
+    private fun parseExploreGroups(doc: org.jsoup.nodes.Document): List<ExploreGroup> {
+        val out = ArrayList<ExploreGroup>()
+        for (cat in doc.select("div[id^=category_]")) {
+            if (!cat.id().startsWith("category_")) continue
+            if (!cat.id().removePrefix("category_").all { it.isDigit() }) continue
+            val header = cat.previousElementSibling()?.selectFirst("h2 a")
+            val name = header?.text()?.trim()?.replace(Regex("\\s+"), " ").orEmpty()
+            if (name.isEmpty()) continue
+            val boards = ArrayList<ExploreBoard>()
+            val seen = HashSet<String>()
+            for (tr in cat.select("table.fl_tb > tbody > tr, table.fl_tb > tr")) {
+                val iconCell = tr.selectFirst("td.fl_icn")
+                if (iconCell != null) {
+                    val body = iconCell.nextElementSibling() ?: continue
+                    val link = body.selectFirst("h2 a[href*=forum-]") ?: continue
+                    val board = exploreBoard(link, iconCell, body) ?: continue
+                    if (seen.add(board.url)) boards.add(board)
+                    continue
+                }
+                for (td in tr.select("td.fl_g")) {
+                    val link = td.selectFirst("dt a[href*=forum-]") ?: continue
+                    val board = exploreBoard(link, td, td) ?: continue
+                    if (seen.add(board.url)) boards.add(board)
+                }
+            }
+            if (boards.isNotEmpty()) out.add(ExploreGroup(name, boards))
+        }
+        return out
+    }
+
+    private fun exploreBoard(link: Element, iconHost: Element, detail: Element): ExploreBoard? {
+        val name = cleanBoardName(link.text())
+        val url = link.absUrl("href")
+        if (name.isEmpty() || url.isEmpty()) return null
+        val parentFid = forumFid(url)
+        var threads = ""
+        var posts = ""
+        for (em in detail.select("em")) {
+            val text = em.text().replace('\u00a0', ' ')
+            if (text.contains("主题")) {
+                threads = text.substringAfter("主题:").substringAfter("主题：").trim().substringBefore(",").trim()
+            }
+            if (text.contains("帖数")) {
+                posts = em.selectFirst("span[title]")?.attr("title")?.trim().orEmpty()
+                if (posts.isEmpty()) {
+                    posts = text.substringAfter("帖数:").substringAfter("帖数：").trim()
+                }
+            }
+        }
+        val lastA = detail.selectFirst("a.xi2")
+        val lastHref = lastA?.absUrl("href").orEmpty()
+        val lastTid = Regex("[?&]tid=(\\d+)").find(lastHref)?.groupValues?.get(1)
+            ?: Regex("thread-(\\d+)").find(lastHref)?.groupValues?.get(1)
+        val lastUrl = if (!lastTid.isNullOrEmpty()) SITE + "thread-" + lastTid + "-1-1.html" else ""
+        val cite = detail.selectFirst("cite")
+        val timeSpan = cite?.selectFirst("span")
+        val lastMeta = shortBoardTime(
+            timeSpan?.attr("title").orEmpty(),
+            timeSpan?.text().orEmpty().ifBlank { cite?.ownText().orEmpty() }
+        )
+        val lastAuthor = cite?.selectFirst("a")?.text()?.trim().orEmpty()
+        val icon = iconHost.selectFirst(".fl_icn_g img, img")?.absUrl("src")
+            ?.takeIf { it.startsWith("http") && !it.contains("collapsed_") && !it.contains("none.gif") }
+        val children = ArrayList<ExploreLink>()
+        val seenChild = HashSet<String>()
+        for (a in detail.select("a[href*=forum-]")) {
+            val childUrl = a.absUrl("href")
+            val fid = forumFid(childUrl) ?: continue
+            if (fid == parentFid || !seenChild.add(fid)) continue
+            val childName = cleanBoardName(a.text())
+            if (childName.isEmpty() || childName == name) continue
+            val childIcon = a.selectFirst("img")?.let { img ->
+                listOf("src", "data-src").firstNotNullOfOrNull { key ->
+                    img.absUrl(key).takeIf {
+                        it.startsWith("http") && !it.contains("none.gif") && !it.contains("collapsed_")
+                    }
+                }
+            }
+            children.add(ExploreLink(childName, childUrl, childIcon))
+        }
+        return ExploreBoard(
+            name = name,
+            url = url,
+            icon = icon,
+            threads = threads,
+            posts = posts,
+            lastTitle = lastA?.text()?.trim()?.replace(Regex("\\s+"), " ").orEmpty(),
+            lastUrl = lastUrl,
+            lastMeta = lastMeta,
+            lastAuthor = lastAuthor,
+            children = children,
+        )
+    }
+
+    /**
+     * 版块最后回复时间。有绝对时间就换成短相对时间，已经是相对时间的去掉钟点。
+     */
+    fun shortBoardTime(title: String, visible: String, now: Long = System.currentTimeMillis()): String {
+        val absolute = parseBoardDateTime(title) ?: parseBoardDateTime(visible)
+        if (absolute != null) return relativeBoardTime(absolute, now)
+        val shortened = visible
+            .replace('\u00a0', ' ')
+            .replace(Regex("\\d{1,2}:\\d{2}(?::\\d{2})?"), "")
+            .replace(Regex("\\s+"), "")
+            .trim()
+        return shortened.ifEmpty { visible.replace('\u00a0', ' ').trim() }
+    }
+
+    private fun parseBoardDateTime(raw: String): Long? {
+        val m = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})(?:\\s+(\\d{1,2}):(\\d{2}))?")
+            .find(raw.replace('\u00a0', ' ')) ?: return null
+        val cal = java.util.Calendar.getInstance()
+        cal.set(java.util.Calendar.YEAR, m.groupValues[1].toInt())
+        cal.set(java.util.Calendar.MONTH, m.groupValues[2].toInt() - 1)
+        cal.set(java.util.Calendar.DAY_OF_MONTH, m.groupValues[3].toInt())
+        cal.set(java.util.Calendar.HOUR_OF_DAY, m.groupValues[4].toIntOrNull() ?: 0)
+        cal.set(java.util.Calendar.MINUTE, m.groupValues[5].toIntOrNull() ?: 0)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        return cal.timeInMillis
+    }
+
+    private fun relativeBoardTime(at: Long, now: Long): String {
+        val delta = (now - at).coerceAtLeast(0L)
+        val minute = 60_000L
+        val hour = 60 * minute
+        val day = 24 * hour
+        return when {
+            delta < minute -> "刚刚"
+            delta < hour -> (delta / minute).toString() + "分钟前"
+            delta < day -> (delta / hour).toString() + "小时前"
+            delta < 2 * day -> "昨天"
+            delta < 7 * day -> (delta / day).toString() + "天前"
+            delta < 30 * day -> (delta / (7 * day)).toString() + "周前"
+            delta < 365 * day -> (delta / (30 * day)).toString() + "个月前"
+            else -> (delta / (365 * day)).coerceAtLeast(1).toString() + "年前"
+        }
+    }
+
+    private fun cleanBoardName(raw: String): String {
+        var t = raw.replace('\u00a0', ' ').replace(Regex("\\s+"), " ").trim()
+        if ((t.startsWith("[") && t.endsWith("]")) || (t.startsWith("［") && t.endsWith("］"))) {
+            if (t.length > 2) t = t.substring(1, t.length - 1).trim()
+        }
+        return t
     }
 
     /** 主题行里的附图预览（插件用 img.wmsjlazy + data-src，最多取 9 张） */

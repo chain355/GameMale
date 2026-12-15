@@ -15,7 +15,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import kotlinx.serialization.Serializable
 
 /**
- * 导航键。首页四个标签是同一个 Home 里的横向 Pager，不各占一条栈。
+ * 导航键。首页五个标签是同一个 Home 里的横向 Pager，不各占一条栈。
  * 帖子、版块、搜索、设置压在首页栈上。冷启动的深链单独一条栈，返回先回到首页。
  */
 /**
@@ -46,7 +46,7 @@ private val stackKeys = listOf(
 )
 
 /**
- * 首页栈加一条深链栈。界面只显示当前栈顶；首页里的四个标签由 Pager 自己切换。
+ * 首页栈加一条深链栈。界面只显示当前栈顶；首页里的五个标签由 Pager 自己切换。
  */
 class AppNavigation(
     private val stacks: Map<AppRoute, NavBackStack<NavKey>>,
