@@ -828,13 +828,27 @@ class MainActivity : ComponentActivity() {
                     followPage = followPage,
                     followUrl = followUrl,
                     follows = follows,
+                    followUrlList = follows.map { e -> urlOfFollow(e) },
+                    followPageList = follows.map { e ->
+                        val u = urlOfFollow(e)
+                        homeVm.followPages[u] ?: when {
+                            u.contains("fid=150") -> animePage
+                            u.contains("fid=152") -> gamePage
+                            u == followUrl -> followPage
+                            else -> null
+                        }
+                    },
                     followTabActive = homeTab == 0 && routes.top == AppRoute.Home,
                     onReorderFollows = { from, to ->
                         if (from in follows.indices && to in follows.indices && from != to) {
+                            val curKey = follows.getOrNull(followIndex)?.key
                             val next = follows.toMutableList()
                             val moved = next.removeAt(from)
                             next.add(to, moved)
                             follows = FollowStore.reorder(this@MainActivity, next)
+                            // 选中的那一项跟着新顺序走，按钮名字和列表内容才不会错位
+                            val ni = curKey?.let { k -> follows.indexOfFirst { it.key == k } } ?: -1
+                            if (ni >= 0) followIndex = ni
                             toast("顺序已更新")
                         }
                     },
@@ -1082,6 +1096,15 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 当前选中的关注项地址（动漫/游戏走各自地址，其余走 followUrl）。 */
+    private fun urlOfFollow(e: FollowStore.Entry): String {
+        if (e.url.contains("typeid=")) return e.url
+        return when {
+            e.url.contains("fid=150") -> animeUrl
+            e.url.contains("fid=152") -> gameUrl
+            else -> e.url
+        }
+    }
+
     private fun currentFollowUrl(): String {
         val e = follows.getOrNull(followIndex) ?: return animeUrl
         // 带 typeid 的是板块下的细分标签，必须原样使用；以前这里无条件按 fid 映射成
@@ -1454,7 +1477,8 @@ class MainActivity : ComponentActivity() {
     /** 关注页当前选中项：有缓存铺缓存，没有再去拉。 */
     private fun openFollowBoard() {
         val e = follows.getOrNull(followIndex)
-        openRootBoard(currentFollowUrl(), e?.name ?: "关注")
+        // 冷启动后第一次进某个关注项要联网刷新；之后再进来只铺已有内容，不再打扰。
+        openRootBoard(currentFollowUrl(), e?.name ?: "关注", refreshOnce = true)
     }
 
     private fun selectFollow(index: Int) {
@@ -1495,22 +1519,50 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 切到动漫或游戏根页面：有缓存就铺上，没有再去拉。 */
-    private fun openRootBoard(url: String, title: String) {
+    private fun openRootBoard(url: String, title: String, refreshOnce: Boolean = false) {
         // 列表请求会被补上 orderby / mobile 参数，快照必须用同一把键；否则重启后
         // 切到另一个板块时 forumPage 还停在上一个板块，快照就不会铺屏。
         val key = normalizedListUrl(url)
+        // refreshOnce：本次进程里这一项还没刷过才联网，之后回到它只铺内容。
+        val shouldRefresh = !refreshOnce || followRefreshedOnce.add(key)
         val cached = forumCache[key] ?: SnapshotStore.get(key) ?: boardOf(key)
         if (cached != null && cached.threads.isNotEmpty()) {
             showForum(key, cached.copy(title = title))
             loadedForumUrl = key
             loadedForumTitle = title
-            // 先铺快照，但不再直接 return：同步发一次请求，页面顶部转刷新圈，
-            // 新结果回来再替换。之前直接 return 会一直停在旧快照上。
-            load(url)
+            // 缺口：缓存的列表快照可能没带标签栏，先从桌面版补一次标签。
+            fillCatsIfEmpty(key)
+            if (shouldRefresh) load(url)
             return
         }
         forumPage = null
         load(url)
+    }
+
+    /**
+     * 移动版模板没有标签栏，快照里也就没有标签。
+     * 从快照进板块时补抓一次桌面版首页，只取标签行，拿到就写回缓存与快照。
+     */
+    private fun fillCatsIfEmpty(url: String) {
+        val cur = forumCache[url] ?: return
+        if (cur.cats.isNotEmpty()) return
+        if (!url.contains("mod=forumdisplay") || url.contains("typeid=")) return
+        val desktop = url.replace("mobile=yes", "mobile=no")
+        if (desktop == url) return
+        HttpFetch.get(desktop) { r ->
+            val cats = r.getOrNull()?.let { Site.parseCatsFromHtml(it) } ?: emptyList()
+            if (cats.isEmpty()) return@get
+            runOnUiThread {
+                val now = forumCache[url] ?: return@runOnUiThread
+                if (now.cats.isNotEmpty()) return@runOnUiThread
+                val merged = now.copy(cats = mergeCats(emptyList(), cats))
+                forumPage = if (forumPage === now) merged else forumPage
+                homeVm.absorbBoard(routes.top == AppRoute.Home, url, merged)
+                forumCache[url] = merged
+                SnapshotStore.put(url, merged)
+                Diag.log("load", "补齐标签(快照) " + cats.size + " url=" + url)
+            }
+        }
     }
 
     /** 版块列表补上手机模板参数。已带 mobile= 的地址（包括详情用的 mobile=no）不动。 */
@@ -3557,6 +3609,9 @@ class MainActivity : ComponentActivity() {
     private var retryCount = 0
     /** 同一地址请求失败后的短冷却，防止「队列已满」这类同步失败被反复重试成死循环。 */
     private val loadCooldown = HashMap<String, Long>()
+
+    /** 本次进程里已经自动刷新过的关注项（冷启动后每个只刷一次）。 */
+    private val followRefreshedOnce = HashSet<String>()
     private var loadedThreadUrl: String?
         get() = threadVm.loadedThreadUrl
         set(value) { threadVm.loadedThreadUrl = value }

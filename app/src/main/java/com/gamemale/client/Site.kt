@@ -779,7 +779,9 @@ object Site {
         val out = ArrayList<CatTab>()
         val seen = HashSet<String>()
         fun push(label: String, href: String) {
-            val clean = label.replace(Regex("\\s+"), "")
+            val clean = label
+                .replace(Regex("\\s*[(（]\\d+[)）]\\s*$"), "")
+                .replace(Regex("\\s+"), "")
             if (clean.isEmpty()) return
             if (href.isBlank() || !href.startsWith("http")) return
             val key = Regex("[?&]typeid=(\\d+)").find(href)?.groupValues?.get(1) ?: href

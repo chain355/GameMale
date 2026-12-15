@@ -1292,7 +1292,7 @@ private fun threadBoundsKey(url: String): String {
 /** 板块卡片的锚点键：带标签的用 fid+typeid，普通板块只用 fid。 */
 private fun boardBoundsKey(url: String): String? {
     val fid = Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
-        ?: Regex("/forum-(\\d+)-\\d+\\.html").find(url)?.groupValues?.get(1)
+        ?: Regex("forum-(\\d+)-\\d+").find(url)?.groupValues?.get(1)
         ?: return null
     val typeId = Regex("[?&]typeid=(\\d+)").find(url)?.groupValues?.get(1)
     return if (typeId != null) "board:" + fid + ":" + typeId else "board:" + fid
@@ -1629,6 +1629,8 @@ fun AppUi(
     onOpenBoard: (String, String, String) -> Unit = { _, _, _ -> },
     follows: List<FollowStore.Entry> = emptyList(),
     followIndex: Int = 0,
+    followPageList: List<ForumPage?> = emptyList(),
+    followUrlList: List<String> = emptyList(),
     followTabActive: Boolean = false,
     onFollowSelect: (Int) -> Unit = {},
     followedKeys: Set<String> = emptySet(),
@@ -2239,6 +2241,9 @@ fun AppUi(
                                             FollowHomePage(
                                                 follows = follows,
                                                 followIndex = followIndex,
+                                                pageList = followPageList,
+                                                urlList = followUrlList,
+                                                statusOf = statusOf,
                                                 onSelect = onFollowSelect,
                                                 page = followBoardPage,
                                                 url = followBoardUrl,
@@ -3461,6 +3466,10 @@ private fun TopBar(
     titleContent: (@Composable () -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
+    // 换页动画里旧页会带着自己的 titleContent 退场，但那时参数往往已经变成 null。
+    // 记下最后一次的非空值，退场才画得出原来的按钮而不是退回标题文字。
+    val cachedTitleSlot = remember { androidx.compose.runtime.mutableStateOf<(@Composable () -> Unit)?>(null) }
+    if (titleContent != null) cachedTitleSlot.value = titleContent
 
     @Composable
     fun avatarContent() {
@@ -3514,8 +3523,8 @@ private fun TopBar(
                     },
                     label = "topbar-title"
                 ) { key ->
-                    if (titleContent != null && key == "custom") {
-                        titleContent()
+                    if (key == "custom" && cachedTitleSlot.value != null) {
+                        cachedTitleSlot.value!!.invoke()
                     } else {
                         Txt(
                             title,
@@ -3597,8 +3606,8 @@ private fun TopBar(
                     },
                     label = "topbar-title"
                 ) { key ->
-                    if (titleContent != null && key == "custom") {
-                        Box(Modifier.fillMaxWidth()) { titleContent() }
+                    if (key == "custom" && cachedTitleSlot.value != null) {
+                        Box(Modifier.fillMaxWidth()) { cachedTitleSlot.value!!.invoke() }
                     } else {
                         Txt(
                             title,
@@ -5180,6 +5189,9 @@ private fun FollowHomePage(
     follows: List<FollowStore.Entry>,
     followIndex: Int,
     onSelect: (Int) -> Unit,
+    statusOf: (String) -> PageUi,
+    urlList: List<String> = emptyList(),
+    pageList: List<ForumPage?> = emptyList(),
     page: ForumPage?,
     url: String,
     listState: LazyListState,
@@ -5206,10 +5218,8 @@ private fun FollowHomePage(
     // 分段器自己的磨砂/轮廓光采样源：不用外层整页图层，避免与顶栏抢同一个 renderer。
     val segSource = rememberCouiBackdrop()
     Column(Modifier.fillMaxSize()) {
-        val byReply = url.contains("filter=reply")
-        if (follows.size > 3) {
-            FollowMenuBar(follows, followIndex, onSelect, byReply = byReply, onSort = onSort)
-        } else if (follows.isNotEmpty()) {
+        // 关注项三个以内用分段器切换；再多就把切换放到顶栏的板块按钮里。
+        if (follows.size in 1..3) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -5224,42 +5234,83 @@ private fun FollowHomePage(
                     backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
                     dark = CouiTheme.isDark,
                 )
-                // 排序按钮选在分段器下方、列表右上角，显示当前排序方式。
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    ForumSortButton(byReply, onSort)
-                }
             }
         }
-        HomeBoardPage(
-            page = page,
-            url = url,
-            listState = listState,
-            loading = loading,
-            refreshing = refreshing,
-            error = error,
-            needLogin = needLogin,
-            needUpgrade = needUpgrade,
-            onOpenThread = onOpenThread,
-            onLoad = onLoad,
-            onImage = onImage,
-            onRefresh = onRefresh,
-            onThumbNeeded = onThumbNeeded,
-            onRetry = onRetry,
-            onDump = onDump,
-            onLogin = onLogin,
-            onOpenSite = onOpenSite,
-            blocked = blocked,
-            watch = watch,
-            readTids = readTids,
-            markBounds = markBounds,
-            // 排序行下面直接接列表，间距与浏览记录页一致（之前 12dp + 行内 8dp 叠出很大空白）。
-            topInset = if (follows.size > 3) 0.dp else if (follows.isEmpty()) LocalBarInset.current else 4.dp,
+        val pageCount = follows.size.coerceAtLeast(1)
+        val pager = rememberPagerState(
+            initialPage = followIndex.coerceIn(0, pageCount - 1),
+            pageCount = { pageCount },
         )
+        LaunchedEffect(followIndex) {
+            if (follows.isNotEmpty() && pager.currentPage != followIndex) {
+                pager.animateScrollToPage(followIndex.coerceIn(0, follows.size - 1))
+            }
+        }
+        LaunchedEffect(pager) {
+            snapshotFlow { pager.settledPage }.collect { i ->
+                if (follows.isNotEmpty() && i != followIndex) onSelect(i.coerceIn(0, follows.size - 1))
+            }
+        }
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            beyondViewportPageCount = 1,
+            // 只有一个关注项时不吃左右滑，手势还给外层底栏翻页。
+            userScrollEnabled = follows.size > 1,
+            key = { i -> follows.getOrNull(i)?.url ?: "follow-page-$i" },
+        ) { i ->
+            val pageUrl = urlList.getOrNull(i) ?: url
+            val pageData = pageList.getOrNull(i) ?: if (i == followIndex) page else null
+            val ui = statusOf(pageUrl)
+            val pageListState = rememberLazyListState()
+            val pageByReply = pageUrl.contains("filter=reply")
+            // 滑到的这一页还没有内容，补一次请求。
+            LaunchedEffect(i, pageUrl, pageData == null) {
+                // 只给当前这一页补请求，邻页等真正滑过来再取。
+                if (pageData == null && i == followIndex) onLoad(pageUrl, NavArrival.InPlace)
+            }
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(top = 2.dp, bottom = 2.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    ForumSortButton(pageByReply, onSort)
+                }
+                HomeBoardPage(
+                    page = pageData,
+                    url = pageUrl,
+                    listState = pageListState,
+                    loading = ui.loading,
+                    refreshing = ui.refreshing,
+                    error = ui.error,
+                    needLogin = ui.needLogin,
+                    needUpgrade = ui.needUpgrade,
+                    onOpenThread = onOpenThread,
+                    onLoad = onLoad,
+                    onImage = onImage,
+                    onRefresh = onRefresh,
+                    onThumbNeeded = onThumbNeeded,
+                    onRetry = onRetry,
+                    onDump = onDump,
+                    onLogin = onLogin,
+                    onOpenSite = onOpenSite,
+                    blocked = blocked,
+                    watch = watch,
+                    readTids = readTids,
+                    markBounds = markBounds,
+                    topInset = 0.dp,
+                )
+            }
+        }
     }
 }
 
-/** 关注项超过 3 个时的板块切换按钮：宽度自适应内容，点开是板块菜单。 */
+/** 关注项超过 3 个时的板块切换：只留文字和 ↕，不套按钮外观，宽度随内容自适应。 */
 @Composable
 private fun FollowSwitchButton(
     follows: List<FollowStore.Entry>,
@@ -5267,33 +5318,29 @@ private fun FollowSwitchButton(
     onSelect: (Int) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
-    val dark = CouiTheme.isDark
     var open by remember { mutableStateOf(false) }
     val anchor = rememberCouiMenuAnchor()
-    val current = follows.getOrNull(followIndex)
-    val buttonColors = CouiButtonDefaults.secondaryColors(dark)
-    // 顶栏里和头像同高（30dp）；文字拿不到时退到第一项，避免过渡瞬间闪回「关注」。
-    CouiButton(
+    // 文字拿不到时退到第一项，避免过渡瞬间闪回「关注」。
+    val current = follows.getOrNull(followIndex) ?: follows.firstOrNull()
+    Row(
         modifier = Modifier
             .wrapContentWidth()
-            .height(30.dp)
-            .couiMenuAnchor(anchor),
-        onClick = { anchor.open { open = true } },
-        backdrop = null,
-        dark = dark,
-        style = CouiButtonStyle.Secondary,
-        themeTint = colors.accent,
-        colors = buttonColors,
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { anchor.open { open = true } }
+            .couiMenuAnchor(anchor)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        CouiText(
-            text = current?.name ?: follows.firstOrNull()?.name ?: "关注",
-            kind = CouiTextKind.Button,
-            color = buttonColors.content,
+        Txt(
+            current?.name ?: "关注",
+            size = 17.sp,
+            weight = FontWeight.SemiBold,
+            color = colors.onSurface,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.width(4.dp))
-        IconImg(CouiIcons.Filled.Popup, 13.dp, buttonColors.content)
+        IconImg(CouiIcons.Filled.Popup, 14.dp, colors.onSurfaceVariant)
     }
     CouiMenu(
         expanded = open,
@@ -5522,60 +5569,89 @@ private fun BoardDetailHeader(
                     }
                 }
             }
-            // 展开层用浮层落下来，压住帖子列表，带底色，展开/收起都有动画。
+            // 展开：从标签栏铺开一整层浮动遮罩，完整标签列表落在遮罩上方，
+            // 「更多」移到末尾变成「收起」，点遮罩任意空白处收起。
             if (tagsExpanded) {
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val config = androidx.compose.ui.platform.LocalConfiguration.current
+                val topPx = anchorRect.bottom.toInt().coerceAtLeast(0)
                 androidx.compose.ui.window.Popup(
                     alignment = Alignment.TopStart,
-                    offset = androidx.compose.ui.unit.IntOffset(
-                        x = anchorRect.left.toInt(),
-                        y = anchorRect.bottom.toInt() + 4
-                    ),
+                    offset = androidx.compose.ui.unit.IntOffset(0, 0),
                     onDismissRequest = { tagsExpanded = false },
-                    properties = androidx.compose.ui.window.PopupProperties(focusable = true)
+                    properties = androidx.compose.ui.window.PopupProperties(
+                        focusable = true,
+                        dismissOnClickOutside = true
+                    )
                 ) {
-                    val density = androidx.compose.ui.platform.LocalDensity.current
-                    val maxW = with(density) { anchorRect.width.toDp() }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = true,
-                        enter = androidx.compose.animation.fadeIn(
-                            androidx.compose.animation.core.tween(160)
-                        ) + androidx.compose.animation.expandVertically(
-                            animationSpec = androidx.compose.animation.core.tween(200)
-                        ),
-                        exit = androidx.compose.animation.fadeOut()
+                    Box(
+                        Modifier
+                            .size(config.screenWidthDp.dp, config.screenHeightDp.dp)
                     ) {
-                        androidx.compose.foundation.layout.FlowRow(
-                            modifier = Modifier
-                                .widthIn(max = maxW)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(colors.card)
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            cats.forEach { cat ->
-                                BoardTagChip(
-                                    label = cat.label,
-                                    selected = isCurrent(cat),
-                                    followed = followedKeys.contains(cat.url),
-                                    backdrop = backdrop ?: localTagSource,
-                                    dark = dark,
-                                    onOpen = {
-                                        tagsExpanded = false
-                                        onOpenTag(tagTarget(cat))
+                        // 浮动遮罩：压暗下面的帖子列表，点击收起。
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.32f))
+                                .clickable(
+                                    interactionSource = remember {
+                                        androidx.compose.foundation.interaction.MutableInteractionSource()
                                     },
-                                    onFollow = { onToggleFollow(cat.label, tagTarget(cat), "", "tag") },
-                                )
+                                    indication = null
+                                ) { tagsExpanded = false }
+                        )
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = with(density) { topPx.toDp() })
+                                .padding(horizontal = 16.dp)
+                        ) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = true,
+                                enter = androidx.compose.animation.fadeIn(
+                                    androidx.compose.animation.core.tween(160)
+                                ) + androidx.compose.animation.expandVertically(
+                                    animationSpec = androidx.compose.animation.core.tween(220),
+                                    expandFrom = Alignment.Top
+                                ),
+                                exit = androidx.compose.animation.fadeOut()
+                            ) {
+                                androidx.compose.foundation.layout.FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(colors.card)
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    cats.forEach { cat ->
+                                        BoardTagChip(
+                                            label = cat.label,
+                                            selected = isCurrent(cat),
+                                            followed = followedKeys.contains(cat.url),
+                                            backdrop = localTagSource,
+                                            dark = dark,
+                                            onOpen = {
+                                                tagsExpanded = false
+                                                onOpenTag(tagTarget(cat))
+                                            },
+                                            onFollow = {
+                                                onToggleFollow(cat.label, tagTarget(cat), "", "tag")
+                                            },
+                                        )
+                                    }
+                                    BoardTagChip(
+                                        label = "收起",
+                                        selected = false,
+                                        followed = false,
+                                        backdrop = localTagSource,
+                                        dark = dark,
+                                        onOpen = { tagsExpanded = false },
+                                        onFollow = null,
+                                    )
+                                }
                             }
-                            BoardTagChip(
-                                label = "收起",
-                                selected = false,
-                                followed = false,
-                                backdrop = backdrop ?: localTagSource,
-                                dark = dark,
-                                onOpen = { tagsExpanded = false },
-                                onFollow = null,
-                            )
                         }
                     }
                 }

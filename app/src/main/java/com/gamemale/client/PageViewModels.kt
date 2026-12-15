@@ -29,6 +29,8 @@ class HomeViewModel : ViewModel() {
     /** 非动漫/游戏关注项的列表缓存与地址。 */
     var followPage by mutableStateOf<ForumPage?>(null)
     var followUrl by mutableStateOf("")
+    /** 每个关注项各自的列表缓存（键是归一后的列表地址），横划时用来画邻页。 */
+    var followPages by mutableStateOf<Map<String, ForumPage>>(emptyMap())
 
     /** 冷启动后还没进过「和谐游戏」：第一次切过去要联网刷新。 */
     var gameFirstSwitchPending: Boolean = true
@@ -73,6 +75,7 @@ class HomeViewModel : ViewModel() {
             url.contains("typeid=") -> {
                 followPage = page
                 followUrl = url
+                followPages = followPages + (url to page)
             }
             url.contains("fid=150") -> {
                 animePage = page
@@ -86,6 +89,7 @@ class HomeViewModel : ViewModel() {
             else -> {
                 followPage = page
                 followUrl = url
+                followPages = followPages + (url to page)
             }
         }
     }
