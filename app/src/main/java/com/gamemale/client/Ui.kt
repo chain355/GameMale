@@ -2261,12 +2261,7 @@ fun AppUi(
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 markBounds = rootPager.currentPage == 0,
-                                                onSort = onFollowSort,
-                                                backdrop = if (android.os.Build.VERSION.SDK_INT >= 34 && blurBg) {
-                                                    chromeBackdrop
-                                                } else {
-                                                    null
-                                                }
+                                                onSort = onFollowSort
                                             )
                                         }
                                         1 -> {
@@ -2290,13 +2285,6 @@ fun AppUi(
                                                 blocked = blockedWords,
                                                 watch = watchWords,
                                                 readTids = readTids,
-                                                // 分段器与 chip 的磨砂材质/轮廓光需要真实采样源；
-                                                // COUI 在 API34 以下不允许传 backdrop（会 check 失败闪退），此处兜底关闭。
-                                                backdrop = if (android.os.Build.VERSION.SDK_INT >= 34 && blurBg) {
-                                                    chromeBackdrop
-                                                } else {
-                                                    null
-                                                },
                                                 onActiveList = { exploreActiveList = it }
                                             )
                                         }
@@ -3514,18 +3502,31 @@ private fun TopBar(
             dark = dark,
             colors = CouiTopAppBarDefaults.colors(dark = dark),
             title = {
-                if (titleContent != null) {
-                    titleContent()
-                } else {
-                    Txt(
-                        title,
-                        size = 17.sp,
-                        weight = FontWeight.Bold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { onDump() }
-                    )
+                // 标题区（普通文字 ↔ 板块切换按钮）淡入淡出，别硬切。
+                androidx.compose.animation.AnimatedContent(
+                    targetState = if (titleContent != null) "custom" else "text:" + title,
+                    transitionSpec = {
+                        androidx.compose.animation.fadeIn(
+                            androidx.compose.animation.core.tween(200)
+                        ) togetherWith androidx.compose.animation.fadeOut(
+                            androidx.compose.animation.core.tween(140)
+                        )
+                    },
+                    label = "topbar-title"
+                ) { key ->
+                    if (titleContent != null && key == "custom") {
+                        titleContent()
+                    } else {
+                        Txt(
+                            title,
+                            size = 17.sp,
+                            weight = FontWeight.Bold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { onDump() }
+                        )
+                    }
                 }
             },
             navigationIcon = {
@@ -3584,18 +3585,31 @@ private fun TopBar(
                     CouiCircleButton(CouiIcons.Filled.Back, onBack, backdrop = backdrop, blurPx = 0f)
                     Spacer(Modifier.width(8.dp))
                 }
-                if (titleContent != null) {
-                    Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { titleContent() }
-                } else {
-                    Txt(
-                        title,
-                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp).clickable { onDump() },
-                        size = 17.sp,
-                        weight = FontWeight.Bold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                androidx.compose.animation.AnimatedContent(
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    targetState = if (titleContent != null) "custom" else "text:" + title,
+                    transitionSpec = {
+                        androidx.compose.animation.fadeIn(
+                            androidx.compose.animation.core.tween(200)
+                        ) togetherWith androidx.compose.animation.fadeOut(
+                            androidx.compose.animation.core.tween(140)
+                        )
+                    },
+                    label = "topbar-title"
+                ) { key ->
+                    if (titleContent != null && key == "custom") {
+                        Box(Modifier.fillMaxWidth()) { titleContent() }
+                    } else {
+                        Txt(
+                            title,
+                            modifier = Modifier.fillMaxWidth().clickable { onDump() },
+                            size = 17.sp,
+                            weight = FontWeight.Bold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 if (selectionMode) {
                     CouiCircleButton(
@@ -5188,8 +5202,9 @@ private fun FollowHomePage(
     readTids: Set<Long>,
     markBounds: Boolean,
     onSort: (Boolean) -> Unit = {},
-    backdrop: CouiBackdrop? = null,
 ) {
+    // 分段器自己的磨砂/轮廓光采样源：不用外层整页图层，避免与顶栏抢同一个 renderer。
+    val segSource = rememberCouiBackdrop()
     Column(Modifier.fillMaxSize()) {
         val byReply = url.contains("filter=reply")
         if (follows.size > 3) {
@@ -5206,7 +5221,7 @@ private fun FollowHomePage(
                     labels = follows.map { it.name },
                     selectedIndex = followIndex.coerceIn(0, follows.size - 1),
                     onSelected = onSelect,
-                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) backdrop else null,
+                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
                     dark = CouiTheme.isDark,
                 )
                 // 排序按钮选在分段器下方、列表右上角，显示当前排序方式。
@@ -5238,7 +5253,8 @@ private fun FollowHomePage(
             watch = watch,
             readTids = readTids,
             markBounds = markBounds,
-            topInset = if (follows.size > 3) 12.dp else if (follows.isEmpty()) LocalBarInset.current else 4.dp,
+            // 排序行下面直接接列表，间距与浏览记录页一致（之前 12dp + 行内 8dp 叠出很大空白）。
+            topInset = if (follows.size > 3) 0.dp else if (follows.isEmpty()) LocalBarInset.current else 4.dp,
         )
     }
 }
@@ -5256,25 +5272,28 @@ private fun FollowSwitchButton(
     val anchor = rememberCouiMenuAnchor()
     val current = follows.getOrNull(followIndex)
     val buttonColors = CouiButtonDefaults.secondaryColors(dark)
+    // 顶栏里和头像同高（30dp）；文字拿不到时退到第一项，避免过渡瞬间闪回「关注」。
     CouiButton(
         modifier = Modifier
             .wrapContentWidth()
+            .height(30.dp)
             .couiMenuAnchor(anchor),
         onClick = { anchor.open { open = true } },
         backdrop = null,
         dark = dark,
         style = CouiButtonStyle.Secondary,
         themeTint = colors.accent,
-        colors = buttonColors
+        colors = buttonColors,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
     ) {
         CouiText(
-            text = current?.name ?: "关注",
+            text = current?.name ?: follows.firstOrNull()?.name ?: "关注",
             kind = CouiTextKind.Button,
             color = buttonColors.content,
             maxLines = 1,
         )
-        Spacer(Modifier.width(6.dp))
-        IconImg(CouiIcons.Filled.Popup, 16.dp, buttonColors.content)
+        Spacer(Modifier.width(4.dp))
+        IconImg(CouiIcons.Filled.Popup, 13.dp, buttonColors.content)
     }
     CouiMenu(
         expanded = open,
@@ -5303,7 +5322,8 @@ private fun FollowMenuBar(
         Modifier
             .fillMaxWidth()
             .padding(top = LocalBarInset.current)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp)
+            .padding(top = 2.dp, bottom = 2.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             ForumSortButton(byReply, onSort)
@@ -5674,10 +5694,12 @@ private fun ExploreHomePage(
     blocked: List<String>,
     watch: List<String>,
     readTids: Set<Long>,
-    backdrop: CouiBackdrop? = null,
     onActiveList: (LazyListState) -> Unit = {},
 ) {
     val colors = CouiTheme.colorScheme
+    // 分段器独立一枚采样源；chip 有自己的兜底源，两者不共用同一 backdrop。
+    val segSource = rememberCouiBackdrop()
+    val segBackdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null
     when {
         home == null && error != null -> ErrorView(error, onRetry, onDump, onLogin)
         home == null && needLogin -> LoginPromptView(onLogin)
@@ -5738,7 +5760,7 @@ private fun ExploreHomePage(
                         modifier = Modifier.fillMaxWidth(),
                         labels = listOf("最新", "热门", "版块"),
                         selectedIndex = group,
-                        backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) backdrop else null,
+                        backdrop = segBackdrop,
                         onSelected = { g ->
                             val target = targetOf(g).coerceIn(0, pageCount - 1)
                             if (target != pager.currentPage) scope.launch { pager.animateScrollToPage(target) }
@@ -5750,7 +5772,7 @@ private fun ExploreHomePage(
                             tabs = latestTabs,
                             base = 0,
                             selected = page,
-                            backdrop = backdrop,
+                            backdrop = null,
                             onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
                         )
                     } else if (group == 1 && hotTabs.isNotEmpty()) {
@@ -5758,7 +5780,7 @@ private fun ExploreHomePage(
                             tabs = hotTabs,
                             base = latestTabs.size,
                             selected = page,
-                            backdrop = backdrop,
+                            backdrop = null,
                             onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
                         )
                     }
@@ -10691,59 +10713,58 @@ private fun FollowManageList(
 ) {
     val colors = CouiTheme.colorScheme
     val rowHeight = 52.dp
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val rowPx = with(density) { rowHeight.toPx() }
-    // 拖动期间只在本地列表里挪位置做预览，手指抬起才回调一次排序并落盘。
-    // 之前每越过半行就立刻回调节点，边拖边保存，手指还没松顺序已经变了。
-    var local by remember { mutableStateOf(follows) }
+    val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { rowHeight.toPx() }
+    // 拖动期间列表结构完全不动：被拖的那行跟手，中间各行整体让位，
+    // 手指抬起才回调一次排序。之前每越过半行就重排整行列表，
+    // 行被重新组合、pointerInput 被重启，手势当场断掉，看起来「拖不动」。
     var dragKey by remember { mutableStateOf<String?>(null) }
-    var startIndex by remember { mutableStateOf(-1) }
     var dragOffset by remember { mutableStateOf(0f) }
-    if (dragKey == null && local != follows) local = follows
+    var dragFrom by remember { mutableStateOf(-1) }
+    var dragTo by remember { mutableStateOf(-1) }
     Column {
-        local.forEachIndexed { index, entry ->
+        follows.forEachIndexed { index, entry ->
             val dragging = dragKey == entry.key
+            val shift = when {
+                dragging -> dragOffset
+                dragFrom in 0..dragTo && index > dragFrom && index <= dragTo -> -rowPx
+                dragTo in 0..dragFrom && index >= dragTo && index < dragFrom -> rowPx
+                else -> 0f
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(rowHeight)
                     .zIndex(if (dragging) 1f else 0f)
-                    .offset { androidx.compose.ui.unit.IntOffset(0, if (dragging) dragOffset.toInt() else 0) }
+                    .offset { androidx.compose.ui.unit.IntOffset(0, shift.toInt()) }
                     .background(if (dragging) colors.card else Color.Transparent)
-                    .pointerInput(entry.key, local.size) {
+                    .pointerInput(entry.key, follows.size) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 dragKey = entry.key
-                                startIndex = local.indexOfFirst { it.key == entry.key }
+                                dragFrom = index
+                                dragTo = index
                                 dragOffset = 0f
                             },
                             onDrag = { change, delta ->
                                 change.consume()
                                 dragOffset += delta.y
-                                val at = local.indexOfFirst { it.key == entry.key }
-                                if (at < 0) return@detectDragGesturesAfterLongPress
-                                if (dragOffset > rowPx * 0.6f && at < local.lastIndex) {
-                                    local = local.toMutableList().also { it.add(at + 1, it.removeAt(at)) }
-                                    dragOffset -= rowPx
-                                } else if (dragOffset < -rowPx * 0.6f && at > 0) {
-                                    local = local.toMutableList().also { it.add(at - 1, it.removeAt(at)) }
-                                    dragOffset += rowPx
-                                }
+                                val steps = Math.round(dragOffset / rowPx)
+                                dragTo = (dragFrom + steps).coerceIn(0, follows.lastIndex)
                             },
                             onDragEnd = {
-                                val key = dragKey
-                                val from = startIndex
-                                val to = local.indexOfFirst { it.key == key }
+                                val from = dragFrom
+                                val to = dragTo
                                 dragKey = null
                                 dragOffset = 0f
-                                if (key != null && from >= 0 && to >= 0 && from != to) {
-                                    onReorder(from, to)
-                                }
+                                dragFrom = -1
+                                dragTo = -1
+                                if (from >= 0 && to >= 0 && from != to) onReorder(from, to)
                             },
                             onDragCancel = {
                                 dragKey = null
                                 dragOffset = 0f
-                                local = follows
+                                dragFrom = -1
+                                dragTo = -1
                             }
                         )
                     }

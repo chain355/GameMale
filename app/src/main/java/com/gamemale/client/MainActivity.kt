@@ -504,7 +504,12 @@ class MainActivity : ComponentActivity() {
                 } else {
                     SnapshotStore.get(ANIME_URL)?.let { animePage = it.copy(title = "和谐动漫") }
                     SnapshotStore.get(GAME_URL)?.let { gamePage = it.copy(title = "和谐游戏") }
-                    load(ANIME_URL)
+                    // 冷启动停在关注页时刷关注项，别只刷首屏那个默认板块。
+                    if (homeTab == FOLLOW_TAB && follows.isNotEmpty()) {
+                        openFollowBoard()
+                    } else {
+                        load(ANIME_URL)
+                    }
                 }
             }
             CouiTheme(
@@ -2651,12 +2656,15 @@ class MainActivity : ComponentActivity() {
      * 每月回帖奖励：站点只认「本月发布的主题」，同一主题重复回复不计。
      * 这里记一笔本地账，累计到阈值再去站点读真实进度并领取。
      */
-    private fun noteReplyReward() {
-        val tid = threadTid() ?: return
+    private fun noteReplyReward(): String {
+        val tid = threadTid() ?: return ""
         val postedAt = threadPage?.posts?.firstOrNull()?.time.orEmpty()
         val (state, crossed) = ReplyRewardStore.record(this, tid, postedAt)
         Diag.log("reward", "当前 " + state.count + "/" + ReplyRewardStore.TARGET + " claimed=" + state.claimed)
         if (crossed) claimReplyReward()
+        if (state.claimed) return ""
+        val left = (ReplyRewardStore.TARGET - state.count).coerceAtLeast(0)
+        return if (left <= 0) "，本月回帖奖励已可领取" else "，本月回帖奖励还差 " + left + " 个"
     }
 
     /**
@@ -2735,15 +2743,16 @@ class MainActivity : ComponentActivity() {
 
     private fun finishReplyCheck(found: Boolean, alreadyReplied: Boolean, detail: String = "") {
         Diag.log("reply", "核对结束 found=" + found + " already=" + alreadyReplied + " " + detail)
+        var rewardNote = ""
         if (found) {
-            if (!alreadyReplied) noteReplyReward()
+            if (!alreadyReplied) rewardNote = noteReplyReward()
             replyTextSatisfied()
             taskFlow = taskFlow
                 ?.finishRunning(StepMark.Done, detail.ifBlank {
                     if (alreadyReplied) "最后一页已找到该回复" else "最后一页已找到本次回复"
                 })
                 ?.copy(cancelable = true)
-            succeedAndClose(if (alreadyReplied) "已有回帖" else "回复成功", reply = true)
+            succeedAndClose((if (alreadyReplied) "已有回帖" else "回复成功") + rewardNote, reply = true)
         } else {
             val site = replySiteNote.takeIf { it.isNotBlank() }?.let { "返回：$it。" }.orEmpty()
             taskFlow = taskFlow
