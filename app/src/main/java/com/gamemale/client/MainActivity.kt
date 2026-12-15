@@ -1290,7 +1290,12 @@ class MainActivity : ComponentActivity() {
             fetcher.dropPending()
         }
         begin(url)
-        fetcher.fetch(url, fresh) { r ->
+        // 发现页用的是桌面版首页（几百 KB、大量脚本与图片）。以前走 WebView 抓取，
+        // 渲染进程扛不住时会把整个进程一起带走：日志里只剩一条「排队」，4 秒后进程重启，
+        // 既没有异常也没有 ANR 栈。这里改成纯 HTTP 直连（带同一套 Cookie），
+        // 不启动 WebView 就不存在渲染进程崩溃连带主进程的问题。
+        Diag.log("explore", "直连抓取 " + url)
+        HttpFetch.get(url) { r ->
             runOnUiThread {
                 r.onSuccess { html ->
                     Thread {
@@ -1415,12 +1420,24 @@ class MainActivity : ComponentActivity() {
 
     /** 版块列表排序：false 发布时间 / true 回复时间。改地址重新拉一次。 */
     private fun sortForum(byReply: Boolean) {
-        val n = routes.top as? AppRoute.Forum ?: return
-        val target = Site.reorderBoardUrl(n.url, byReply)
-        if (target == n.url) return
+        val forum = routes.top as? AppRoute.Forum
+        if (forum != null) {
+            val target = Site.reorderBoardUrl(forum.url, byReply)
+            if (target == forum.url) return
+            prefetchToken++
+            fetcher.dropPending()
+            routes.replaceTop(AppRoute.Forum(target, forum.title, forum.icon), NavArrival.InPlace)
+            load(target, fresh = true)
+            return
+        }
+        // 关注页没有压路由栈，排序同样换地址重载；顺手把当前关注项的地址归位，
+        // 这样 forumUrl() 的响应校验和 UI 上显示的地址不会对不上而被丢弃。
+        val base = currentFollowUrl()
+        val target = Site.reorderBoardUrl(base, byReply)
+        if (target == base) return
         prefetchToken++
         fetcher.dropPending()
-        routes.replaceTop(AppRoute.Forum(target, n.title, n.icon), NavArrival.InPlace)
+        homeVm.absorbBoard(true, target, boardOf(base))
         load(target, fresh = true)
     }
 

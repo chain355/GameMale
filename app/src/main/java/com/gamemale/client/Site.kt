@@ -439,10 +439,22 @@ object Site {
     /** 版块列表排序：false 按发布时间，true 按回复时间。保留 typeid / mobile 等其它参数。 */
     fun reorderBoardUrl(raw: String, byReply: Boolean): String {
         if (!raw.contains("mod=forumdisplay")) return raw
-        val sort = if (byReply) "lastpost" else "dateline"
-        return raw
-            .replace(Regex("filter=[^&]*"), "filter=$sort")
-            .replace(Regex("orderby=[^&]*"), "orderby=$sort")
+        // 取自站点真实页面：发布时间 filter=author&orderby=dateline，
+        // 回复时间 filter=reply&orderby=replies。之前写成 lastpost 是无效参数，所以切换没反应。
+        val filter = if (byReply) "reply" else "author"
+        val orderby = if (byReply) "replies" else "dateline"
+        var out = raw
+        out = if (out.contains("filter=")) {
+            out.replace(Regex("filter=[^&]*"), "filter=$filter")
+        } else {
+            out + "&filter=$filter"
+        }
+        out = if (out.contains("orderby=")) {
+            out.replace(Regex("orderby=[^&]*"), "orderby=$orderby")
+        } else {
+            out + "&orderby=$orderby"
+        }
+        return out
     }
 
     private fun forumFid(url: String): String? =

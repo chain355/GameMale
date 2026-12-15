@@ -3222,8 +3222,6 @@ private fun CouiCapsuleButton(
     }
 }
 
-
-
 /** COUI 官方半屏 Sheet：标题栏固定、正文由面板滚动，不显示左上角返回键。 */
 @Composable
 private fun CouiSheet(
@@ -5124,8 +5122,9 @@ private fun FollowHomePage(
     onSort: (Boolean) -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
+        val byReply = url.contains("filter=reply")
         if (follows.size > 3) {
-            FollowMenuBar(follows, followIndex, onSelect, onSort = onSort)
+            FollowMenuBar(follows, followIndex, onSelect, byReply = byReply, onSort = onSort)
         } else if (follows.isNotEmpty()) {
             Column(
                 Modifier
@@ -5133,16 +5132,17 @@ private fun FollowHomePage(
                     .padding(top = LocalBarInset.current)
                     .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SegmentedControl(
-                        modifier = Modifier.weight(1f),
-                        labels = follows.map { it.name },
-                        selectedIndex = followIndex.coerceIn(0, follows.size - 1),
-                        onSelected = onSelect,
-                        dark = CouiTheme.isDark,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    FollowSortIconButton(onSort)
+                SegmentedControl(
+                    modifier = Modifier.fillMaxWidth(),
+                    labels = follows.map { it.name },
+                    selectedIndex = followIndex.coerceIn(0, follows.size - 1),
+                    onSelected = onSelect,
+                    dark = CouiTheme.isDark,
+                )
+                // 排序按钮选在分段器下方、列表右上角，显示当前排序方式。
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    ForumSortButton(byReply, onSort)
                 }
             }
         }
@@ -5178,6 +5178,7 @@ private fun FollowMenuBar(
     follows: List<FollowStore.Entry>,
     followIndex: Int,
     onSelect: (Int) -> Unit,
+    byReply: Boolean = false,
     onSort: (Boolean) -> Unit = {},
 ) {
     val colors = CouiTheme.colorScheme
@@ -5213,8 +5214,10 @@ private fun FollowMenuBar(
                 Spacer(Modifier.width(6.dp))
                 IconImg(CouiIcons.Filled.Popup, 16.dp, buttonColors.content)
             }
-            Spacer(Modifier.width(8.dp))
-            FollowSortIconButton(onSort)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            ForumSortButton(byReply, onSort)
         }
         CouiMenu(
             expanded = open,
@@ -5232,41 +5235,6 @@ private fun FollowMenuBar(
 }
 
 /** 关注页右上角的排序按钮：COUI 次级按钮 + 锚定点击位置的 menu。 */
-@Composable
-private fun FollowSortIconButton(onSort: (Boolean) -> Unit) {
-    val colors = CouiTheme.colorScheme
-    val dark = CouiTheme.isDark
-    var open by remember { mutableStateOf(false) }
-    val anchor = rememberCouiMenuAnchor()
-    val btnColors = CouiButtonDefaults.secondaryColors(dark)
-    CouiButton(
-        modifier = Modifier.couiMenuAnchor(anchor),
-        onClick = { anchor.open { open = true } },
-        backdrop = null,
-        dark = dark,
-        style = CouiButtonStyle.Secondary,
-        themeTint = colors.accent,
-        colors = btnColors,
-        contentPadding = PaddingValues(0.dp)
-    ) {
-        IconImg(CouiIcons.Filled.Popup, 18.dp, btnColors.content)
-    }
-    CouiMenu(
-        expanded = open,
-        onDismissRequest = { open = false },
-        items = listOf(
-            CouiMenuItem(value = false, text = "按发布时间排序"),
-            CouiMenuItem(value = true, text = "按回复时间排序"),
-        ),
-        onItemClick = { picked ->
-            open = false
-            onSort(picked.value)
-        },
-        anchor = anchor,
-        offset = DpOffset(0.dp, 8.dp)
-    )
-}
-
 /** 版块详情：顶部头像 + 名称 + 帖子数 + 关注按钮 + 细分标签 + 排序菜单，下面接列表。 */
 @Composable
 private fun ForumDetail(
@@ -5299,6 +5267,7 @@ private fun ForumDetail(
                 followedKeys = followedKeys,
                 onToggleFollow = onToggleFollow,
                 onSort = onFollowSort,
+                byReply = forum.url.contains("filter=reply"),
             )
         }
         ForumView(
@@ -5320,6 +5289,7 @@ private fun BoardDetailHeader(
     followedKeys: Set<String>,
     onToggleFollow: (String, String, String, String) -> Unit,
     onSort: (Boolean) -> Unit,
+    byReply: Boolean = false,
 ) {
     val followed = followedKeys.contains(boardUrl)
     val colors = CouiTheme.colorScheme
@@ -5353,8 +5323,6 @@ private fun BoardDetailHeader(
                 Txt("$count 个主题", size = 12.sp, color = colors.onSurfaceVariant)
             }
             FollowToggleButton(followed) { onToggleFollow(name, boardUrl, icon, "board") }
-            Spacer(Modifier.width(8.dp))
-            ForumSortButton(onSort)
         }
         if (cats.isNotEmpty()) {
             Row(
@@ -5376,6 +5344,10 @@ private fun BoardDetailHeader(
                     }
                 }
             }
+        }
+        // 排序入口放在标签行下方、列表右上角，形态为「当前排序方式 + ↕」。
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            ForumSortButton(byReply, onSort)
         }
     }
 }
@@ -5402,7 +5374,7 @@ private fun FollowToggleButton(followed: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun ForumSortButton(onSort: (Boolean) -> Unit) {
+private fun ForumSortButton(byReply: Boolean = false, onSort: (Boolean) -> Unit) {
     val colors = CouiTheme.colorScheme
     val dark = CouiTheme.isDark
     var open by remember { mutableStateOf(false) }
@@ -5417,16 +5389,20 @@ private fun ForumSortButton(onSort: (Boolean) -> Unit) {
         themeTint = colors.accent,
         colors = btnColors
     ) {
-        CouiText(text = "排序", kind = CouiTextKind.Button, color = btnColors.content)
+        CouiText(
+            text = if (byReply) "按回复时间" else "按发布时间",
+            kind = CouiTextKind.Button,
+            color = btnColors.content,
+        )
         Spacer(Modifier.width(4.dp))
-        IconImg(CouiIcons.Filled.More, 16.dp, btnColors.content)
+        IconImg(CouiIcons.Filled.Popup, 16.dp, btnColors.content)
     }
     CouiMenu(
         expanded = open,
         onDismissRequest = { open = false },
         items = listOf(
-            CouiMenuItem(value = false, text = "按发布时间排序"),
-            CouiMenuItem(value = true, text = "按回复时间排序"),
+            CouiMenuItem(value = false, text = "按发布时间排序", selected = !byReply),
+            CouiMenuItem(value = true, text = "按回复时间排序", selected = byReply),
         ),
         onItemClick = { picked ->
             open = false
@@ -7742,7 +7718,6 @@ private fun StepMarkIcon(mark: StepMark) {
     }
 }
 
-
 @Composable
 private fun SpoilerBox(spoiler: Block.Spoiler, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
     val colors = CouiTheme.colorScheme
@@ -9306,7 +9281,6 @@ private fun AutoTaskRow(
     }
 }
 
-
 /** txt 附件是否可以内联展示：下载完且正文读出来了才替换附件区 */
 @Composable
 private fun downloadTxt(
@@ -9971,7 +9945,6 @@ private fun ContentPrefDialog(
         }
     }
 }
-
 
 /** 从当前帖子标题挑词，一键加入特别关注或屏蔽词。 */
 @OptIn(ExperimentalLayoutApi::class)

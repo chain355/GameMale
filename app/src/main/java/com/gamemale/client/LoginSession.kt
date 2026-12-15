@@ -33,6 +33,8 @@ internal class LoginSession(
     private var extractTries = 0
     private var imageTries = 0
     private var captchaFetched = false
+    /** 站点安全验证只提示一次，避免反复 toast。 */
+    private var challengeNoticed = false
 
     private val prompted: Boolean
         get() = account.loginPrompted
@@ -51,8 +53,10 @@ internal class LoginSession(
         extractTries = 0
         imageTries = 0
         captchaFetched = false
+        challengeNoticed = false
         epoch++
         extractToken++
+        // 默认就是表单登录（native = true）。
         ui = LoginUiModel(status = "正在读取登录页…")
         val view = WebView(activity)
         with(view.settings) {
@@ -282,10 +286,12 @@ internal class LoginSession(
             }
             if (sheet.challenge) {
                 extractTries = 0
-                if (ui.native) {
-                    ui = ui.copy(native = false, submitting = false, formReady = false, status = "")
-                    toast("需要先完成站点验证，通过后可点「表单登录」")
-                    Diag.log("login", "登录页遇到验证，改显示网页")
+                // 默认登录方式固定为表单登录：以前这里一遇到站点挑战就把 native 改成 false，
+                // 于是每次打开都落到网页登录。现在只提示一次，切不切网页由用户点右上角决定。
+                if (ui.native && !challengeNoticed) {
+                    challengeNoticed = true
+                    toast("站点要求安全验证，若表单没有验证码，可点右上角切到网页登录")
+                    Diag.log("login", "遇到站点验证，保持表单登录")
                 }
                 return@evaluateJavascript
             }
