@@ -62,10 +62,13 @@ data class ExploreGroup(val name: String, val boards: List<ExploreBoard>)
 
 data class ExploreNotice(val title: String, val url: String, val date: String)
 
+data class ExploreSlide(val title: String, val url: String, val image: String)
+
 data class ExploreHome(
     val notices: List<ExploreNotice>,
     val feeds: List<ExploreFeed>,
     val groups: List<ExploreGroup>,
+    val slides: List<ExploreSlide> = emptyList(),
 )
 
 data class ThreadItem(
@@ -79,7 +82,9 @@ data class ThreadItem(
     val views: String,
     val sticky: Boolean,
     val thumbs: List<String> = emptyList(),
-    val avatar: String = ""
+    val avatar: String = "",
+    /** 「全部关注」合并列表里这条帖子的来源板块名；普通板块列表为空。 */
+    val board: String = ""
 )
 
 data class CatTab(val label: String, val url: String)
@@ -427,7 +432,26 @@ object Site {
             notices = parseExploreNotices(doc),
             feeds = parseExploreFeeds(doc),
             groups = parseExploreGroups(doc),
+            slides = parseExploreSlides(doc),
         )
+    }
+
+    /** 论坛首页电视里的滚动图：ul.slideshow li > a > img + span.title。 */
+    private fun parseExploreSlides(doc: org.jsoup.nodes.Document): List<ExploreSlide> {
+        val out = ArrayList<ExploreSlide>()
+        for (li in doc.select("ul.slideshow li")) {
+            val a = li.selectFirst("a[href]") ?: continue
+            val img = li.selectFirst("img[src], img[data-src]") ?: continue
+            val src = listOf("src", "data-src").firstNotNullOfOrNull { key ->
+                img.absUrl(key).takeIf { it.startsWith("http") }
+            } ?: continue
+            val href = a.absUrl("href").ifBlank { a.attr("href") }
+            if (href.isBlank()) continue
+            val title = li.selectFirst("span.title")?.text()?.trim()
+                ?: img.attr("alt").trim()
+            out.add(ExploreSlide(title, href, src))
+        }
+        return out
     }
 
     /** `forum-150-1.html` 或带 fid 的地址，收成版块列表用的手机模板地址。 */
@@ -775,13 +799,17 @@ object Site {
     fun parseCatsFromHtml(html: String): List<CatTab> =
         runCatching { parseCats(Jsoup.parse(html, SITE)) }.getOrDefault(emptyList())
 
+    /** 标签名去掉站点附带的帖子数，例如「问题 (26)」「问题[26]」都收成「问题」。 */
+    fun cleanCatName(label: String): String = label
+        .replace(Regex("\\s*[(（\\[【]\\s*\\d+\\s*[)）\\]】]\\s*$"), "")
+        .replace(Regex("\\s+"), "")
+        .trim()
+
     private fun parseCats(doc: org.jsoup.nodes.Document): List<CatTab> {
         val out = ArrayList<CatTab>()
         val seen = HashSet<String>()
         fun push(label: String, href: String) {
-            val clean = label
-                .replace(Regex("\\s*[(（]\\d+[)）]\\s*$"), "")
-                .replace(Regex("\\s+"), "")
+            val clean = cleanCatName(label)
             if (clean.isEmpty()) return
             if (href.isBlank() || !href.startsWith("http")) return
             val key = Regex("[?&]typeid=(\\d+)").find(href)?.groupValues?.get(1) ?: href

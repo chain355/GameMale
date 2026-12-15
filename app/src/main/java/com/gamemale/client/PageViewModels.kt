@@ -32,6 +32,9 @@ class HomeViewModel : ViewModel() {
     /** 每个关注项各自的列表缓存（键是归一后的列表地址），横划时用来画邻页。 */
     var followPages by mutableStateOf<Map<String, ForumPage>>(emptyMap())
 
+    /** 「全部关注」合并列表的排序规则：false 最新发布 / true 回复最多。 */
+    var followAllByReply by mutableStateOf(false)
+
     /** 冷启动后还没进过「和谐游戏」：第一次切过去要联网刷新。 */
     var gameFirstSwitchPending: Boolean = true
 
@@ -80,11 +83,13 @@ class HomeViewModel : ViewModel() {
             url.contains("fid=150") -> {
                 animePage = page
                 animeUrl = url
+                followPages = followPages + (url to page)
             }
             url.contains("fid=152") -> {
                 gamePage = page
                 gameUrl = url
                 gameFirstSwitchPending = false
+                followPages = followPages + (url to page)
             }
             else -> {
                 followPage = page

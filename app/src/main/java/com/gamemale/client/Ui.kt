@@ -1384,11 +1384,33 @@ private fun Modifier.motionFrom(
             Diag.log("motion", msg)
         }
     }
-    if (spot == null) {
-        logOnce(1, "enter $key skip=no-spot")
-        return this
-    }
     val transition = LocalNavAnimatedContentScope.current.transition
+    if (spot == null) {
+        // 没有点击锚点（例如从板块列表直接点进子板块）：单独给一场淡入淡出，不再硬切。
+        val poppingNow = NavMotion.popping
+        val leavingNow = poppingNow && transition.targetState == EnterExitState.PostExit
+        val arrivingNow = !poppingNow && transition.targetState == EnterExitState.Visible
+        if (NavMotion.predictive || NavMotion.gestureCommit) {
+            logOnce(1, "enter $key skip=no-spot gesture")
+            return this
+        }
+        val fade = remember(key) { Animatable(if (arrivingNow) 0f else 1f) }
+        LaunchedEffect(key) {
+            when {
+                arrivingNow -> {
+                    NavMotion.enterHeld = false
+                    fade.animateTo(1f, tween(300, easing = pageMotionEasing))
+                }
+                leavingNow -> fade.animateTo(0f, tween(220, easing = pageMotionEasing))
+                else -> if (fade.value < 1f) fade.animateTo(1f, tween(180, easing = pageMotionEasing))
+            }
+        }
+        logOnce(1, "enter $key fade no-spot")
+        return graphicsLayer {
+            compositingStrategy = CompositingStrategy.ModulateAlpha
+            alpha = fade.value.coerceIn(0f, 1f)
+        }
+    }
     logOnce(
         0,
         "enter $key spot=" + spot.width.toInt() + "x" + spot.height.toInt() +
@@ -1631,6 +1653,7 @@ fun AppUi(
     followIndex: Int = 0,
     followPageList: List<ForumPage?> = emptyList(),
     followUrlList: List<String> = emptyList(),
+    followAllByReply: Boolean = false,
     followTabActive: Boolean = false,
     onFollowSelect: (Int) -> Unit = {},
     followedKeys: Set<String> = emptySet(),
@@ -2266,6 +2289,7 @@ fun AppUi(
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 markBounds = rootPager.currentPage == 0,
+                                                allByReply = followAllByReply,
                                                 onSort = onFollowSort
                                             )
                                         }
@@ -3284,6 +3308,8 @@ private fun CouiSheet(
     title: String,
     onDismiss: () -> Unit,
     addAction: (() -> Unit)? = null,
+    scrollableContent: Boolean = true,
+    sheetDraggable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = CouiTheme.colorScheme
@@ -3308,8 +3334,9 @@ private fun CouiSheet(
         // 只动态暂停面板自身拖拽。不要在按压期间切换 nestedScrollEnabled，
         // 否则会重建内部触摸作用域并取消 Button。全页越界回弹固定关闭，
         // 从布局契约上杜绝向下拖按钮时正文整体下拉，同时保留正文正常滚动。
-        draggable = !actionPressed,
+        draggable = sheetDraggable && !actionPressed,
         fullPageOverscroll = false,
+        scrollableContent = scrollableContent,
         dismissOnClickOutside = true,
         titleContent = {
             Txt(title, size = 17.sp, weight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1)
@@ -5213,13 +5240,19 @@ private fun FollowHomePage(
     watch: List<String>,
     readTids: Set<Long>,
     markBounds: Boolean,
+    allByReply: Boolean = false,
     onSort: (Boolean) -> Unit = {},
 ) {
     // 分段器自己的磨砂/轮廓光采样源：不用外层整页图层，避免与顶栏抢同一个 renderer。
     val segSource = rememberCouiBackdrop()
+    // 关注项三个以内用分段器切换；再多就把切换放到顶栏的板块按钮里。
+    val hasSegmenter = follows.size in 1..3
+    // snapshotFlow 只建一次，闭包里必须读最新的关注列表和选中项，不能用首次组合的旧值。
+    val followsNow = rememberUpdatedState(follows)
+    val followIndexNow = rememberUpdatedState(followIndex)
+    val onSelectNow = rememberUpdatedState(onSelect)
     Column(Modifier.fillMaxSize()) {
-        // 关注项三个以内用分段器切换；再多就把切换放到顶栏的板块按钮里。
-        if (follows.size in 1..3) {
+        if (hasSegmenter) {
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -5230,7 +5263,7 @@ private fun FollowHomePage(
                     modifier = Modifier.fillMaxWidth(),
                     labels = follows.map { it.name },
                     selectedIndex = followIndex.coerceIn(0, follows.size - 1),
-                    onSelected = onSelect,
+                    onSelected = { onSelect(it) },
                     backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
                     dark = CouiTheme.isDark,
                 )
@@ -5241,14 +5274,18 @@ private fun FollowHomePage(
             initialPage = followIndex.coerceIn(0, pageCount - 1),
             pageCount = { pageCount },
         )
-        LaunchedEffect(followIndex) {
-            if (follows.isNotEmpty() && pager.currentPage != followIndex) {
-                pager.animateScrollToPage(followIndex.coerceIn(0, follows.size - 1))
+        LaunchedEffect(followIndex, follows.size) {
+            val target = followIndexNow.value.coerceIn(0, (followsNow.value.size - 1).coerceAtLeast(0))
+            if (followsNow.value.isNotEmpty() && pager.currentPage != target) {
+                pager.scrollToPage(target)
             }
         }
         LaunchedEffect(pager) {
             snapshotFlow { pager.settledPage }.collect { i ->
-                if (follows.isNotEmpty() && i != followIndex) onSelect(i.coerceIn(0, follows.size - 1))
+                val cur = followsNow.value
+                if (cur.isNotEmpty() && i != followIndexNow.value) {
+                    onSelectNow.value(i.coerceIn(0, cur.lastIndex))
+                }
             }
         }
         HorizontalPager(
@@ -5259,53 +5296,56 @@ private fun FollowHomePage(
             beyondViewportPageCount = 1,
             // 只有一个关注项时不吃左右滑，手势还给外层底栏翻页。
             userScrollEnabled = follows.size > 1,
-            key = { i -> follows.getOrNull(i)?.url ?: "follow-page-$i" },
+            key = { i -> follows.getOrNull(i)?.key ?: "follow-page-$i" },
         ) { i ->
-            val pageUrl = urlList.getOrNull(i) ?: url
+            val entry = follows.getOrNull(i)
+            val isAll = entry?.kind == FollowStore.KIND_ALL
+            val pageUrl = urlList.getOrNull(i) ?: if (isAll) FollowStore.ALL_URL else url
             val pageData = pageList.getOrNull(i) ?: if (i == followIndex) page else null
             val ui = statusOf(pageUrl)
             val pageListState = rememberLazyListState()
-            val pageByReply = pageUrl.contains("filter=reply")
+            val pageByReply = if (isAll) allByReply else pageUrl.contains("filter=reply")
             // 滑到的这一页还没有内容，补一次请求。
             LaunchedEffect(i, pageUrl, pageData == null) {
                 // 只给当前这一页补请求，邻页等真正滑过来再取。
-                if (pageData == null && i == followIndex) onLoad(pageUrl, NavArrival.InPlace)
+                if (pageData == null && i == followIndexNow.value) onLoad(pageUrl, NavArrival.InPlace)
             }
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 2.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    ForumSortButton(pageByReply, onSort)
-                }
-                HomeBoardPage(
-                    page = pageData,
-                    url = pageUrl,
-                    listState = pageListState,
-                    loading = ui.loading,
-                    refreshing = ui.refreshing,
-                    error = ui.error,
-                    needLogin = ui.needLogin,
-                    needUpgrade = ui.needUpgrade,
-                    onOpenThread = onOpenThread,
-                    onLoad = onLoad,
-                    onImage = onImage,
-                    onRefresh = onRefresh,
-                    onThumbNeeded = onThumbNeeded,
-                    onRetry = onRetry,
-                    onDump = onDump,
-                    onLogin = onLogin,
-                    onOpenSite = onOpenSite,
-                    blocked = blocked,
-                    watch = watch,
-                    readTids = readTids,
-                    markBounds = markBounds,
-                    topInset = 0.dp,
-                )
-            }
+            // 布局与浏览记录页一致：列表自己给状态栏+顶栏让位，第一项就是排序行，
+            // 顶部有分段器时分段器已经让过位，列表就不用再让一次。
+            HomeBoardPage(
+                page = pageData,
+                url = pageUrl,
+                listState = pageListState,
+                loading = ui.loading,
+                refreshing = ui.refreshing,
+                error = ui.error,
+                needLogin = ui.needLogin,
+                needUpgrade = ui.needUpgrade,
+                onOpenThread = onOpenThread,
+                onLoad = onLoad,
+                onImage = onImage,
+                onRefresh = onRefresh,
+                onThumbNeeded = onThumbNeeded,
+                onRetry = onRetry,
+                onDump = onDump,
+                onLogin = onLogin,
+                onOpenSite = onOpenSite,
+                blocked = blocked,
+                watch = watch,
+                readTids = readTids,
+                markBounds = markBounds,
+                topInset = if (hasSegmenter) 0.dp else LocalBarInset.current,
+                listHeader = {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        ForumSortButton(pageByReply, onSort)
+                    }
+                },
+            )
         }
     }
 }
@@ -5422,7 +5462,19 @@ private fun ForumDetail(
             page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
             ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
-            topInset = if (isSearch) LocalBarInset.current else 4.dp
+            topInset = if (isSearch) LocalBarInset.current else 4.dp,
+            listHeader = if (isSearch) null else {
+                {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        ForumSortButton(forum.url.contains("filter=reply"), onFollowSort)
+                    }
+                }
+            }
         )
     }
 }
@@ -5480,6 +5532,16 @@ private fun BoardDetailHeader(
             // 标签：点击切到该标签的列表，只有右侧「+」才是关注；
             // 当前列表对应的那枚用一级按钮（实心强调色）标出来。
             var tagsExpanded by remember { mutableStateOf(false) }
+            // 展开层在收起动画播完之前不能从组合树里拆掉，否则退场是硬切。
+            var popupShown by remember { mutableStateOf(false) }
+            LaunchedEffect(tagsExpanded) {
+                if (tagsExpanded) {
+                    popupShown = true
+                } else {
+                    delay(260)
+                    popupShown = false
+                }
+            }
             var anchorRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
             val collapsed = 4
             val allFit = cats.size <= collapsed
@@ -5571,10 +5633,15 @@ private fun BoardDetailHeader(
             }
             // 展开：从标签栏铺开一整层浮动遮罩，完整标签列表落在遮罩上方，
             // 「更多」移到末尾变成「收起」，点遮罩任意空白处收起。
-            if (tagsExpanded) {
+            if (popupShown) {
                 val density = androidx.compose.ui.platform.LocalDensity.current
                 val config = androidx.compose.ui.platform.LocalConfiguration.current
                 val topPx = anchorRect.bottom.toInt().coerceAtLeast(0)
+                val scrim by androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (tagsExpanded) 1f else 0f,
+                    animationSpec = androidx.compose.animation.core.tween(240),
+                    label = "tag-scrim"
+                )
                 androidx.compose.ui.window.Popup(
                     alignment = Alignment.TopStart,
                     offset = androidx.compose.ui.unit.IntOffset(0, 0),
@@ -5588,10 +5655,11 @@ private fun BoardDetailHeader(
                         Modifier
                             .size(config.screenWidthDp.dp, config.screenHeightDp.dp)
                     ) {
-                        // 浮动遮罩：压暗下面的帖子列表，点击收起。
+                        // 浮动遮罩：压暗下面的帖子列表，点击收起；随展开/收起淡入淡出。
                         Box(
                             Modifier
                                 .fillMaxSize()
+                                .graphicsLayer { alpha = scrim }
                                 .background(Color.Black.copy(alpha = 0.32f))
                                 .clickable(
                                     interactionSource = remember {
@@ -5607,14 +5675,25 @@ private fun BoardDetailHeader(
                                 .padding(horizontal = 16.dp)
                         ) {
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = true,
+                                visible = tagsExpanded,
                                 enter = androidx.compose.animation.fadeIn(
-                                    androidx.compose.animation.core.tween(160)
+                                    androidx.compose.animation.core.tween(200)
                                 ) + androidx.compose.animation.expandVertically(
-                                    animationSpec = androidx.compose.animation.core.tween(220),
+                                    animationSpec = androidx.compose.animation.core.tween(
+                                        320,
+                                        easing = pageMotionEasing
+                                    ),
                                     expandFrom = Alignment.Top
                                 ),
-                                exit = androidx.compose.animation.fadeOut()
+                                exit = androidx.compose.animation.fadeOut(
+                                    androidx.compose.animation.core.tween(200)
+                                ) + androidx.compose.animation.shrinkVertically(
+                                    animationSpec = androidx.compose.animation.core.tween(
+                                        220,
+                                        easing = pageMotionEasing
+                                    ),
+                                    shrinkTowards = Alignment.Top
+                                )
                             ) {
                                 androidx.compose.foundation.layout.FlowRow(
                                     modifier = Modifier
@@ -5656,10 +5735,6 @@ private fun BoardDetailHeader(
                     }
                 }
             }
-        }
-        // 排序入口放在标签行下方、列表右上角，形态为「当前排序方式 + ↕」。
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            ForumSortButton(byReply, onSort)
         }
     }
 }
@@ -6062,6 +6137,98 @@ private fun DiscoverBoardsPane(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalItemSpacing = 8.dp
     ) {
+        // 顶部：论坛首页电视里的滚动图，图下配标题，点开就是对应的帖子。
+        if (home.slides.isNotEmpty()) {
+            item(key = "home-slides", span = StaggeredGridItemSpan.FullLine) {
+                val slides = home.slides
+                val slideState = rememberPagerState(pageCount = { slides.size })
+                LaunchedEffect(slides) {
+                    if (slides.size > 1) {
+                        while (true) {
+                            delay(4000)
+                            runCatching {
+                                slideState.animateScrollToPage((slideState.currentPage + 1) % slides.size)
+                            }
+                        }
+                    }
+                }
+                Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+                    HorizontalPager(
+                        state = slideState,
+                        modifier = Modifier.fillMaxWidth(),
+                        pageSpacing = 10.dp,
+                    ) { idx ->
+                        val slide = slides[idx]
+                        val tid = Regex("thread-(\\d+)").find(slide.url)?.groupValues?.get(1) ?: ""
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (tid.isNotEmpty()) {
+                                        onOpenThread(
+                                            ThreadItem(
+                                                tid = tid,
+                                                title = slide.title,
+                                                url = SITE + "thread-" + tid + "-1-1.html",
+                                                typeName = null,
+                                                author = "",
+                                                date = "",
+                                                replies = "",
+                                                views = "",
+                                                sticky = false
+                                            )
+                                        )
+                                    }
+                                }
+                        ) {
+                            AsyncImage(
+                                model = slide.image,
+                                contentDescription = slide.title,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(170.dp)
+                                    .clip(RoundedCornerShape(16.dp)),
+                                contentScale = ContentScale.Crop
+                            )
+                            if (slide.title.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                Txt(
+                                    slide.title,
+                                    size = 13.sp,
+                                    weight = FontWeight.Medium,
+                                    color = colors.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (slides.size > 1) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            repeat(slides.size.coerceAtMost(8)) { i ->
+                                Box(
+                                    Modifier
+                                        .padding(horizontal = 3.dp)
+                                        .size(if (i == slideState.currentPage) 6.dp else 4.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (i == slideState.currentPage) colors.accent
+                                            else colors.onSurfaceVariant.copy(alpha = 0.35f)
+                                        )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         home.groups.forEachIndexed { gi, group ->
             item(key = "group-" + gi, span = StaggeredGridItemSpan.FullLine) {
                 Txt(
@@ -6452,7 +6619,8 @@ private fun HomeBoardPage(
     watch: List<String> = emptyList(),
     readTids: Set<Long> = emptySet(),
     markBounds: Boolean = true,
-    topInset: Dp = LocalBarInset.current
+    topInset: Dp = LocalBarInset.current,
+    listHeader: (@Composable () -> Unit)? = null
 ) {
     when {
         error != null -> ErrorView(error, onRetry, onDump, onLogin)
@@ -6463,7 +6631,7 @@ private fun HomeBoardPage(
             page, loading, onOpenThread, onLoad, url, onImage, listState,
             refreshing || loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
-            markBounds = markBounds, topInset = topInset
+            markBounds = markBounds, topInset = topInset, listHeader = listHeader
         )
     }
 }
@@ -6485,7 +6653,8 @@ private fun ForumView(
     watch: List<String> = emptyList(),
     readTids: Set<Long> = emptySet(),
     markBounds: Boolean = true,
-    topInset: Dp = LocalBarInset.current
+    topInset: Dp = LocalBarInset.current,
+    listHeader: (@Composable () -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
     val density = LocalDensity.current
@@ -6599,6 +6768,9 @@ private fun ForumView(
             contentPadding = PaddingValues(start = 12.dp, top = 12.dp + topInset, end = 12.dp, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (listHeader != null) {
+                item(key = "list-header") { listHeader() }
+            }
             val list = (page?.threads ?: emptyList())
                 .filter { t -> !ContentPrefs.hit(t.title, blocked) }
                 .map { t ->
@@ -6616,6 +6788,17 @@ private fun ForumView(
                 ) {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (t.board.isNotEmpty()) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Txt(t.board, size = 11.sp, color = colors.accent, maxLines = 1)
+                                }
+                                Spacer(Modifier.width(6.dp))
+                            }
                             if (!t.typeName.isNullOrEmpty()) {
                                 Box(
                                     Modifier
@@ -8838,7 +9021,7 @@ private fun SettingsView(
 ) {
     val colors = CouiTheme.colorScheme
     @Composable
-    fun section(title: String?, content: @Composable () -> Unit) {
+    fun section(title: String? = null, content: @Composable () -> Unit) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -8856,6 +9039,8 @@ private fun SettingsView(
     }
 
     var clearAsk by remember { mutableStateOf(false) }
+    var followSheet by remember { mutableStateOf(false) }
+    var autoSheet by remember { mutableStateOf(false) }
 
     /** 同一张卡片里的一个「标题 + 当前值 + 选择菜单」行；卡片外框由 section 统一提供。 */
     @Composable
@@ -8928,22 +9113,24 @@ private fun SettingsView(
             }
         }
         item {
-            section("关注管理") {
-                Txt(
-                    "长按拖动调整顺序，关注页按这里的顺序展示。",
-                    size = 12.sp,
-                    color = colors.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                if (follows.isEmpty()) {
-                    Txt("还没有关注任何板块", size = 13.sp, color = colors.onSurfaceVariant)
-                } else {
-                    FollowManageList(
-                        follows = follows,
-                        dark = CouiTheme.isDark,
-                        onReorder = onReorderFollows,
-                        onRemove = onRemoveFollow,
+            section {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { followSheet = true }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconImg(CouiIcons.Filled.Favorite, 20.dp, colors.onSurface)
+                    Spacer(Modifier.width(12.dp))
+                    Txt("关注管理", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
+                    Txt(
+                        "${follows.count { it.kind != FollowStore.KIND_ALL }} 项",
+                        size = 12.sp, color = colors.onSurfaceVariant
                     )
+                    Spacer(Modifier.width(8.dp))
+                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
                 }
             }
         }
@@ -8996,75 +9183,29 @@ private fun SettingsView(
             }
         }
         item {
-            section("自动任务") {
-                AutoTaskRow(
-                    title = "自动签到",
-                    desc = "每日首次启动时自动签到",
-                    link = "手动签到",
-                    checked = autoSignEnabled,
-                    onCheckedChange = onSetAutoSign,
-                    onLink = onOpenSign
-                )
-                itemSplit()
-                AutoTaskRow(
-                    title = "自动抽卡",
-                    desc = "每日首次启动时自动抽卡",
-                    link = "手动抽卡",
-                    checked = autoAwardEnabled,
-                    onCheckedChange = onSetAutoAward,
-                    onLink = onOpenAward
-                )
-                itemSplit()
-                AutoTaskRow(
-                    title = "自动访问空间",
-                    desc = "每日首次启动时访问 3 个用户空间",
-                    link = "手动访问",
-                    checked = autoSpaceEnabled,
-                    onCheckedChange = onSetAutoSpace,
-                    onLink = onOpenSpace
-                )
-                itemSplit()
-                AutoTaskRow(
-                    title = "自动打招呼",
-                    desc = "每日首次启动时给 3 位用户打招呼",
-                    link = "手动打招呼",
-                    checked = autoPokeEnabled,
-                    onCheckedChange = onSetAutoPoke,
-                    onLink = onOpenPoke
-                )
-                itemSplit()
-                AutoTaskRow(
-                    title = "自动表态日志",
-                    desc = "每日首次启动时给 10 篇日志表态",
-                    link = "手动表态",
-                    checked = autoStanceEnabled,
-                    onCheckedChange = onSetAutoStance,
-                    onLink = onOpenStance
-                )
-                itemSplit()
-                AutoTaskRow(
-                    title = "自动祭献",
-                    desc = "抽卡和表态之后，将血液兑换为旅程",
-                    link = "手动祭献",
-                    checked = autoExchangeEnabled,
-                    onCheckedChange = onSetAutoExchange,
-                    onLink = onOpenExchange,
-                    alert = loggedIn && exchangeNeedsPassword
-                )
-                Spacer(Modifier.height(6.dp))
-                ExchangePasswordRow(
-                    saved = exchangePasswordSet,
-                    needsPassword = exchangeNeedsPassword,
-                    loggedIn = loggedIn,
-                    onSave = onSaveExchangePassword
-                )
-                Spacer(Modifier.height(6.dp))
-                Txt(
-                    "仅在登录后执行自动任务，手动入口会用浏览器打开对应页面。祭献密码用系统密钥加密后只保存在本机。",
-                    size = 11.sp,
-                    color = colors.onSurfaceVariant,
-                    lineHeight = 1.5f
-                )
+            val autoOn = listOf(
+                autoSignEnabled, autoAwardEnabled, autoSpaceEnabled,
+                autoPokeEnabled, autoStanceEnabled, autoExchangeEnabled
+            ).count { it }
+            section {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { autoSheet = true }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconImg(CouiIcons.Outlined.Setting, 20.dp, colors.onSurface)
+                    Spacer(Modifier.width(12.dp))
+                    Txt("自动任务", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
+                    Txt(
+                        if (autoOn == 0) "未开启" else "已开启 $autoOn 项",
+                        size = 12.sp, color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
+                }
             }
         }
         item {
@@ -9310,6 +9451,114 @@ private fun SettingsView(
             onDismiss = { clearAsk = false },
             destructive = true
         )
+    }
+
+    // 关注管理 / 自动任务：设置页只留入口行，详细内容放进 COUI 半屏 Sheet。
+    if (followSheet) {
+        var manageDragging by remember { mutableStateOf(false) }
+        val manageScroll = rememberScrollState()
+        CouiSheet(
+            title = "关注管理",
+            onDismiss = { followSheet = false },
+            // 面板自己不滚：拖动排序时不能带着面板一起上下滑
+            scrollableContent = false,
+            sheetDraggable = !manageDragging,
+        ) {
+            Txt(
+                "长按拖动调整顺序，关注页按这里的顺序展示。「全部关注」固定在首位。",
+                size = 12.sp,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(manageScroll, enabled = !manageDragging)
+            ) {
+                FollowManageList(
+                    follows = follows,
+                    dark = CouiTheme.isDark,
+                    onReorder = onReorderFollows,
+                    onRemove = onRemoveFollow,
+                    onDraggingChange = { manageDragging = it },
+                )
+            }
+        }
+    }
+    if (autoSheet) {
+        CouiSheet(title = "自动任务", onDismiss = { autoSheet = false }) {
+            Column(Modifier.fillMaxWidth()) {
+                AutoTaskRow(
+                    title = "自动签到",
+                    desc = "每日首次启动时自动签到",
+                    link = "手动签到",
+                    checked = autoSignEnabled,
+                    onCheckedChange = onSetAutoSign,
+                    onLink = onOpenSign
+                )
+                itemSplit()
+                AutoTaskRow(
+                    title = "自动抽卡",
+                    desc = "每日首次启动时自动抽卡",
+                    link = "手动抽卡",
+                    checked = autoAwardEnabled,
+                    onCheckedChange = onSetAutoAward,
+                    onLink = onOpenAward
+                )
+                itemSplit()
+                AutoTaskRow(
+                    title = "自动访问空间",
+                    desc = "每日首次启动时访问 3 个用户空间",
+                    link = "手动访问",
+                    checked = autoSpaceEnabled,
+                    onCheckedChange = onSetAutoSpace,
+                    onLink = onOpenSpace
+                )
+                itemSplit()
+                AutoTaskRow(
+                    title = "自动打招呼",
+                    desc = "每日首次启动时给 3 位用户打招呼",
+                    link = "手动打招呼",
+                    checked = autoPokeEnabled,
+                    onCheckedChange = onSetAutoPoke,
+                    onLink = onOpenPoke
+                )
+                itemSplit()
+                AutoTaskRow(
+                    title = "自动表态日志",
+                    desc = "每日首次启动时给 10 篇日志表态",
+                    link = "手动表态",
+                    checked = autoStanceEnabled,
+                    onCheckedChange = onSetAutoStance,
+                    onLink = onOpenStance
+                )
+                itemSplit()
+                AutoTaskRow(
+                    title = "自动祭献",
+                    desc = "抽卡和表态之后，将血液兑换为旅程",
+                    link = "手动祭献",
+                    checked = autoExchangeEnabled,
+                    onCheckedChange = onSetAutoExchange,
+                    onLink = onOpenExchange,
+                    alert = loggedIn && exchangeNeedsPassword
+                )
+                Spacer(Modifier.height(6.dp))
+                ExchangePasswordRow(
+                    saved = exchangePasswordSet,
+                    needsPassword = exchangeNeedsPassword,
+                    loggedIn = loggedIn,
+                    onSave = onSaveExchangePassword
+                )
+                Spacer(Modifier.height(6.dp))
+                Txt(
+                    "仅在登录后执行自动任务，手动入口会用浏览器打开对应页面。祭献密码用系统密钥加密后只保存在本机。",
+                    size = 11.sp,
+                    color = colors.onSurfaceVariant,
+                    lineHeight = 1.5f
+                )
+            }
+        }
     }
 }
 
@@ -10786,6 +11035,7 @@ private fun FollowManageList(
     dark: Boolean,
     onReorder: (Int, Int) -> Unit,
     onRemove: (String) -> Unit,
+    onDraggingChange: (Boolean) -> Unit = {},
 ) {
     val colors = CouiTheme.colorScheme
     val rowHeight = 52.dp
@@ -10797,8 +11047,27 @@ private fun FollowManageList(
     var dragOffset by remember { mutableStateOf(0f) }
     var dragFrom by remember { mutableStateOf(-1) }
     var dragTo by remember { mutableStateOf(-1) }
+    // 「全部关注」固定在第一行，不参与拖动；其余行只能在第 1 行及以后的范围里换位。
+    val allEntry = follows.firstOrNull { it.kind == FollowStore.KIND_ALL }
+    val rest = follows.filter { it.kind != FollowStore.KIND_ALL }
     Column {
-        follows.forEachIndexed { index, entry ->
+        if (allEntry != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(rowHeight)
+                    .padding(start = 4.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Spacer(Modifier.width(26.dp))
+                Column(Modifier.weight(1f)) {
+                    Txt(allEntry.name, size = 14.sp, color = colors.onSurface, maxLines = 1)
+                    Txt("全部已关注板块的合并列表，固定在首位", size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                }
+            }
+        }
+        rest.forEachIndexed { restIndex, entry ->
+            val index = restIndex + 1
             val dragging = dragKey == entry.key
             val shift = when {
                 dragging -> dragOffset
@@ -10813,19 +11082,20 @@ private fun FollowManageList(
                     .zIndex(if (dragging) 1f else 0f)
                     .offset { androidx.compose.ui.unit.IntOffset(0, shift.toInt()) }
                     .background(if (dragging) colors.card else Color.Transparent)
-                    .pointerInput(entry.key, follows.size) {
+                    .pointerInput(entry.key, rest.size) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 dragKey = entry.key
                                 dragFrom = index
                                 dragTo = index
                                 dragOffset = 0f
+                                onDraggingChange(true)
                             },
                             onDrag = { change, delta ->
                                 change.consume()
                                 dragOffset += delta.y
                                 val steps = Math.round(dragOffset / rowPx)
-                                dragTo = (dragFrom + steps).coerceIn(0, follows.lastIndex)
+                                dragTo = (dragFrom + steps).coerceIn(1, rest.size)
                             },
                             onDragEnd = {
                                 val from = dragFrom
@@ -10834,13 +11104,15 @@ private fun FollowManageList(
                                 dragOffset = 0f
                                 dragFrom = -1
                                 dragTo = -1
-                                if (from >= 0 && to >= 0 && from != to) onReorder(from, to)
+                                onDraggingChange(false)
+                                if (from > 0 && to > 0 && from != to) onReorder(from, to)
                             },
                             onDragCancel = {
                                 dragKey = null
                                 dragOffset = 0f
                                 dragFrom = -1
                                 dragTo = -1
+                                onDraggingChange(false)
                             }
                         )
                     }

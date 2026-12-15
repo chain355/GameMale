@@ -396,7 +396,7 @@ class MainActivity : ComponentActivity() {
         currentAccountId = Accounts.currentId(this)
         history = HistoryStore.load(this)
         attachments = AttachmentStore.load(this)
-        follows = FollowStore.load(this)
+        follows = FollowStore.withAll(FollowStore.load(this))
         Diag.log("history", "启动载入 " + history.size + " 条")
 
         val prefs = getSharedPreferences("gm", MODE_PRIVATE)
@@ -828,23 +828,31 @@ class MainActivity : ComponentActivity() {
                     followPage = followPage,
                     followUrl = followUrl,
                     follows = follows,
-                    followUrlList = follows.map { e -> urlOfFollow(e) },
+                    followUrlList = follows.map { e ->
+                        if (e.kind == FollowStore.KIND_ALL) FollowStore.ALL_URL else followCacheKey(e)
+                    },
+                    followAllByReply = homeVm.followAllByReply,
                     followPageList = follows.map { e ->
-                        val u = urlOfFollow(e)
-                        homeVm.followPages[u] ?: when {
-                            u.contains("fid=150") -> animePage
-                            u.contains("fid=152") -> gamePage
-                            u == followUrl -> followPage
-                            else -> null
+                        if (e.kind == FollowStore.KIND_ALL) {
+                            buildAllFollowPage()
+                        } else {
+                            val u = followCacheKey(e)
+                            homeVm.followPages[u] ?: when {
+                                u.contains("fid=150") -> animePage
+                                u.contains("fid=152") -> gamePage
+                                pageKey(u) == pageKey(followUrl) -> followPage
+                                else -> null
+                            }
                         }
                     },
                     followTabActive = homeTab == 0 && routes.top == AppRoute.Home,
                     onReorderFollows = { from, to ->
-                        if (from in follows.indices && to in follows.indices && from != to) {
+                        val safeTo = to.coerceAtLeast(1)
+                        if (from > 0 && from in follows.indices && safeTo in follows.indices && from != safeTo) {
                             val curKey = follows.getOrNull(followIndex)?.key
                             val next = follows.toMutableList()
                             val moved = next.removeAt(from)
-                            next.add(to, moved)
+                            next.add(safeTo, moved)
                             follows = FollowStore.reorder(this@MainActivity, next)
                             // 选中的那一项跟着新顺序走，按钮名字和列表内容才不会错位
                             val ni = curKey?.let { k -> follows.indexOfFirst { it.key == k } } ?: -1
@@ -1097,12 +1105,92 @@ class MainActivity : ComponentActivity() {
 
     /** 当前选中的关注项地址（动漫/游戏走各自地址，其余走 followUrl）。 */
     private fun urlOfFollow(e: FollowStore.Entry): String {
+        if (e.kind == FollowStore.KIND_ALL) return FollowStore.ALL_URL
         if (e.url.contains("typeid=")) return e.url
         return when {
             e.url.contains("fid=150") -> animeUrl
             e.url.contains("fid=152") -> gameUrl
             else -> e.url
         }
+    }
+
+    /** 关注项列表缓存用的归一地址，与 load()/absorbBoard 写入的键保持一致。 */
+    private fun followCacheKey(e: FollowStore.Entry): String =
+        if (e.kind == FollowStore.KIND_ALL) FollowStore.ALL_URL else normalizedListUrl(urlOfFollow(e))
+
+    private var aggGen = 0
+    private var allFollowLoaded = false
+
+    /** 关注页「全部关注」：逐个用手机模板拉已关注项的列表，再在界面层合并排序。 */
+    private fun loadAllFollow(force: Boolean = true) {
+        val entries = follows.filter { it.kind != FollowStore.KIND_ALL }
+        val gen = ++aggGen
+        if (entries.isEmpty()) {
+            editPage(FollowStore.ALL_URL) { PageUi() }
+            return
+        }
+        editPage(FollowStore.ALL_URL) { it.copy(refreshing = true, error = null) }
+        var remaining = entries.size
+        fun doneOne() {
+            remaining--
+            if (remaining <= 0 && gen == aggGen) {
+                editPage(FollowStore.ALL_URL) { it.copy(refreshing = false) }
+            }
+        }
+        for (e in entries) {
+            val u = followCacheKey(e)
+            val cached = homeVm.followPages[u]
+            if (!force && cached != null && cached.threads.isNotEmpty()) {
+                doneOne()
+                continue
+            }
+            fetcher.fetch(u, force) { r ->
+                runOnUiThread {
+                    if (gen != aggGen) return@runOnUiThread
+                    r.onSuccess { html ->
+                        runCatching {
+                            val fp = Site.parseForumPage(html)
+                            val page = fp.copy(
+                                title = e.name,
+                                cats = emptyList(),
+                                threads = withCachedThumbs(fp.threads),
+                            )
+                            homeVm.followPages = homeVm.followPages + (u to page)
+                        }
+                    }.onFailure { Diag.log("follow", "全部关注 拉取失败 name=" + e.name) }
+                    doneOne()
+                }
+            }
+        }
+    }
+
+    /** 把各关注项的列表合并成一个列表；来源板块写进每条帖子的 board 字段。 */
+    private fun buildAllFollowPage(): ForumPage? {
+        if (follows.none { it.kind == FollowStore.KIND_ALL }) return null
+        val entries = follows.filter { it.kind != FollowStore.KIND_ALL }
+        val merged = ArrayList<ThreadItem>()
+        val seen = HashSet<String>()
+        for (e in entries) {
+            val u = followCacheKey(e)
+            val page = homeVm.followPages[u] ?: when {
+                pageKey(u) == pageKey(followUrl) -> followPage
+                else -> boardOf(u)
+            } ?: continue
+            val label = e.name
+            for (t in page.threads) {
+                if (!seen.add(t.tid)) continue
+                merged.add(t.copy(board = label))
+            }
+        }
+        val sorted = if (homeVm.followAllByReply) {
+            merged.sortedWith(
+                compareByDescending<ThreadItem> { it.replies.toIntOrNull() ?: -1 }
+                    .thenByDescending { it.tid.toLongOrNull() ?: 0L }
+            )
+        } else {
+            merged.sortedByDescending { it.tid.toLongOrNull() ?: 0L }
+        }
+        return ForumPage("全部关注", emptyList(), sorted, emptyList(), 1, 1)
     }
 
     private fun currentFollowUrl(): String {
@@ -1477,6 +1565,13 @@ class MainActivity : ComponentActivity() {
     /** 关注页当前选中项：有缓存铺缓存，没有再去拉。 */
     private fun openFollowBoard() {
         val e = follows.getOrNull(followIndex)
+        if (e?.kind == FollowStore.KIND_ALL) {
+            // 进入「全部关注」时只在本次进程还没合并过时自动拉一遍；之后回来只铺已有内容，
+            // 要更新由下拉刷新或右上角刷新触发。
+            loadAllFollow(force = !allFollowLoaded)
+            allFollowLoaded = true
+            return
+        }
         // 冷启动后第一次进某个关注项要联网刷新；之后再进来只铺已有内容，不再打扰。
         openRootBoard(currentFollowUrl(), e?.name ?: "关注", refreshOnce = true)
     }
@@ -1491,8 +1586,21 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleFollow(name: String, url: String, icon: String = "", kind: String = "board") {
         val was = FollowStore.isFollowed(this, url)
-        follows = if (was) FollowStore.remove(this, url) else FollowStore.add(this, name, url, icon, kind)
-        toast(if (was) "已取消关注「" + name + "」" else "已关注「" + name + "」")
+        val curKey = follows.getOrNull(followIndex)?.key
+        val cleanName = if (kind == "tag") Site.cleanCatName(name) else name.trim()
+        follows = if (was) FollowStore.remove(this, url) else FollowStore.add(this, cleanName, url, icon, kind)
+        // 新关注项插在最前面，原来选中的那一项索引会后移；按 key 重新定位，
+        // 分段器、顶栏切换按钮和列表内容才对得上。
+        val ni = curKey?.let { k -> follows.indexOfFirst { it.key == k } } ?: -1
+        followIndex = when {
+            ni >= 0 -> ni
+            followIndex > follows.lastIndex -> follows.lastIndex.coerceAtLeast(0)
+            else -> followIndex
+        }
+        if (follows.getOrNull(followIndex)?.kind == FollowStore.KIND_ALL) {
+            loadAllFollow(force = false)
+        }
+        toast(if (was) "已取消关注「" + cleanName + "」" else "已关注「" + cleanName + "」")
     }
 
     /** 版块列表排序：false 发布时间 / true 回复时间。改地址重新拉一次。 */
@@ -1505,6 +1613,13 @@ class MainActivity : ComponentActivity() {
             fetcher.dropPending()
             routes.replaceTop(AppRoute.Forum(target, forum.title, forum.icon), NavArrival.InPlace)
             load(target, fresh = true)
+            return
+        }
+        // 关注页「全部关注」：合并列表直接在本地重排，不再联网。
+        if (routes.top == AppRoute.Home && homeTab == FOLLOW_TAB &&
+            follows.getOrNull(followIndex)?.kind == FollowStore.KIND_ALL
+        ) {
+            homeVm.followAllByReply = byReply
             return
         }
         // 关注页没有压路由栈，排序同样换地址重载；顺手把当前关注项的地址归位，
@@ -1525,7 +1640,7 @@ class MainActivity : ComponentActivity() {
         val key = normalizedListUrl(url)
         // refreshOnce：本次进程里这一项还没刷过才联网，之后回到它只铺内容。
         val shouldRefresh = !refreshOnce || followRefreshedOnce.add(key)
-        val cached = forumCache[key] ?: SnapshotStore.get(key) ?: boardOf(key)
+        val cached = homeVm.followPages[key] ?: forumCache[key] ?: SnapshotStore.get(key) ?: boardOf(key)
         if (cached != null && cached.threads.isNotEmpty()) {
             showForum(key, cached.copy(title = title))
             loadedForumUrl = key
@@ -1732,7 +1847,11 @@ class MainActivity : ComponentActivity() {
                                 fp = fp.copy(threads = withCachedThumbs(fp.threads))
                                 ok(url)
                                 Diag.log("load", "forum ok threads=" + fp.threads.size + " bytes=" + html.length + " url=" + url)
-                                val shown = fp.copy(cats = mergeCats(prevCats(url), fp.cats))
+                                // 已缓存的板块标签一般是固定的：刷新帖子列表时沿用缓存标签，
+                                // 不再每次都拿电脑版 UA 重抓一遍标签。
+                                val cachedCats = forumCache[url]?.cats ?: prevCats(url)
+                                val mergedCats = mergeCats(cachedCats, fp.cats)
+                                val shown = fp.copy(cats = mergedCats)
                                 showForum(url, shown)
                                 forumCache[url] = shown
                                 SnapshotStore.put(url, shown)
@@ -1741,7 +1860,7 @@ class MainActivity : ComponentActivity() {
                                 // 另一个板块等用户真正切过去时再取
                                 // 移动版模板没有标签栏，首次进入就会缺这一排。补一次桌面版，
                                 // 只拿标签，不影响正文；拿到后写回缓存和快照，二次进入直接就有。
-                                if (fp.cats.isEmpty() && url.contains("mod=forumdisplay") &&
+                                if (mergedCats.isEmpty() && url.contains("mod=forumdisplay") &&
                                     !url.contains("typeid=") && fp.threads.isNotEmpty()
                                 ) {
                                     val desktop = url.replace("mobile=yes", "mobile=no")
@@ -2150,7 +2269,9 @@ class MainActivity : ComponentActivity() {
             showForum(key, cached.copy(title = title))
             loadedForumUrl = key
             loadedForumTitle = title
-            ok(key)
+            // 先铺快照，再以手机模板刷新帖子列表（标签沿用已缓存的数据），
+            // 刷新期间列表顶部转刷新圈，不再停在旧快照上不动。
+            load(url)
             return
         }
         forumPage = null
@@ -2330,6 +2451,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun linkLoad(raw: String, arrival: NavArrival = NavArrival.Enter) {
+        if (raw == FollowStore.ALL_URL) {
+            loadAllFollow(force = true)
+            return
+        }
         val url = mobileListUrl(raw)
         if (url.isBlank() || !url.startsWith("http")) {
             toast("这个分类入口没有有效链接")
@@ -2468,6 +2593,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         val url = forumUrl() ?: loadedForumUrl ?: return
+        if (url == FollowStore.ALL_URL) {
+            loadAllFollow(force = true)
+            return
+        }
         if (statusOf(url).refreshing) return
         editPage(url) { it.copy(refreshing = true, error = null) }
         prefetchToken++          // 停掉这一轮的预览图预取

@@ -9,6 +9,17 @@ import java.io.File
 object FollowStore {
     const val MAX = 200
 
+    /** 「全部关注」不是真实关注项，只在关注页与关注管理里作为固定的第一项出现。 */
+    const val ALL_KEY = "__all_follow__"
+    const val ALL_URL = "gamemale://all-follow"
+    const val KIND_ALL = "all"
+
+    fun allEntry(): Entry = Entry(ALL_KEY, "全部关注", ALL_URL, "", KIND_ALL, 0L)
+
+    /** 保证第一项永远是「全部关注」，并且不落盘。 */
+    fun withAll(list: List<Entry>): List<Entry> =
+        listOf(allEntry()) + list.filter { it.kind != KIND_ALL && it.key != ALL_KEY }
+
     data class Entry(
         val key: String,
         val name: String,
@@ -35,10 +46,12 @@ object FollowStore {
             val key = o.optString("key", "")
             val url = o.optString("url", "")
             if (key.isBlank() || url.isBlank()) continue
+            // 旧版本可能把「问题 (26)」这种带帖子数的标签名存了下来，读的时候一并洗净。
+            if (o.optString("kind", "board") == KIND_ALL || key == ALL_KEY) continue
             out.add(
                 Entry(
                     key,
-                    o.optString("name", ""),
+                    if (o.optString("kind", "board") == "tag") Site.cleanCatName(o.optString("name", "")) else o.optString("name", ""),
                     url,
                     o.optString("icon", ""),
                     o.optString("kind", "board"),
@@ -73,22 +86,25 @@ object FollowStore {
         load(ctx).any { it.url == url || it.key == url }
 
     fun add(ctx: Context, name: String, url: String, icon: String = "", kind: String = "board"): List<Entry> {
-        val key = url.ifBlank { return load(ctx) }
+        val key = url.ifBlank { return withAll(load(ctx)) }
         val old = load(ctx).filter { it.url != key && it.key != key }
-        val next = (listOf(Entry(key, name, key, icon, kind, System.currentTimeMillis())) + old).take(MAX)
+        val clean = if (kind == "tag") Site.cleanCatName(name) else name.trim()
+        val next = (listOf(Entry(key, clean, key, icon, kind, System.currentTimeMillis())) + old).take(MAX)
         save(ctx, next)
-        return next
+        return withAll(next)
     }
 
     /** 关注管理里拖动排序：直接按新顺序整表落盘，保持列表与界面一致。 */
     fun reorder(ctx: Context, list: List<Entry>): List<Entry> {
-        save(ctx, list.take(MAX))
-        return list.take(MAX)
+        // 「全部关注」固定在首位，不写进 follow.json
+        val real = list.filter { it.kind != KIND_ALL && it.key != ALL_KEY }.take(MAX)
+        save(ctx, real)
+        return withAll(real)
     }
 
     fun remove(ctx: Context, url: String): List<Entry> {
         val next = load(ctx).filter { it.url != url && it.key != url }
         save(ctx, next)
-        return next
+        return withAll(next)
     }
 }
