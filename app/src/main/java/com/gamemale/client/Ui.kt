@@ -100,6 +100,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggerItems
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -573,6 +578,25 @@ private val ShareVector: ImageVector by lazy {
         .dot(5f, 12f, 2.7f)
         .dot(18.4f, 6.2f, 2.7f)
         .dot(18.4f, 17.8f, 2.7f)
+        .build()
+}
+
+private val HomeVector: ImageVector by lazy {
+    ImageVector.Builder("Home", 24.dp, 24.dp, 24f, 24f)
+        .path(fill = SolidColor(Color.White)) {
+            moveTo(12f, 3.2f)
+            lineTo(2f, 12f)
+            lineTo(5f, 12f)
+            lineTo(5f, 21f)
+            lineTo(10f, 21f)
+            lineTo(10f, 15f)
+            lineTo(14f, 15f)
+            lineTo(14f, 21f)
+            lineTo(19f, 21f)
+            lineTo(19f, 12f)
+            lineTo(22f, 12f)
+            close()
+        }
         .build()
 }
 
@@ -1542,8 +1566,14 @@ fun AppUi(
     onAvatar: () -> Unit = {},
     loginPage: Boolean = false,
     loginWeb: android.webkit.WebView? = null,
+    loginUi: LoginUiModel = LoginUiModel(),
     onLoginDone: () -> Unit = {},
     onLoginClose: () -> Unit = {},
+    onLoginSubmit: (LoginInput) -> Unit = {},
+    onLoginRefreshCode: () -> Unit = {},
+    onLoginRetry: () -> Unit = {},
+    onLoginUseWeb: () -> Unit = {},
+    onLoginUseForm: () -> Unit = {},
     verifyPage: Boolean = false,
     verifyWeb: android.webkit.WebView? = null,
     onVerifyClose: () -> Unit = {},
@@ -1563,6 +1593,10 @@ fun AppUi(
     gamePage: ForumPage? = null,
     animeUrl: String = ANIME_URL,
     gameUrl: String = GAME_URL,
+    exploreHome: ExploreHome? = null,
+    exploreFeed: Int = 0,
+    onExploreFeed: (Int) -> Unit = {},
+    onOpenBoard: (String, String) -> Unit = { _, _ -> },
     onRootTab: (Int) -> Unit = {},
     onMarkAllRead: (Int) -> Unit = {},
     homeJump: Int = -1,
@@ -1651,14 +1685,15 @@ fun AppUi(
     val attachListState = rememberLazyListState()
     val animeListState = rememberLazyListState()
     val gameListState = rememberLazyListState()
-    val rootPager = rememberPagerState(initialPage = 0) { 4 }
+    val exploreListState = rememberLazyListState()
+    val rootPager = rememberPagerState(initialPage = 0) { ROOT_TAB_COUNT }
     val scope = rememberCoroutineScope()
     // 滑到某一页并停稳后才对上那一页的数据；滑动过程中四页都还在
     LaunchedEffect(rootPager.settledPage, showBottomBar) {
         if (showBottomBar) onRootTab(rootPager.settledPage)
     }
     LaunchedEffect(homeJumpGen) {
-        if (homeJump in 0..3 && rootPager.currentPage != homeJump) {
+        if (homeJump in 0 until ROOT_TAB_COUNT && rootPager.currentPage != homeJump) {
             rootPager.animateScrollToPage(homeJump)
         }
     }
@@ -1770,14 +1805,18 @@ fun AppUi(
             fun BoxScope.HomeChrome(source: PageBlur, contentBackdrop: CouiBackdrop?, solidNav: Boolean = false) {
         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
         val switchTab: (Int) -> Unit = { idx ->
-            scope.launch { rootPager.animateScrollToPage(idx.coerceIn(0, 3)) }
+            scope.launch { rootPager.animateScrollToPage(idx.coerceIn(0, ROOT_TAB_COUNT - 1)) }
         }
-        // 单击已选中的动漫/游戏：顶部刷新、否则回顶；300ms 内双击刷新。
+        // 单击已选中的动漫/游戏/发现：不在顶部就回顶；300ms 内双击刷新。
         var navTapIndex by remember { mutableIntStateOf(-1) }
         var navTapAt by remember { mutableLongStateOf(0L) }
         val navRelay = remember { CouiHomeNavRelay() }
         val navListState: (Int) -> androidx.compose.foundation.lazy.LazyListState = { idx ->
-            if (idx == 0) animeListState else gameListState
+            when (idx) {
+                0 -> animeListState
+                EXPLORE_TAB -> exploreListState
+                else -> gameListState
+            }
         }
         val handleTap: (Int) -> Unit = { idx ->
             val settled = rootPager.settledPage
@@ -1785,7 +1824,7 @@ fun AppUi(
             if (idx != settled) {
                 navTapIndex = idx
                 navTapAt = now
-            } else if (idx <= 1) {
+            } else if (idx <= 1 || idx == EXPLORE_TAB) {
                 val st = navListState(idx)
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (navTapIndex == idx && now - navTapAt <= 300L) {
@@ -1805,7 +1844,7 @@ fun AppUi(
             }
         }
         val handleLongPress: (Int) -> Unit = { idx ->
-            if (idx <= 1) {
+            if (idx <= 1 || idx == EXPLORE_TAB) {
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                 onMarkAllRead(idx)
             }
@@ -1828,7 +1867,8 @@ fun AppUi(
                     CouiNavigationItem("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
                     CouiNavigationItem("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
                     CouiNavigationItem("收藏", StarVector, StarVector),
-                    CouiNavigationItem("记录", HistoryVector, HistoryVector)
+                    CouiNavigationItem("记录", HistoryVector, HistoryVector),
+                    CouiNavigationItem("发现", HomeVector, HomeVector),
                 )
                 // 手势观察层必须包住原生导航条：6.3.3 恢复单栏时漏掉这层，
                 // 结果原生 onSelection 还能切页，但单击回顶/双击刷新/长按已读全部收不到。
@@ -1846,7 +1886,7 @@ fun AppUi(
                         modifier = Modifier.widenCouiNavCapsule(items.size),
                         backdrop = contentBackdrop,
                         items = items,
-                        selectedIndex = rootPager.currentPage.coerceIn(0, 3),
+                        selectedIndex = rootPager.currentPage.coerceIn(0, ROOT_TAB_COUNT - 1),
                         unselectedColor = colors.onSurface.copy(alpha = 0.52f),
                         rightAction = CouiNavigationBarAction(
                             icon = CouiIcons.Outlined.Search,
@@ -1858,7 +1898,8 @@ fun AppUi(
                         ),
                         onSelection = { idx ->
                             val tracked = navRelay.tracking
-                            val isLong = navRelay.onNativeSelection(android.os.SystemClock.uptimeMillis(), idx) && idx <= 1
+                            val isLong = navRelay.onNativeSelection(android.os.SystemClock.uptimeMillis(), idx) &&
+                                (idx <= 1 || idx == EXPLORE_TAB)
                             Diag.log("nav", "native selection idx=" + idx + " tracked=" + tracked +
                                 " moved=" + navRelay.moved + " long=" + isLong)
                             when {
@@ -1880,6 +1921,7 @@ fun AppUi(
                     Triple("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
                     Triple("收藏", StarVector, StarVector),
                     Triple("记录", HistoryVector, HistoryVector),
+                    Triple("发现", HomeVector, HomeVector),
                 )
                 Row(
                     Modifier
@@ -2016,7 +2058,8 @@ fun AppUi(
                         0 -> "和谐动漫"
                         1 -> "和谐游戏"
                         2 -> if (watchSelecting) "已选择 " + watchSelectionCount + " 项" else "收藏"
-                        else -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
+                        3 -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
+                        else -> "发现"
                     }
                     AppRoute.Settings -> "设置"
                     AppRoute.Search -> "搜索"
@@ -2185,7 +2228,7 @@ fun AppUi(
                                             backdrop = if (blurBg) chromeBackdrop else null,
                                             blur = blurBg
                                         )
-                                        else -> HistoryView(
+                                        3 -> HistoryView(
                                             history, historyListState, onOpenHistory, onClearHistory,
                                             blocked = blockedWords,
                                             watch = watchWords,
@@ -2202,6 +2245,29 @@ fun AppUi(
                                             backdrop = if (blurBg) chromeBackdrop else null,
                                             blur = blurBg
                                         )
+                                        4 -> {
+                                            val ui = statusOf(EXPLORE_URL)
+                                            ExploreHomePage(
+                                                home = exploreHome,
+                                                feed = exploreFeed,
+                                                onFeed = onExploreFeed,
+                                                listState = exploreListState,
+                                                refreshing = ui.refreshing,
+                                                onRefresh = onRefresh,
+                                                error = ui.error,
+                                                needLogin = ui.needLogin,
+                                                onOpenThread = onOpenThread,
+                                                onOpenBoard = onOpenBoard,
+                                                onImage = onImage,
+                                                onThumbNeeded = onThumbNeeded,
+                                                onRetry = onRetry,
+                                                onDump = onDump,
+                                                onLogin = onLogin,
+                                                blocked = blockedWords,
+                                                watch = watchWords,
+                                                readTids = readTids
+                                            )
+                                        }
                                     }
                                 }
                                 }
@@ -2566,53 +2632,18 @@ fun AppUi(
         }
 
         if (loginPage && loginWeb != null) {
-            // 用独立 Dialog 窗口承载 WebView：独立窗口才有正常的输入法焦点，
-            // 嵌在主窗口的 Compose 覆盖层里 WebView 拿不到 IME 连接。
-            androidx.compose.ui.window.Dialog(
-                onDismissRequest = onLoginClose,
-                properties = DialogProperties(
-                    usePlatformDefaultWidth = false,
-                    decorFitsSystemWindows = true
-                )
-            ) {
-            Box(Modifier.fillMaxSize().background(colors.background)) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.systemBars)
-                            .height(56.dp)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircleBtn(CouiIcons.Filled.Back, onLoginClose)
-                        Txt(
-                            "登录",
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                            size = 17.sp,
-                            weight = FontWeight.Bold,
-                            color = colors.onSurface
-                        )
-                        // 只有 ✓ 图标：表示"我登录完了，回首页"
-                        CircleSlotBtn(onLoginDone) { IconCheck() }
-                    }
-                    AndroidView(
-                        factory = {
-                            val wrapper = android.widget.FrameLayout(it)
-                            (loginWeb.parent as? android.view.ViewGroup)?.removeView(loginWeb)
-                            wrapper.addView(
-                                loginWeb,
-                                android.widget.FrameLayout.LayoutParams(
-                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                                    android.view.ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                            )
-                            wrapper
-                        },
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    )
-                }
-            }
-            }
+            // 独立 Dialog 才有正常的输入法焦点；表单和网页两种模式都在 LoginScreen 里。
+            LoginDialog(
+                web = loginWeb,
+                ui = loginUi,
+                onClose = onLoginClose,
+                onDone = onLoginDone,
+                onSubmit = onLoginSubmit,
+                onRefreshCode = onLoginRefreshCode,
+                onRetry = onLoginRetry,
+                onUseWeb = onLoginUseWeb,
+                onUseForm = onLoginUseForm
+            )
         }
 
         // 隐藏的取数 WebView（1dp，不渲染任何可见内容）
@@ -2873,7 +2904,7 @@ private fun Modifier.couiHomeNavObserver(
                 if (event == null) {
                     if (relay.tracking && !relay.moved) {
                         longFired = true
-                        val idx = relay.indexAt(current.invoke(), 4)
+                        val idx = relay.indexAt(current.invoke(), ROOT_TAB_COUNT)
                         Diag.log("nav", "observer long idx=" + idx)
                         longPress.invoke(idx)
                     }
@@ -2903,7 +2934,7 @@ private fun Modifier.couiHomeNavObserver(
                         withTimeoutOrNull(56) { awaitPointerEvent(PointerEventPass.Initial) }
                         if (relay.tracking && relay.nativeSerial == serial && !wasMoved) {
                             val idx = current.invoke()
-                            if (elapsed >= relay.longPressTimeout && idx <= 1) {
+                            if (elapsed >= relay.longPressTimeout && (idx <= 1 || idx == EXPLORE_TAB)) {
                                 Diag.log("nav", "observer fallback long idx=" + idx)
                                 longPress.invoke(idx)
                             } else if (elapsed < relay.longPressTimeout) {
@@ -2920,7 +2951,7 @@ private fun Modifier.couiHomeNavObserver(
                     if (relay.tracking && !relay.moved &&
                         android.os.SystemClock.uptimeMillis() - relay.downAt >= relay.longPressTimeout
                     ) {
-                        val idx = relay.indexAt(current.invoke(), 4)
+                        val idx = relay.indexAt(current.invoke(), ROOT_TAB_COUNT)
                         Diag.log("nav", "observer cancel long idx=" + idx)
                         longPress.invoke(idx)
                     }
@@ -2938,7 +2969,8 @@ private fun Modifier.couiHomeNavGestures(
 ): Modifier = pointerInput(Unit) {
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        val idx = (down.position.x / (size.width / 4f)).toInt().coerceIn(0, 3)
+        val idx = (down.position.x / (size.width / ROOT_TAB_COUNT.toFloat())).toInt()
+            .coerceIn(0, ROOT_TAB_COUNT - 1)
         val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
             waitForUpOrCancellation()
         }
@@ -3676,7 +3708,7 @@ private fun LinkifiedText(
 
 /** 只有图标的圆形按钮（图标用 Canvas 画，COUI 图标集里没有刷新/浏览器） */
 @Composable
-private fun CircleSlotBtn(onClick: () -> Unit, content: @Composable () -> Unit) {
+internal fun CircleSlotBtn(onClick: () -> Unit, content: @Composable () -> Unit) {
     Box(
         Modifier
             .size(40.dp)
@@ -3737,7 +3769,7 @@ private fun IconBrowser() {
 
 /** 左上返回统一使用输入区同款半透明圆底，页面和弹窗保持同一层玻璃。 */
 @Composable
-private fun CircleBtn(icon: ImageVector, onClick: () -> Unit) {
+internal fun CircleBtn(icon: ImageVector, onClick: () -> Unit) {
     CouiCircleButton(icon, onClick)
 }
 
@@ -4262,18 +4294,20 @@ private fun SettingsMenuOverlay(
 }
 
 @Composable
-private fun Pill(
+internal fun Pill(
     text: String,
     onClick: () -> Unit,
     primary: Boolean,
     tonal: Boolean = false,
     fillWidth: Boolean = false,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     CouiCapsuleButton(
         text = text,
         onClick = onClick,
         primary = primary,
+        enabled = enabled,
         modifier = modifier,
         fillWidth = fillWidth
     )
@@ -4995,6 +5029,571 @@ private fun historyTime(ts: Long): String {
     }
 }
 
+private val discoverLatest = listOf(
+    "最新主题" to "主题",
+    "最新回复" to "回复",
+    "问题悬赏" to "悬赏",
+)
+
+private val discoverHot = listOf(
+    "本月热门" to "帖子",
+    "本月调查" to "调查",
+)
+
+/** 发现：顶部三个大页，页内再细分。版块是保留完整信息的瀑布流。 */
+@Composable
+private fun ExploreHomePage(
+    home: ExploreHome?,
+    feed: Int,
+    onFeed: (Int) -> Unit,
+    listState: LazyListState,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    error: String?,
+    needLogin: Boolean,
+    onOpenThread: (ThreadItem) -> Unit,
+    onOpenBoard: (String, String) -> Unit,
+    onImage: (String) -> Unit,
+    onThumbNeeded: (ThreadItem) -> Unit,
+    onRetry: () -> Unit,
+    onDump: () -> Unit,
+    onLogin: () -> Unit,
+    blocked: List<String>,
+    watch: List<String>,
+    readTids: Set<Long>,
+) {
+    val colors = CouiTheme.colorScheme
+    when {
+        home == null && error != null -> ErrorView(error, onRetry, onDump, onLogin)
+        home == null && needLogin -> LoginPromptView(onLogin)
+        home == null -> ForumListSkeleton()
+        else -> {
+            val showBoards = home.feeds.isEmpty() || feed < 0 || feed >= home.feeds.size
+            val currentTitle = home.feeds.getOrNull(feed)?.title
+            val page = when {
+                showBoards -> 2
+                currentTitle in discoverHot.map { it.first } -> 1
+                else -> 0
+            }
+            val subEntries = if (page == 1) discoverHot else discoverLatest
+            val threads = if (showBoards) emptyList() else home.feeds[feed].threads.filter {
+                !ContentPrefs.hit(it.title, blocked)
+            }
+            fun openMain(target: Int) {
+                if (target == page) return
+                if (target == 2) {
+                    onFeed(-1)
+                    return
+                }
+                val titles = if (target == 0) discoverLatest else discoverHot
+                val index = titles.firstNotNullOfOrNull { (title, _) ->
+                    home.feeds.indexOfFirst { it.title == title }.takeIf { it >= 0 }
+                } ?: return
+                onFeed(index)
+            }
+            Column(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = LocalBarInset.current)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("最新", "热门", "版块").forEachIndexed { index, label ->
+                            DiscoverPageTab(
+                                label,
+                                page == index,
+                                { openMain(index) },
+                                Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    if (page < 2) {
+                        Row(Modifier.fillMaxWidth()) {
+                            subEntries.forEach { (title, short) ->
+                                val index = home.feeds.indexOfFirst { it.title == title }
+                                if (index < 0) return@forEach
+                                DiscoverTextLink(
+                                    short,
+                                    feed == index,
+                                    { onFeed(index) },
+                                    Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+                val gridState = rememberLazyStaggeredGridState()
+                DiscoverPull(
+                    refreshing = refreshing,
+                    onRefresh = onRefresh,
+                    atTop = {
+                        if (showBoards) !gridState.canScrollBackward else !listState.canScrollBackward
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                if (!showBoards && threads.isEmpty()) {
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                        item {
+                            Box(
+                                Modifier.fillParentMaxHeight().fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Txt(
+                                    if (home.feeds.getOrNull(feed)?.threads.isNullOrEmpty()) "这一栏还没有帖子"
+                                    else "屏蔽词把这里的帖子全隐藏了",
+                                    size = 14.sp,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else if (showBoards) {
+                    LazyVerticalStaggeredGrid(
+                        state = gridState,
+                        columns = StaggeredGridCells.Adaptive(150.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 110.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalItemSpacing = 8.dp
+                    ) {
+                        home.groups.forEach { group ->
+                            item(
+                                key = "group-" + group.name,
+                                span = StaggeredGridItemSpan.FullLine
+                            ) {
+                                Txt(
+                                    group.name,
+                                    modifier = Modifier.padding(top = 8.dp),
+                                    size = 13.sp,
+                                    weight = FontWeight.Medium,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                            staggerItems(group.boards, key = { group.name + "/" + it.url }) { board ->
+                                ExploreBoardCard(board, onOpenBoard, onOpenThread)
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 110.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(threads, key = { it.tid }) { thread ->
+                            val item = exploreThreadOf(
+                                thread.title, thread.url, thread.author, thread.board, thread.thumbs
+                            )
+                            LaunchedEffect(thread.tid, thread.thumbs.size) {
+                                if (thread.thumbs.isEmpty()) onThumbNeeded(item)
+                            }
+                            val read = thread.tid.toLongOrNull()?.let { it in readTids } == true
+                            val title = if (ContentPrefs.hit(thread.title, watch)) "✨ " + thread.title else thread.title
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .alpha(if (read) 0.48f else 1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(colors.container)
+                                    .clickable { onOpenThread(item) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Txt(
+                                    title,
+                                    size = 15.sp,
+                                    weight = FontWeight.Medium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    lineHeight = 1.35f
+                                )
+                                if (thread.board.isNotEmpty() || thread.author.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (thread.board.isNotEmpty()) {
+                                            Txt(
+                                                thread.board,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl)
+                                                    }
+                                                    .padding(end = 8.dp),
+                                                size = 12.sp,
+                                                color = colors.accent,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        if (thread.author.isNotEmpty()) {
+                                            Txt(thread.author, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                                        }
+                                    }
+                                }
+                                if (thread.thumbs.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    ThumbsGrid(thread.thumbs, onImage, dim = read)
+                                }
+                            }
+                        }
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverPull(
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    atTop: () -> Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+    val thresholdPx = with(density) { 64.dp.toPx() }
+    val restPx = with(density) { 48.dp.toPx() }
+    val maxPullPx = with(density) { 128.dp.toPx() }
+    val indicatorPx = with(density) { 32.dp.toPx() }
+    val pullState = remember { mutableFloatStateOf(0f) }
+    val fingerDown = remember { mutableStateOf(false) }
+    val pullGen = remember { mutableIntStateOf(0) }
+    val settleJob = remember { mutableStateOf<Job?>(null) }
+    val thresholdNow = rememberUpdatedState(thresholdPx)
+    val restNow = rememberUpdatedState(restPx)
+    val maxNow = rememberUpdatedState(maxPullPx)
+    val refreshingNow = rememberUpdatedState(refreshing)
+    val onRefreshNow = rememberUpdatedState(onRefresh)
+    val atTopNow = rememberUpdatedState(atTop)
+    val scope = rememberCoroutineScope()
+    fun settleTo(target: Float) {
+        val gen = pullGen.intValue + 1
+        pullGen.intValue = gen
+        settleJob.value?.cancel()
+        val from = pullState.floatValue
+        if (kotlin.math.abs(from - target) < 0.5f) {
+            pullState.floatValue = target
+            return
+        }
+        settleJob.value = scope.launch {
+            animate(
+                initialValue = from,
+                targetValue = target,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ) { v, _ ->
+                if (pullGen.intValue == gen) pullState.floatValue = v
+            }
+        }
+    }
+    val connection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput || refreshingNow.value) return Offset.Zero
+                if (available.y < 0f && pullState.floatValue > 0f) {
+                    pullGen.intValue += 1
+                    settleJob.value?.cancel()
+                    fingerDown.value = true
+                    val next = (pullState.floatValue + available.y).coerceAtLeast(0f)
+                    val consumed = next - pullState.floatValue
+                    pullState.floatValue = next
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source != NestedScrollSource.UserInput || refreshingNow.value) return Offset.Zero
+                if (available.y > 0f && atTopNow.value.invoke()) {
+                    pullGen.intValue += 1
+                    settleJob.value?.cancel()
+                    fingerDown.value = true
+                    pullState.floatValue = rubberPull(pullState.floatValue, available.y, maxNow.value)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                val pulling = fingerDown.value
+                fingerDown.value = false
+                if (!pulling) return Velocity.Zero
+                val pull = pullState.floatValue
+                when {
+                    refreshingNow.value -> if (pull > 0f) settleTo(restNow.value)
+                    pull >= thresholdNow.value -> {
+                        onRefreshNow.value()
+                        scope.launch {
+                            yield()
+                            if (!refreshingNow.value && !fingerDown.value) settleTo(0f)
+                        }
+                    }
+                    pull > 0f -> settleTo(0f)
+                }
+                return if (pull > 0f) Velocity(0f, available.y) else Velocity.Zero
+            }
+        }
+    }
+    LaunchedEffect(refreshing) {
+        if (fingerDown.value) return@LaunchedEffect
+        settleTo(if (refreshing) restPx else 0f)
+    }
+    val pull = pullState.floatValue
+    Box(modifier) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .offset { androidx.compose.ui.unit.IntOffset(0, pull.roundToInt()) }
+                .nestedScroll(connection)
+        ) {
+            content()
+        }
+        ListPullIndicator(
+            pullPx = pull,
+            thresholdPx = thresholdPx,
+            indicatorPx = indicatorPx,
+            refreshing = refreshing,
+            topInset = 0.dp,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+}
+
+@Composable
+private fun DiscoverPageTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CouiTheme.colorScheme
+    Box(
+        modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (selected) colors.accent else colors.container)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Txt(
+            label,
+            size = 15.sp,
+            weight = FontWeight.Medium,
+            color = if (selected) colors.onAccent else colors.onSurface,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun DiscoverTextLink(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Txt(
+            label,
+            size = 14.sp,
+            weight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) colors.onSurface else colors.onSurfaceVariant,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(3.dp))
+        Box(
+            Modifier
+                .width(16.dp)
+                .height(2.dp)
+                .background(if (selected) colors.accent else Color.Transparent, RoundedCornerShape(1.dp))
+        )
+    }
+}
+
+@Composable
+private fun ExploreBoardCard(
+    board: ExploreBoard,
+    onOpenBoard: (String, String) -> Unit,
+    onOpenThread: (ThreadItem) -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colors.container)
+            .clickable { onOpenBoard(board.name, board.url) }
+            .padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!board.icon.isNullOrBlank()) {
+                AsyncImage(
+                    model = board.icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                Txt(
+                    board.name,
+                    modifier = Modifier.fillMaxWidth(),
+                    size = 15.sp,
+                    weight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 1.25f
+                )
+            }
+        }
+        val stat = listOfNotNull(
+            board.threads.takeIf { it.isNotEmpty() }?.let { "主题 " + compactCount(it) },
+            board.posts.takeIf { it.isNotEmpty() }?.let { "帖子 " + compactCount(it) }
+        ).joinToString(" · ")
+        if (stat.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Txt(
+                stat,
+                modifier = Modifier.fillMaxWidth(),
+                size = 11.sp,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (board.lastTitle.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Txt(
+                board.lastTitle,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        if (board.lastUrl.isNotEmpty()) onOpenThread(exploreThreadOf(board.lastTitle, board.lastUrl))
+                    },
+                size = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 1.3f
+            )
+            if (board.lastMeta.isNotEmpty() || board.lastAuthor.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (board.lastMeta.isNotEmpty()) {
+                        Txt(
+                            board.lastMeta,
+                            size = 11.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    if (board.lastAuthor.isNotEmpty()) {
+                        if (board.lastMeta.isNotEmpty()) Spacer(Modifier.width(4.dp))
+                        Txt(
+                            board.lastAuthor,
+                            modifier = Modifier.weight(1f),
+                            size = 11.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+        if (board.children.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            board.children.forEach { child ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onOpenBoard(child.name, child.url) }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!child.icon.isNullOrBlank()) {
+                        AsyncImage(
+                            model = child.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Crop
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Txt(
+                            child.name,
+                            modifier = Modifier.fillMaxWidth(),
+                            size = 12.sp,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Txt(
+                            "子版块",
+                            modifier = Modifier.fillMaxWidth(),
+                            size = 10.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun compactCount(raw: String): String {
+    val n = raw.filter { it.isDigit() }.toLongOrNull() ?: return raw
+    return when {
+        n >= 100_000_000 -> trimOneDecimal(n / 100_000_000.0) + "亿"
+        n >= 10_000 -> trimOneDecimal(n / 10_000.0) + "万"
+        else -> n.toString()
+    }
+}
+
+private fun trimOneDecimal(value: Double): String {
+    val text = String.format(java.util.Locale.US, "%.1f", value)
+    return if (text.endsWith(".0")) text.dropLast(2) else text
+}
+
+private fun exploreThreadOf(
+    title: String,
+    url: String,
+    author: String = "",
+    board: String = "",
+    thumbs: List<String> = emptyList(),
+): ThreadItem {
+    val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
+        ?: Regex("[?&]tid=(\\d+)").find(url)?.groupValues?.get(1)
+        ?: ""
+    val threadUrl = if (tid.isNotEmpty()) SITE + "thread-" + tid + "-1-1.html" else url
+    return ThreadItem(
+        tid, title, threadUrl, board.ifBlank { null }, author, "", "", "", false, thumbs
+    )
+}
+
 /** 首页里的一块版块：动漫或游戏。没有数据时只在自己这一页显示加载，不盖住旁边的页 */
 @Composable
 private fun HomeBoardPage(
@@ -5327,6 +5926,7 @@ private fun ListPullIndicator(
     thresholdPx: Float,
     indicatorPx: Float,
     refreshing: Boolean,
+    topInset: Dp = LocalBarInset.current,
     modifier: Modifier = Modifier
 ) {
     val colors = CouiTheme.colorScheme
@@ -5341,7 +5941,7 @@ private fun ListPullIndicator(
     if (alpha <= 0f) return
     Box(
         modifier
-            .padding(top = LocalBarInset.current)
+            .padding(top = topInset)
             .offset { androidx.compose.ui.unit.IntOffset(0, (pullPx - indicatorPx).roundToInt()) }
             .graphicsLayer { this.alpha = alpha }
             .size(32.dp)
@@ -7879,7 +8479,7 @@ private fun ToggleRow(
 
 /** COUI 原生开关；尺寸、按压与拖动反馈由组件统一。 */
 @Composable
-private fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? = null) {
+internal fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? = null) {
     CouiNativeSwitch(
         checked = checked,
         onCheckedChange = onCheckedChange,
@@ -7951,7 +8551,7 @@ private fun ExchangePasswordRow(
 
 /** 眼睛图标：开着画瞳孔，闭着加一道斜杠。 */
 @Composable
-private fun EyeGlyph(open: Boolean, tint: Color) {
+internal fun EyeGlyph(open: Boolean, tint: Color) {
     Canvas(Modifier.size(18.dp)) {
         val w = size.width
         val h = size.height
@@ -9239,21 +9839,6 @@ private fun LoginPromptView(onLogin: () -> Unit) {
             Spacer(Modifier.height(18.dp))
             Pill("去登录", onLogin, primary = true)
         }
-    }
-}
-
-/** 顶栏/登录页用的对勾图标（COUI 图标集里没有 Check） */
-@Composable
-private fun IconCheck() {
-    val c = CouiTheme.colorScheme.onSurface
-    Canvas(Modifier.size(20.dp)) {
-        val w = size.width
-        val h = size.height
-        val p = androidx.compose.ui.graphics.Path()
-        p.moveTo(w * 0.12f, h * 0.52f)
-        p.lineTo(w * 0.40f, h * 0.80f)
-        p.lineTo(w * 0.88f, h * 0.22f)
-        drawPath(p, color = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f))
     }
 }
 

@@ -11,6 +11,100 @@ class SiteParseTest {
         javaClass.classLoader!!.getResourceAsStream(name)!!.readBytes().toString(Charsets.UTF_8)
 
     @Test
+    fun exploreHomeKeepsFeedsAndBoards() {
+        val html = """
+            <div id="an"><ul id="ancl"><li><span><a href="https://www.gamemale.com/thread-94802-1-1.html">【住在GM村】地图</a></span><em>(2026-6-22)</em></li></ul></div>
+            <div id="portal_block_736" class="block"><div class="blocktitle title"><span class="titletext"><a>今日之星</a></span></div>
+            <div class="dxb_bc"><div class="module"><ol><li><em>54</em><a href="https://www.gamemale.com/space-uid-1.html">Se7en</a></li></ol></div></div></div>
+            <div id="portal_block_741" class="block"><div class="blocktitle title"><span class="titletext"><a href="forum.php?mod=guide&view=newthread">最新主题</a></span></div>
+            <div class="dxb_bc"><ol><li><em>[<a href="/home.php?mod=space&uid=9">作者甲</a>]</em><b>[<a href="https://www.gamemale.com/forum-150-1.html">和谐动漫</a>]</b> <a href="https://www.gamemale.com/thread-201483-1-1.html" title="完整标题比可见文字长一些">可见标题</a></li></ol></div></div>
+            <div id="portal_block_740" class="block"><div class="blocktitle title"><span class="titletext">最新回复</span></div>
+            <div class="dxb_bc"><ol><li><em>[<a href="/home.php?mod=space&uid=8">作者乙</a>]</em><b>[<a href="https://www.gamemale.com/forum-152-1.html">和谐游戏</a>]</b> <a href="thread-200273-1-1.html" title="游戏帖">游戏帖</a></li></ol></div></div>
+            <div class="bm_h"><h2><a href="forum.php?gid=38">热门游戏</a></h2></div>
+            <div id="category_38" class="bm_c"><table class="fl_tb"><tr>
+            <td class="fl_g"><div class="fl_icn_g"><a href="https://www.gamemale.com/forum-45-1.html"><img src="https://img.gamemale.com/common/6c/common_45_icon.png" alt="上古卷轴V"></a></div>
+            <dl><dt><a href="https://www.gamemale.com/forum-45-1.html">上古卷轴V</a></dt>
+            <dd><em>主题: 5963</em>, <em>帖数: <span title="156400">15万</span></em></dd>
+            <dd><a href="https://www.gamemale.com/forum.php?mod=redirect&amp;tid=89068&amp;goto=lastpost#lastpost" class="xi2">最新一帖</a> <cite><span>昨天 12:59</span> <a>万俟</a></cite></dd>
+            <dd><strong>子版块&gt;&gt;</strong><a href="https://www.gamemale.com/forum-161-1.html"><img src="https://img.gamemale.com/common/bd/common_161_icon.png"><font>[上古卷轴V 重置版]</font></a></dd>
+            </dl></td></tr></table></div>
+            <div class="bm_h"><h2><a href="forum.php?gid=1">论坛办公处</a></h2></div>
+            <div id="category_1" class="bm_c"><table class="fl_tb"><tr>
+            <td class="fl_icn"><a href="https://www.gamemale.com/forum-2-1.html"><img src="https://img.gamemale.com/album/a.gif" alt="服务中心"></a></td>
+            <td><h2><a href="https://www.gamemale.com/forum-2-1.html">服务中心</a></h2>
+            <p>子版块</p><a href="https://www.gamemale.com/forum-128-1.html">[勋章公会]</a></td>
+            </tr></table></div>
+        """.trimIndent()
+        val home = Site.parseExploreHome(html)
+        assertEquals("【住在GM村】地图", home.notices.single().title)
+        assertEquals("2026-6-22", home.notices.single().date)
+        assertEquals(listOf("最新主题", "最新回复"), home.feeds.map { it.title })
+        val fresh = home.feeds[0].threads.single()
+        assertEquals("201483", fresh.tid)
+        assertEquals("完整标题比可见文字长一些", fresh.title)
+        assertEquals("作者甲", fresh.author)
+        assertEquals("和谐动漫", fresh.board)
+        assertEquals("https://www.gamemale.com/thread-201483-1-1.html", fresh.url)
+        assertEquals("热门游戏", home.groups[0].name)
+        val skyrim = home.groups[0].boards.single()
+        assertEquals("上古卷轴V", skyrim.name)
+        assertEquals("5963", skyrim.threads)
+        assertEquals("156400", skyrim.posts)
+        assertEquals("昨天", skyrim.lastMeta)
+        assertEquals("万俟", skyrim.lastAuthor)
+        assertEquals("最新一帖", skyrim.lastTitle)
+        assertEquals("https://www.gamemale.com/thread-89068-1-1.html", skyrim.lastUrl)
+        assertEquals("上古卷轴V 重置版", skyrim.children.single().name)
+        assertTrue(skyrim.children.single().icon!!.contains("common_161_icon"))
+        assertTrue(skyrim.icon!!.contains("common_45_icon"))
+        val office = home.groups[1].boards.single()
+        assertEquals("服务中心", office.name)
+        assertEquals("勋章公会", office.children.single().name)
+        assertEquals(
+            "https://www.gamemale.com/forum.php?mod=forumdisplay&fid=150&filter=dateline&orderby=dateline",
+            Site.boardListUrl(fresh.boardUrl)
+        )
+        val tabbed = """
+            <ul><li id="portal_block_741" class="a"><a href="forum.php?mod=guide&view=newthread">最新主题</a></li>
+            <li id="portal_block_740"><a href="forum.php?mod=guide&view=new">最新回复</a></li>
+            <li id="portal_block_781"><a>本月调查</a></li></ul>
+            <div id="portal_block_741_content"><ol><li><em>[<a href="/home.php?mod=space&uid=1">甲</a>]</em><b>[<a href="https://www.gamemale.com/forum-150-1.html">和谐动漫</a>]</b> <a href="https://www.gamemale.com/thread-9-1-1.html" title="页签里的帖子">页签里的帖子</a></li></ol></div>
+            <div id="portal_block_740_content"><ol><li><em>[<a href="/home.php?mod=space&uid=2">乙</a>]</em><b>[<a href="https://www.gamemale.com/forum-152-1.html">和谐游戏</a>]</b> <a href="thread-8-1-1.html" title="回复帖">回复帖</a></li></ol></div>
+            <div id="portal_block_781_content" style="display:none"><ol><li><em>[<a href="/home.php?mod=space&uid=3">丙</a>]</em><b>[<a href="https://www.gamemale.com/forum-60-1.html">五花八门</a>]</b> <a href="thread-7-1-1.html" title="调查帖">调查帖</a></li></ol></div>
+        """.trimIndent()
+        val fromTabs = Site.parseExploreHome(tabbed)
+        assertEquals(listOf("最新主题", "最新回复", "本月调查"), fromTabs.feeds.map { it.title })
+        assertEquals("页签里的帖子", fromTabs.feeds[0].threads.single().title)
+        assertEquals("9", fromTabs.feeds[0].threads.single().tid)
+    }
+
+    @Test
+    fun boardTimeBecomesShortRelative() {
+        val now = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 15, 12, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertEquals("3小时前", Site.shortBoardTime("2026-12-15 09:00", "2026-12-15 09:00", now))
+        assertEquals("昨天", Site.shortBoardTime("", "昨天 12:59", now))
+        assertEquals("2天前", Site.shortBoardTime("2026-12-13 12:00", "", now))
+    }
+
+    @Test
+    fun exploreHomeParsesDesktopIndexWhenSnapshotPresent() {
+        val f = java.io.File(System.getProperty("java.io.tmpdir"), "gm-forum.html")
+        org.junit.Assume.assumeTrue("没有本地首页快照", f.isFile && f.length() > 1000)
+        val home = Site.parseExploreHome(f.readText(Charsets.UTF_8))
+        println(home.feeds.joinToString { it.title + "=" + it.threads.size })
+        println(home.groups.joinToString { g -> g.name + ":" + g.boards.joinToString(",") { it.name } })
+        val children = home.groups.flatMap { g -> g.boards.flatMap { it.children.map { c -> it.name + ">" + c.name } } }
+        println(children.joinToString())
+        assertTrue(home.feeds.any { it.title == "最新主题" && it.threads.size >= 5 })
+        assertTrue(home.feeds.any { it.title == "最新回复" && it.threads.isNotEmpty() })
+        assertTrue(home.groups.any { it.boards.isNotEmpty() })
+        assertTrue(home.notices.isNotEmpty())
+    }
+
+    @Test
     fun forumIndexParses() {
         val forums = Site.parseForums(load("index.html"))
         println("forums=${forums.size} first=${forums.firstOrNull()}")
