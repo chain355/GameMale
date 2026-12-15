@@ -21,9 +21,10 @@ const val GAME_URL =
 /** 电脑版论坛首页。底栏「首页」用它做探索版刷帖，不替换动漫/游戏。 */
 const val EXPLORE_URL = SITE + "forum.php?mobile=no"
 
-/** 首页 Pager 下标：0 动漫、1 游戏、2 发现、3 收藏、4 浏览记录。 */
-const val EXPLORE_TAB = 2
-const val ROOT_TAB_COUNT = 5
+/** 首页 Pager 下标：0 关注、1 发现、2 收藏、3 浏览记录。动漫/游戏并入关注。 */
+const val FOLLOW_TAB = 0
+const val EXPLORE_TAB = 1
+const val ROOT_TAB_COUNT = 4
 
 data class ForumItem(val name: String, val url: String, val icon: String?, val desc: String)
 
@@ -433,6 +434,15 @@ object Site {
     fun boardListUrl(raw: String): String {
         val fid = forumFid(raw) ?: return raw
         return SITE + "forum.php?mod=forumdisplay&fid=" + fid + "&filter=dateline&orderby=dateline"
+    }
+
+    /** 版块列表排序：false 按发布时间，true 按回复时间。保留 typeid / mobile 等其它参数。 */
+    fun reorderBoardUrl(raw: String, byReply: Boolean): String {
+        if (!raw.contains("mod=forumdisplay")) return raw
+        val sort = if (byReply) "lastpost" else "dateline"
+        return raw
+            .replace(Regex("filter=[^&]*"), "filter=$sort")
+            .replace(Regex("orderby=[^&]*"), "orderby=$sort")
     }
 
     private fun forumFid(url: String): String? =

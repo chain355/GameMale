@@ -23,6 +23,13 @@ class HomeViewModel : ViewModel() {
     var animeUrl by mutableStateOf(ANIME_URL)
     var gameUrl by mutableStateOf(GAME_URL)
 
+    /** 关注列表与当前选中的关注项。动漫/游戏是默认关注，仍走各自缓存。 */
+    var follows by mutableStateOf<List<FollowStore.Entry>>(emptyList())
+    var followIndex by mutableIntStateOf(0)
+    /** 非动漫/游戏关注项的列表缓存与地址。 */
+    var followPage by mutableStateOf<ForumPage?>(null)
+    var followUrl by mutableStateOf("")
+
     /** 冷启动后还没进过「和谐游戏」：第一次切过去要联网刷新。 */
     var gameFirstSwitchPending: Boolean = true
 
@@ -71,12 +78,17 @@ class HomeViewModel : ViewModel() {
                 gameUrl = url
                 gameFirstSwitchPending = false
             }
+            else -> {
+                followPage = page
+                followUrl = url
+            }
         }
     }
 
     fun boardOf(url: String): ForumPage? = when {
         url.contains("fid=150") -> animePage
         url.contains("fid=152") -> gamePage
+        url == followUrl -> followPage
         else -> null
     }
 }

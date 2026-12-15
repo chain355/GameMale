@@ -31,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
@@ -97,6 +101,15 @@ internal fun LoginDialog(
     onUseForm: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
+    val darkMode = CouiTheme.isDark
+    val view = LocalView.current
+    // Dialog 是独立窗口，深色模式时把状态栏图标切成浅色，否则黑图标压在同色背景上看不清
+    DisposableEffect(view, darkMode) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.isAppearanceLightStatusBars = !darkMode
+        onDispose { }
+    }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
@@ -124,7 +137,7 @@ internal fun LoginDialog(
                     onBack = onClose,
                     actionLabel = "表单登录",
                     onAction = onUseForm,
-                    trailing = { CouiCircleSlotButton(onClick = onDone) { IconCheck() } },
+                    done = onDone,
                 )
             }
         }
@@ -344,10 +357,15 @@ private fun NativeLoginPage(
                     }
                     if (ui.hasSeccode) {
                         Spacer(Modifier.height(8.dp))
-                        Txt("验证码", size = 12.sp, color = colors.onSurfaceVariant)
+                        Txt(
+                            "验证码",
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            size = 12.sp,
+                            color = colors.onSurfaceVariant
+                        )
                         Spacer(Modifier.height(8.dp))
                         Row(
-                            Modifier.padding(horizontal = 12.dp),
+                            Modifier.padding(horizontal = 16.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val bytes = ui.seccode
@@ -387,7 +405,7 @@ private fun NativeLoginPage(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Txt("保持登录", size = 15.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
@@ -452,7 +470,7 @@ private fun LoginTopBar(
     onBack: () -> Unit,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
+    done: (() -> Unit)? = null,
 ) {
     val colors = CouiTheme.colorScheme
     val dark = CouiTheme.isDark
@@ -478,7 +496,9 @@ private fun LoginTopBar(
                         Txt(actionLabel, size = 13.sp, weight = FontWeight.Medium, color = colors.onSurface)
                     }
                 }
-                trailing?.invoke()
+                if (done != null) {
+                    CouiTopAppBarButton(onClick = done) { IconCheck() }
+                }
             }
         )
     } else {
@@ -506,7 +526,9 @@ private fun LoginTopBar(
                     color = colors.onSurface
                 )
                 if (actionLabel != null && onAction != null) HeaderTextBtn(actionLabel, onAction)
-                trailing?.invoke()
+                if (done != null) {
+                    CouiCircleSlotButton(onClick = done, backdrop = backdrop, blurPx = 0f) { IconCheck() }
+                }
             }
         }
     }
@@ -532,7 +554,7 @@ private fun LoginQuestionPicker(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .clickable { anchor.open { open = true } }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Txt("安全提问", size = 12.sp, color = colors.onSurfaceVariant)

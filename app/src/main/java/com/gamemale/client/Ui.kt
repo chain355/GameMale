@@ -1596,10 +1596,18 @@ fun AppUi(
     gamePage: ForumPage? = null,
     animeUrl: String = ANIME_URL,
     gameUrl: String = GAME_URL,
+    followPage: ForumPage? = null,
+    followUrl: String = "",
     exploreHome: ExploreHome? = null,
     exploreFeed: Int = 0,
     onExploreFeed: (Int) -> Unit = {},
-    onOpenBoard: (String, String) -> Unit = { _, _ -> },
+    onOpenBoard: (String, String, String) -> Unit = { _, _, _ -> },
+    follows: List<FollowStore.Entry> = emptyList(),
+    followIndex: Int = 0,
+    onFollowSelect: (Int) -> Unit = {},
+    followedKeys: Set<String> = emptySet(),
+    onToggleFollow: (String, String, String, String) -> Unit = { _, _, _, _ -> },
+    onFollowSort: (Boolean) -> Unit = {},
     onRootTab: (Int) -> Unit = {},
     onMarkAllRead: (Int) -> Unit = {},
     homeJump: Int = -1,
@@ -1688,6 +1696,7 @@ fun AppUi(
     val attachListState = rememberLazyListState()
     val animeListState = rememberLazyListState()
     val gameListState = rememberLazyListState()
+    val followListState = rememberLazyListState()
     val exploreListState = rememberLazyListState()
     // 发现页现在有多条列表在横划切换，顶栏回顶要用当前停住的那条
     var exploreActiveList by remember { mutableStateOf(exploreListState) }
@@ -1818,10 +1827,9 @@ fun AppUi(
         val navRelay = remember { CouiHomeNavRelay() }
         val navListState: (Int) -> androidx.compose.foundation.lazy.LazyListState = { idx ->
             when (idx) {
-                0 -> animeListState
-                1 -> gameListState
+                FOLLOW_TAB -> followListState
                 EXPLORE_TAB -> exploreActiveList
-                3 -> watchListState
+                2 -> watchListState
                 else -> historyListState
             }
         }
@@ -1831,7 +1839,7 @@ fun AppUi(
             if (idx != settled) {
                 navTapIndex = idx
                 navTapAt = now
-            } else if (idx <= 1 || idx == EXPLORE_TAB) {
+            } else if (idx <= EXPLORE_TAB) {
                 val st = navListState(idx)
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (navTapIndex == idx && now - navTapAt <= 300L) {
@@ -1847,11 +1855,11 @@ fun AppUi(
                 val st = navListState(idx)
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (!atTop) scope.launch { st.animateScrollToItem(0) }
-                if (idx == 4) onOpenHistoryTab()
+                if (idx == 3) onOpenHistoryTab()
             }
         }
         val handleLongPress: (Int) -> Unit = { idx ->
-            if (idx <= 1 || idx == EXPLORE_TAB) {
+            if (idx <= EXPLORE_TAB) {
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                 onMarkAllRead(idx)
             }
@@ -1871,8 +1879,7 @@ fun AppUi(
         ) {
             if (contentBackdrop != null && floatingChromeAllowed()) {
                 val items = listOf(
-                    CouiNavigationItem("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
-                    CouiNavigationItem("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
+                    CouiNavigationItem("关注", CouiIcons.Outlined.Favorite, CouiIcons.Filled.Favorite),
                     CouiNavigationItem("发现", HomeVector, HomeVector),
                     CouiNavigationItem("收藏", StarVector, StarVector),
                     CouiNavigationItem("记录", HistoryVector, HistoryVector),
@@ -1906,7 +1913,7 @@ fun AppUi(
                         onSelection = { idx ->
                             val tracked = navRelay.tracking
                             val isLong = navRelay.onNativeSelection(android.os.SystemClock.uptimeMillis(), idx) &&
-                                (idx <= 1 || idx == EXPLORE_TAB)
+                                (idx <= EXPLORE_TAB)
                             Diag.log("nav", "native selection idx=" + idx + " tracked=" + tracked +
                                 " moved=" + navRelay.moved + " long=" + isLong)
                             when {
@@ -1924,8 +1931,7 @@ fun AppUi(
                 val selectedColor = (if (navDark) Color.White else Color.Black).copy(alpha = 230f / 255f)
                 val idleColor = colors.onSurface.copy(alpha = 0.52f)
                 val navItems = listOf(
-                    Triple("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
-                    Triple("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
+                    Triple("关注", CouiIcons.Outlined.Favorite, CouiIcons.Filled.Favorite),
                     Triple("发现", HomeVector, HomeVector),
                     Triple("收藏", StarVector, StarVector),
                     Triple("记录", HistoryVector, HistoryVector),
@@ -2062,10 +2068,9 @@ fun AppUi(
                 }
                 val title = when (page) {
                     AppRoute.Home -> when (rootPager.currentPage) {
-                        0 -> "和谐动漫"
-                        1 -> "和谐游戏"
+                        FOLLOW_TAB -> "关注"
                         EXPLORE_TAB -> "发现"
-                        3 -> if (watchSelecting) "已选择 " + watchSelectionCount + " 项" else "收藏"
+                        2 -> if (watchSelecting) "已选择 " + watchSelectionCount + " 项" else "收藏"
                         else -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
                     }
                     AppRoute.Settings -> "设置"
@@ -2167,92 +2172,48 @@ fun AppUi(
                                 ) { page ->
                                     when (page) {
                                         0 -> {
-                                            val ui = statusOf(animeUrl)
-                                            HomeBoardPage(
-                                            markBounds = rootPager.currentPage == 0,
-                                            page = animePage,
-                                            url = animeUrl,
-                                            listState = animeListState,
-                                            loading = ui.loading,
-                                            refreshing = ui.refreshing,
-                                            error = ui.error,
-                                            needLogin = ui.needLogin,
-                                            needUpgrade = ui.needUpgrade,
-                                            onOpenThread = onOpenThread,
-                                            onLoad = onLoad,
-                                            onImage = onImage,
-                                            onRefresh = onRefresh,
-                                            onThumbNeeded = onThumbNeeded,
-                                            onRetry = onRetry,
-                                            onDump = onDump,
-                                            onLogin = onLogin,
-                                            onOpenSite = onOpenSite,
-                                            blocked = blockedWords,
-                                            watch = watchWords,
-                                            readTids = readTids
-                                        )
+                                            val followEntry = follows.getOrNull(followIndex)
+                                            val followBoardUrl = when {
+                                                followEntry == null -> animeUrl
+                                                followEntry.url.contains("fid=150") -> animeUrl
+                                                followEntry.url.contains("fid=152") -> gameUrl
+                                                else -> followEntry.url
+                                            }
+                                            val followBoardPage = when {
+                                                followEntry == null -> animePage
+                                                followEntry.url.contains("fid=150") -> animePage
+                                                followEntry.url.contains("fid=152") -> gamePage
+                                                else -> followPage
+                                            }
+                                            val ui = statusOf(followBoardUrl)
+                                            FollowHomePage(
+                                                follows = follows,
+                                                followIndex = followIndex,
+                                                onSelect = onFollowSelect,
+                                                page = followBoardPage,
+                                                url = followBoardUrl,
+                                                listState = followListState,
+                                                loading = ui.loading,
+                                                refreshing = ui.refreshing,
+                                                error = ui.error,
+                                                needLogin = ui.needLogin,
+                                                needUpgrade = ui.needUpgrade,
+                                                onOpenThread = onOpenThread,
+                                                onLoad = onLoad,
+                                                onImage = onImage,
+                                                onRefresh = onRefresh,
+                                                onThumbNeeded = onThumbNeeded,
+                                                onRetry = onRetry,
+                                                onDump = onDump,
+                                                onLogin = onLogin,
+                                                onOpenSite = onOpenSite,
+                                                blocked = blockedWords,
+                                                watch = watchWords,
+                                                readTids = readTids,
+                                                markBounds = rootPager.currentPage == 0
+                                            )
                                         }
                                         1 -> {
-                                            val ui = statusOf(gameUrl)
-                                            HomeBoardPage(
-                                            markBounds = rootPager.currentPage == 1,
-                                            page = gamePage,
-                                            url = gameUrl,
-                                            listState = gameListState,
-                                            loading = ui.loading,
-                                            refreshing = ui.refreshing,
-                                            error = ui.error,
-                                            needLogin = ui.needLogin,
-                                            needUpgrade = ui.needUpgrade,
-                                            onOpenThread = onOpenThread,
-                                            onLoad = onLoad,
-                                            onImage = onImage,
-                                            onRefresh = onRefresh,
-                                            onThumbNeeded = onThumbNeeded,
-                                            onRetry = onRetry,
-                                            onDump = onDump,
-                                            onLogin = onLogin,
-                                            onOpenSite = onOpenSite,
-                                            blocked = blockedWords,
-                                            watch = watchWords,
-                                            readTids = readTids
-                                        )
-                                        }
-                                        3 -> HistoryView(
-                                            watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts) },
-                                            watchListState, onOpenWatch, onClearWatch,
-                                            blocked = blockedWords,
-                                            watch = watchWords,
-                                            exitSignal = historyExitSignal,
-                                            selectAllSignal = selectAllSignal,
-                                            clearSelectionSignal = clearSelectionSignal,
-                                            onSelectionCount = onWatchSelectionCount,
-                                            onSelectionMode = onWatchSelecting,
-                                            onDeleteSelected = onDeleteWatch,
-                                            emptyText = "还没有收藏",
-                                            deleteText = "移除",
-                                            markBounds = rootPager.currentPage == 3,
-                                            backdrop = if (blurBg) chromeBackdrop else null,
-                                            blur = blurBg
-                                        )
-                                        4 -> HistoryView(
-                                            history, historyListState, onOpenHistory, onClearHistory,
-                                            blocked = blockedWords,
-                                            watch = watchWords,
-                                            // 浏览记录是「看过什么」的账本，不再被屏蔽词隐藏；
-                                            // 否则刚打开过的帖子会静默消失，看起来像没记录。
-                                            applyBlocked = false,
-                                            exitSignal = historyExitSignal,
-                                            selectAllSignal = selectAllSignal,
-                                            clearSelectionSignal = clearSelectionSignal,
-                                            onSelectionCount = onHistorySelectionCount,
-                                            onSelectionMode = onHistorySelecting,
-                                            onDeleteSelected = onDeleteHistory,
-                                            markBounds = rootPager.currentPage == 4,
-                                            backdrop = if (blurBg) chromeBackdrop else null,
-                                            blur = blurBg
-                                        )
-                                        2 -> {
                                             val ui = statusOf(EXPLORE_URL)
                                             ExploreHomePage(
                                                 home = exploreHome,
@@ -2277,6 +2238,40 @@ fun AppUi(
                                                 onActiveList = { exploreActiveList = it }
                                             )
                                         }
+                                        2 -> HistoryView(
+                                            watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts) },
+                                            watchListState, onOpenWatch, onClearWatch,
+                                            blocked = blockedWords,
+                                            watch = watchWords,
+                                            exitSignal = historyExitSignal,
+                                            selectAllSignal = selectAllSignal,
+                                            clearSelectionSignal = clearSelectionSignal,
+                                            onSelectionCount = onWatchSelectionCount,
+                                            onSelectionMode = onWatchSelecting,
+                                            onDeleteSelected = onDeleteWatch,
+                                            emptyText = "还没有收藏",
+                                            deleteText = "移除",
+                                            markBounds = rootPager.currentPage == 2,
+                                            backdrop = if (blurBg) chromeBackdrop else null,
+                                            blur = blurBg
+                                        )
+                                        3 -> HistoryView(
+                                            history, historyListState, onOpenHistory, onClearHistory,
+                                            blocked = blockedWords,
+                                            watch = watchWords,
+                                            // 浏览记录是「看过什么」的账本，不再被屏蔽词隐藏；
+                                            // 否则刚打开过的帖子会静默消失，看起来像没记录。
+                                            applyBlocked = false,
+                                            exitSignal = historyExitSignal,
+                                            selectAllSignal = selectAllSignal,
+                                            clearSelectionSignal = clearSelectionSignal,
+                                            onSelectionCount = onHistorySelectionCount,
+                                            onSelectionMode = onHistorySelecting,
+                                            onDeleteSelected = onDeleteHistory,
+                                            markBounds = rootPager.currentPage == 3,
+                                            backdrop = if (blurBg) chromeBackdrop else null,
+                                            blur = blurBg
+                                        )
                                     }
                                 }
                                 }
@@ -2320,10 +2315,10 @@ fun AppUi(
                                         },
                                         onBack = onBack
                                     )
-                                    else -> ForumView(
-                                        forumPage, ui.loading, onOpenThread, onLoad, currentUrl, onImage, forumListState,
-                                        ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
-                                        blocked = blockedWords, watch = watchWords, readTids = readTids
+                                    else -> ForumDetail(
+                                        forum, forumPage, ui, onOpenThread, onLoad, currentUrl, onImage, forumListState,
+                                        onRefresh, onThumbNeeded, blockedWords, watchWords, readTids,
+                                        followedKeys, onToggleFollow, onFollowSort
                                     )
                                 }
                                 }
@@ -2943,7 +2938,7 @@ private fun Modifier.couiHomeNavObserver(
                         withTimeoutOrNull(56) { awaitPointerEvent(PointerEventPass.Initial) }
                         if (relay.tracking && relay.nativeSerial == serial && !wasMoved) {
                             val idx = current.invoke()
-                            if (elapsed >= relay.longPressTimeout && (idx <= 1 || idx == EXPLORE_TAB)) {
+                            if (elapsed >= relay.longPressTimeout && idx <= EXPLORE_TAB) {
                                 Diag.log("nav", "observer fallback long idx=" + idx)
                                 longPress.invoke(idx)
                             } else if (elapsed < relay.longPressTimeout) {
@@ -5096,6 +5091,301 @@ private val discoverHot = listOf(
     "本月调查" to "调查",
 )
 
+/** 关注：≤3 个用分段选择器；>3 个把标题换成次级按钮 + 下拉菜单切换。 */
+@Composable
+private fun FollowHomePage(
+    follows: List<FollowStore.Entry>,
+    followIndex: Int,
+    onSelect: (Int) -> Unit,
+    page: ForumPage?,
+    url: String,
+    listState: LazyListState,
+    loading: Boolean,
+    refreshing: Boolean,
+    error: String?,
+    needLogin: Boolean,
+    needUpgrade: Boolean,
+    onOpenThread: (ThreadItem) -> Unit,
+    onLoad: (String, NavArrival) -> Unit,
+    onImage: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onThumbNeeded: (ThreadItem) -> Unit,
+    onRetry: () -> Unit,
+    onDump: () -> Unit,
+    onLogin: () -> Unit,
+    onOpenSite: () -> Unit,
+    blocked: List<String>,
+    watch: List<String>,
+    readTids: Set<Long>,
+    markBounds: Boolean,
+) {
+    Column(Modifier.fillMaxSize()) {
+        if (follows.size > 3) {
+            FollowMenuBar(follows, followIndex, onSelect)
+        } else if (follows.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = LocalBarInset.current)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                SegmentedControl(
+                    modifier = Modifier.fillMaxWidth(),
+                    labels = follows.map { it.name },
+                    selectedIndex = followIndex.coerceIn(0, follows.size - 1),
+                    onSelected = onSelect,
+                    dark = CouiTheme.isDark,
+                )
+            }
+        }
+        HomeBoardPage(
+            page = page,
+            url = url,
+            listState = listState,
+            loading = loading,
+            refreshing = refreshing,
+            error = error,
+            needLogin = needLogin,
+            needUpgrade = needUpgrade,
+            onOpenThread = onOpenThread,
+            onLoad = onLoad,
+            onImage = onImage,
+            onRefresh = onRefresh,
+            onThumbNeeded = onThumbNeeded,
+            onRetry = onRetry,
+            onDump = onDump,
+            onLogin = onLogin,
+            onOpenSite = onOpenSite,
+            blocked = blocked,
+            watch = watch,
+            readTids = readTids,
+            markBounds = markBounds,
+            topInset = if (follows.size > 3) 12.dp else if (follows.isEmpty()) LocalBarInset.current else 4.dp,
+        )
+    }
+}
+
+@Composable
+private fun FollowMenuBar(
+    follows: List<FollowStore.Entry>,
+    followIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = CouiTheme.isDark
+    var open by remember { mutableStateOf(false) }
+    val anchor = rememberCouiMenuAnchor()
+    val current = follows.getOrNull(followIndex)
+    val buttonColors = CouiButtonDefaults.secondaryColors(dark)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = LocalBarInset.current)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        CouiButton(
+            modifier = Modifier.couiMenuAnchor(anchor),
+            onClick = { anchor.open { open = true } },
+            backdrop = null,
+            dark = dark,
+            style = CouiButtonStyle.Secondary,
+            themeTint = colors.accent,
+            colors = buttonColors
+        ) {
+            CouiText(
+                text = current?.name ?: "关注",
+                kind = CouiTextKind.Button,
+                color = buttonColors.content,
+                maxLines = 1,
+            )
+            Spacer(Modifier.width(6.dp))
+            IconImg(CouiIcons.Filled.Popup, 16.dp, buttonColors.content)
+        }
+        CouiMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            items = follows.mapIndexed { i, e -> CouiMenuItem(value = i, text = e.name) },
+            onItemClick = { picked ->
+                open = false
+                val idx = picked.value
+                if (idx in follows.indices) onSelect(idx)
+            },
+            anchor = anchor,
+            offset = DpOffset(0.dp, 8.dp)
+        )
+    }
+}
+
+/** 版块详情：顶部头像 + 名称 + 帖子数 + 关注按钮 + 细分标签 + 排序菜单，下面接列表。 */
+@Composable
+private fun ForumDetail(
+    forum: AppRoute.Forum,
+    page: ForumPage?,
+    ui: PageUi,
+    onOpenThread: (ThreadItem) -> Unit,
+    onLoad: (String, NavArrival) -> Unit,
+    currentUrl: String,
+    onImage: (String) -> Unit,
+    listState: LazyListState,
+    onRefresh: () -> Unit,
+    onThumbNeeded: (ThreadItem) -> Unit,
+    blocked: List<String>,
+    watch: List<String>,
+    readTids: Set<Long>,
+    followedKeys: Set<String>,
+    onToggleFollow: (String, String, String, String) -> Unit,
+    onFollowSort: (Boolean) -> Unit,
+) {
+    val isSearch = forum.url.contains("search.php")
+    Column(Modifier.fillMaxSize()) {
+        if (!isSearch) {
+            BoardDetailHeader(
+                name = forum.title,
+                icon = forum.icon,
+                boardUrl = forum.url,
+                count = page?.threads?.size ?: 0,
+                cats = page?.cats ?: emptyList(),
+                followedKeys = followedKeys,
+                onToggleFollow = onToggleFollow,
+                onSort = onFollowSort,
+            )
+        }
+        ForumView(
+            page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
+            ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
+            blocked = blocked, watch = watch, readTids = readTids,
+            topInset = if (isSearch) LocalBarInset.current else 4.dp
+        )
+    }
+}
+
+@Composable
+private fun BoardDetailHeader(
+    name: String,
+    icon: String,
+    boardUrl: String,
+    count: Int,
+    cats: List<CatTab>,
+    followedKeys: Set<String>,
+    onToggleFollow: (String, String, String, String) -> Unit,
+    onSort: (Boolean) -> Unit,
+) {
+    val followed = followedKeys.contains(boardUrl)
+    val colors = CouiTheme.colorScheme
+    val dark = CouiTheme.isDark
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = LocalBarInset.current)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (icon.isNotBlank()) {
+                AsyncImage(
+                    model = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(colors.container),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Txt(name.take(1), size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface)
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Txt(name, size = 17.sp, weight = FontWeight.Bold, color = colors.onSurface, maxLines = 1)
+                Txt("$count 个主题", size = 12.sp, color = colors.onSurfaceVariant)
+            }
+            FollowToggleButton(followed) { onToggleFollow(name, boardUrl, icon, "board") }
+            Spacer(Modifier.width(8.dp))
+            ForumSortButton(onSort)
+        }
+        if (cats.isNotEmpty()) {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                cats.forEach { cat ->
+                    CouiButton(
+                        onClick = { onToggleFollow(cat.label, cat.url, "", "tag") },
+                        backdrop = null,
+                        dark = dark,
+                        style = CouiButtonStyle.Secondary,
+                        themeTint = colors.accent,
+                        colors = CouiButtonDefaults.secondaryColors(dark)
+                    ) {
+                        CouiText(text = cat.label, kind = CouiTextKind.Button, color = colors.onSurface, maxLines = 1)
+                        Spacer(Modifier.width(4.dp))
+                        IconImg(CouiIcons.Filled.Add, 14.dp, colors.onSurface)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowToggleButton(followed: Boolean, onToggle: () -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val dark = CouiTheme.isDark
+    val btnColors = CouiButtonDefaults.secondaryColors(dark)
+    CouiButton(
+        onClick = onToggle,
+        backdrop = null,
+        dark = dark,
+        style = CouiButtonStyle.Secondary,
+        themeTint = colors.accent,
+        colors = btnColors
+    ) {
+        CouiText(
+            text = if (followed) "已关注" else "关注",
+            kind = CouiTextKind.Button,
+            color = btnColors.content,
+        )
+    }
+}
+
+@Composable
+private fun ForumSortButton(onSort: (Boolean) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val dark = CouiTheme.isDark
+    var open by remember { mutableStateOf(false) }
+    val anchor = rememberCouiMenuAnchor()
+    val btnColors = CouiButtonDefaults.secondaryColors(dark)
+    CouiButton(
+        modifier = Modifier.couiMenuAnchor(anchor),
+        onClick = { anchor.open { open = true } },
+        backdrop = null,
+        dark = dark,
+        style = CouiButtonStyle.Secondary,
+        themeTint = colors.accent,
+        colors = btnColors
+    ) {
+        CouiText(text = "排序", kind = CouiTextKind.Button, color = btnColors.content)
+        Spacer(Modifier.width(4.dp))
+        IconImg(CouiIcons.Filled.More, 16.dp, btnColors.content)
+    }
+    CouiMenu(
+        expanded = open,
+        onDismissRequest = { open = false },
+        items = listOf(
+            CouiMenuItem(value = false, text = "按发布时间排序"),
+            CouiMenuItem(value = true, text = "按回复时间排序"),
+        ),
+        onItemClick = { picked ->
+            open = false
+            onSort(picked.value)
+        },
+        anchor = anchor,
+        offset = DpOffset(0.dp, 8.dp)
+    )
+}
+
 /** 发现：顶部三段（最新/热门/版块）用 COUI 分段选择器，组内子页用 chip，整组列表可横划切换。 */
 @Composable
 private fun ExploreHomePage(
@@ -5108,7 +5398,7 @@ private fun ExploreHomePage(
     error: String?,
     needLogin: Boolean,
     onOpenThread: (ThreadItem) -> Unit,
-    onOpenBoard: (String, String) -> Unit,
+    onOpenBoard: (String, String, String) -> Unit,
     onImage: (String) -> Unit,
     onThumbNeeded: (ThreadItem) -> Unit,
     onRetry: () -> Unit,
@@ -5316,7 +5606,7 @@ private fun DiscoverThreadList(
     rawEmpty: Boolean?,
     state: LazyListState,
     onOpenThread: (ThreadItem) -> Unit,
-    onOpenBoard: (String, String) -> Unit,
+    onOpenBoard: (String, String, String) -> Unit,
     onImage: (String) -> Unit,
     onThumbNeeded: (ThreadItem) -> Unit,
     watch: List<String>,
@@ -5384,7 +5674,7 @@ private fun DiscoverThreadList(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl)
+                                        if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl, "")
                                     }
                                     .padding(end = 8.dp),
                                 size = 12.sp,
@@ -5411,7 +5701,7 @@ private fun DiscoverThreadList(
 private fun DiscoverBoardsPane(
     home: ExploreHome,
     gridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
-    onOpenBoard: (String, String) -> Unit,
+    onOpenBoard: (String, String, String) -> Unit,
     onOpenThread: (ThreadItem) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
@@ -5630,7 +5920,7 @@ private fun DiscoverTextLink(
 @Composable
 private fun ExploreBoardCard(
     board: ExploreBoard,
-    onOpenBoard: (String, String) -> Unit,
+    onOpenBoard: (String, String, String) -> Unit,
     onOpenThread: (ThreadItem) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
@@ -5639,7 +5929,7 @@ private fun ExploreBoardCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
             .background(colors.container)
-            .clickable { onOpenBoard(board.name, board.url) }
+            .clickable { onOpenBoard(board.name, board.url, board.icon.orEmpty()) }
             .padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5728,7 +6018,7 @@ private fun ExploreBoardCard(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable { onOpenBoard(child.name, child.url) }
+                        .clickable { onOpenBoard(child.name, child.url, child.icon.orEmpty()) }
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -5817,7 +6107,8 @@ private fun HomeBoardPage(
     blocked: List<String> = emptyList(),
     watch: List<String> = emptyList(),
     readTids: Set<Long> = emptySet(),
-    markBounds: Boolean = true
+    markBounds: Boolean = true,
+    topInset: Dp = LocalBarInset.current
 ) {
     when {
         error != null -> ErrorView(error, onRetry, onDump, onLogin)
@@ -5828,7 +6119,7 @@ private fun HomeBoardPage(
             page, loading, onOpenThread, onLoad, url, onImage, listState,
             refreshing || loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
-            markBounds = markBounds
+            markBounds = markBounds, topInset = topInset
         )
     }
 }
@@ -5849,7 +6140,8 @@ private fun ForumView(
     blocked: List<String> = emptyList(),
     watch: List<String> = emptyList(),
     readTids: Set<Long> = emptySet(),
-    markBounds: Boolean = true
+    markBounds: Boolean = true,
+    topInset: Dp = LocalBarInset.current
 ) {
     val colors = CouiTheme.colorScheme
     val density = LocalDensity.current
@@ -5960,7 +6252,7 @@ private fun ForumView(
                 .background(colors.background)
                 .nestedScroll(connection),
             state = listState,
-            contentPadding = PaddingValues(start = 12.dp, top = 12.dp + LocalBarInset.current, end = 12.dp, bottom = 110.dp),
+            contentPadding = PaddingValues(start = 12.dp, top = 12.dp + topInset, end = 12.dp, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val list = (page?.threads ?: emptyList())

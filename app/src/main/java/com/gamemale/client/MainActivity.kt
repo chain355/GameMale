@@ -135,6 +135,18 @@ class MainActivity : ComponentActivity() {
     private var gameFirstSwitchPending: Boolean
         get() = homeVm.gameFirstSwitchPending
         set(value) { homeVm.gameFirstSwitchPending = value }
+    private var follows: List<FollowStore.Entry>
+        get() = homeVm.follows
+        set(value) { homeVm.follows = value }
+    private var followIndex: Int
+        get() = homeVm.followIndex
+        set(value) { homeVm.followIndex = value }
+    private var followPage: ForumPage?
+        get() = homeVm.followPage
+        set(value) { homeVm.followPage = value }
+    private var followUrl: String
+        get() = homeVm.followUrl
+        set(value) { homeVm.followUrl = value }
     private var exploreHome: ExploreHome?
         get() = homeVm.exploreHome
         set(value) { homeVm.exploreHome = value }
@@ -365,6 +377,7 @@ class MainActivity : ComponentActivity() {
         currentAccountId = Accounts.currentId(this)
         history = HistoryStore.load(this)
         attachments = AttachmentStore.load(this)
+        follows = FollowStore.load(this)
         Diag.log("history", "启动载入 " + history.size + " 条")
 
         val prefs = getSharedPreferences("gm", MODE_PRIVATE)
@@ -771,20 +784,28 @@ class MainActivity : ComponentActivity() {
                     gamePage = gamePage,
                     animeUrl = animeUrl,
                     gameUrl = gameUrl,
+                    followPage = followPage,
+                    followUrl = followUrl,
+                    follows = follows,
+                    followIndex = followIndex,
+                    onFollowSelect = { selectFollow(it) },
+                    followedKeys = follows.map { it.url }.toSet(),
+                    onToggleFollow = { name, url, icon, kind -> toggleFollow(name, url, icon, kind) },
+                    onFollowSort = { byReply -> sortForum(byReply) },
                     exploreHome = exploreHome,
                     exploreFeed = exploreFeed,
                     onExploreFeed = {
                         exploreFeed = it
                         if (it >= 0) prefetchExplore()
                     },
-                    onOpenBoard = { name, url ->
+                    onOpenBoard = { name, url, icon ->
                         // 版块入口的地址是网页里的相对/绝对链接，取 fid 失败时宁可提示也不要压一条空路由
                         val target = runCatching { Site.boardListUrl(url) }.getOrDefault("")
                         if (target.isBlank()) {
                             Diag.log("explore", "版块地址解析失败 name=" + name + " url=" + url)
                             toast("这个版块暂时打不开，换个入口试试")
                         } else {
-                            runCatching { openQuick(target, name) }.onFailure { e ->
+                            runCatching { openQuick(target, name, icon) }.onFailure { e ->
                                 Diag.log("explore", "打开版块异常 name=" + name + " url=" + target + " err=" + e)
                                 toast("打开版块失败：" + (e.message ?: e.javaClass.simpleName))
                             }
@@ -984,8 +1005,29 @@ class MainActivity : ComponentActivity() {
         editPage(url) { PageUi(needLogin = login, needUpgrade = upgrade) }
     }
 
+    /** 当前选中的关注项地址（动漫/游戏走各自地址，其余走 followUrl）。 */
+    private fun currentFollowUrl(): String {
+        val e = follows.getOrNull(followIndex) ?: return animeUrl
+        return when {
+            e.url.contains("fid=150") -> animeUrl
+            e.url.contains("fid=152") -> gameUrl
+            else -> e.url
+        }
+    }
+
+    /** 当前关注项的列表页。 */
+    private fun currentFollowPage(): ForumPage? = when {
+        currentFollowUrl().contains("fid=150") -> animePage
+        currentFollowUrl().contains("fid=152") -> gamePage
+        else -> followPage
+    }
+
     /** 冷启动拉论坛目录失败时，文案落到当前首页板块，不另造一个全局错误。 */
-    private fun homeBoardUrl(): String = if (homeTab == 1) gameUrl else animeUrl
+    private fun homeBoardUrl(): String = when (homeTab) {
+        FOLLOW_TAB -> currentFollowUrl()
+        EXPLORE_TAB -> EXPLORE_URL
+        else -> animeUrl
+    }
 
     private fun loadHome() {
         val url = if (homeAlt) SITE else SITE + "forum.php"
@@ -1137,8 +1179,7 @@ class MainActivity : ComponentActivity() {
         val page = when (routes.top) {
             AppRoute.Home -> when {
                 url.contains("search.php") -> forumPage
-                homeTab == 0 -> animePage
-                homeTab == 1 -> gamePage
+                homeTab == FOLLOW_TAB -> currentFollowPage()
                 else -> forumPage
             }
             else -> forumPage
@@ -1153,22 +1194,9 @@ class MainActivity : ComponentActivity() {
         homeTab = index
         threadPage = null
         when (index) {
-            0 -> openRootBoard(animeUrl, "和谐动漫")
-            1 -> {
-                // 冷启动只刷了「和谐动漫」，游戏板块的数据还是上次的本地快照。
-                // 所以冷启动后第一次切过来时补一次联网刷新；之后再切回来只复用已有列表。
-                val firstSwitch = gameFirstSwitchPending
-                gameFirstSwitchPending = false
-                val hasLocal = (forumCache[gameUrl] ?: SnapshotStore.get(gameUrl) ?: gamePage)
-                    ?.threads?.isNotEmpty() == true
-                openRootBoard(gameUrl, "和谐游戏")
-                if (firstSwitch && hasLocal) {
-                    editPage(gameUrl) { it.copy(refreshing = true, error = null) }
-                    fetchForumForRefresh(gameUrl, attempt = 0)
-                }
-            }
-            3 -> watchLater = WatchStore.load(this)
+            FOLLOW_TAB -> openFollowBoard()
             EXPLORE_TAB -> openExplore()
+            2 -> watchLater = WatchStore.load(this)
             else -> {
                 history = HistoryStore.load(this)
                 logHistoryView()
@@ -1276,9 +1304,8 @@ class MainActivity : ComponentActivity() {
     private fun markAllRead(tab: Int) {
         Diag.log("nav", "long press mark all read tab=" + tab)
         val ids = when (tab) {
-            0, 1 -> {
-                val page = if (tab == 0) animePage else gamePage
-                page?.threads
+            FOLLOW_TAB -> {
+                currentFollowPage()?.threads
                     ?.filter { !ContentPrefs.hit(it.title, blockedWords) }
                     ?.mapNotNull { it.tid.toLongOrNull() }
                     ?.filter { it > 0 }
@@ -1316,6 +1343,37 @@ class MainActivity : ComponentActivity() {
         toast("已标记 " + unread.size + " 篇为已读")
     }
 
+    /** 关注页当前选中项：有缓存铺缓存，没有再去拉。 */
+    private fun openFollowBoard() {
+        val e = follows.getOrNull(followIndex)
+        openRootBoard(currentFollowUrl(), e?.name ?: "关注")
+    }
+
+    private fun selectFollow(index: Int) {
+        if (index !in follows.indices) return
+        if (index == followIndex) return
+        followIndex = index
+        followPage = null
+        openFollowBoard()
+    }
+
+    private fun toggleFollow(name: String, url: String, icon: String = "", kind: String = "board") {
+        val was = FollowStore.isFollowed(this, url)
+        follows = if (was) FollowStore.remove(this, url) else FollowStore.add(this, name, url, icon, kind)
+        toast(if (was) "已取消关注「" + name + "」" else "已关注「" + name + "」")
+    }
+
+    /** 版块列表排序：false 发布时间 / true 回复时间。改地址重新拉一次。 */
+    private fun sortForum(byReply: Boolean) {
+        val n = routes.top as? AppRoute.Forum ?: return
+        val target = Site.reorderBoardUrl(n.url, byReply)
+        if (target == n.url) return
+        prefetchToken++
+        fetcher.dropPending()
+        routes.replaceTop(AppRoute.Forum(target, n.title, n.icon), NavArrival.InPlace)
+        load(target, fresh = true)
+    }
+
     /** 切到动漫或游戏根页面：有缓存就铺上，没有再去拉。 */
     private fun openRootBoard(url: String, title: String) {
         // 列表请求会被补上 orderby / mobile 参数，快照必须用同一把键；否则重启后
@@ -1348,6 +1406,13 @@ class MainActivity : ComponentActivity() {
 
     private fun load(rawUrl: String, fresh: Boolean = false) {
         val url = normalizedListUrl(rawUrl)
+        if (!fresh) {
+            val last = loadCooldown[url] ?: 0L
+            if (System.currentTimeMillis() - last < 600L) {
+                Diag.log("load", "冷却中丢弃 url=" + url)
+                return
+            }
+        }
         if (forumSurface() && forumPage == null) {
             val snap = forumCache[url] ?: SnapshotStore.get(url)
             if (snap != null) {
@@ -1524,6 +1589,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (reason.contains("请求太密集") || reason.contains("队列已满")) {
                         retryCount = 0
+                        loadCooldown[url] = System.currentTimeMillis()
                         fail(url, reason + "，稍后再试")
                         return@onFailure
                     }
@@ -1719,8 +1785,7 @@ class MainActivity : ComponentActivity() {
             AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep -> report(false)
             AppRoute.Home -> {
                 when (homeTab) {
-                    0 -> load(animeUrl)
-                    1 -> load(gameUrl)
+                    FOLLOW_TAB -> load(currentFollowUrl())
                     EXPLORE_TAB -> loadExplore(fresh = true)
                     else -> {}
                 }
@@ -1867,18 +1932,9 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun openQuick(url: String, title: String) {        Diag.log("nav", "switch forum -> " + title + " 缓存=" + (forumCache[url] != null))
-        when {
-            url.contains("fid=150") -> {
-                animeUrl = url
-                if (routes.top == AppRoute.Home) requestHomeTab(0) else routes.push(AppRoute.Forum(url, title))
-            }
-            url.contains("fid=152") -> {
-                gameUrl = url
-                if (routes.top == AppRoute.Home) requestHomeTab(1) else routes.push(AppRoute.Forum(url, title))
-            }
-            else -> routes.push(AppRoute.Forum(url, title))
-        }
+    private fun openQuick(url: String, title: String, icon: String = "") {
+        Diag.log("nav", "switch forum -> " + title + " 缓存=" + (forumCache[url] != null))
+        routes.push(AppRoute.Forum(url, title, icon))
         threadPage = null
         val key = normalizedListUrl(url)
         val cached = forumCache[key] ?: SnapshotStore.get(key) ?: boardOf(key)
@@ -3272,6 +3328,8 @@ class MainActivity : ComponentActivity() {
         get() = forumVm.loadedForumTitle
         set(value) { forumVm.loadedForumTitle = value }
     private var retryCount = 0
+    /** 同一地址请求失败后的短冷却，防止「队列已满」这类同步失败被反复重试成死循环。 */
+    private val loadCooldown = HashMap<String, Long>()
     private var loadedThreadUrl: String?
         get() = threadVm.loadedThreadUrl
         set(value) { threadVm.loadedThreadUrl = value }
@@ -5591,10 +5649,10 @@ class MainActivity : ComponentActivity() {
             AppRoute.Home -> {
                 when (homeTab) {
                     EXPLORE_TAB -> loadExplore(fresh = true)
-                    0, 1 -> load(homeBoardUrl(), fresh = true)
+                    FOLLOW_TAB -> load(homeBoardUrl(), fresh = true)
                     else -> {
-                        homeTab = 0
-                        requestHomeTab(0)
+                        homeTab = FOLLOW_TAB
+                        requestHomeTab(FOLLOW_TAB)
                         load(homeBoardUrl(), fresh = true)
                     }
                 }
