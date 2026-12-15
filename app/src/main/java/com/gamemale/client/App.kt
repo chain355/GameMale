@@ -43,6 +43,9 @@ class App : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // 先建启动探针：万一后面任何一步崩掉、甚至进程被直接 kill，
+        // Download 里也已经有文件，能看到最后走到的阶段。
+        runCatching { StartupTrace.begin(this) }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {

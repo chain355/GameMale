@@ -805,8 +805,6 @@ class MainActivity : ComponentActivity() {
                     gameUrl = gameUrl,
                     followPage = followPage,
                     followUrl = followUrl,
-                    followUrlAt = ::followUrlAt,
-                    followPageAt = ::followPageAt,
                     follows = follows,
                     followIndex = followIndex,
                     onFollowSelect = { selectFollow(it) },

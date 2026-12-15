@@ -1598,9 +1598,6 @@ fun AppUi(
     gameUrl: String = GAME_URL,
     followPage: ForumPage? = null,
     followUrl: String = "",
-    /** 关注页横划用：第 i 个关注项的实际地址与已解析列表。 */
-    followUrlAt: (Int) -> String = { "" },
-    followPageAt: (Int) -> ForumPage? = { null },
     exploreHome: ExploreHome? = null,
     exploreFeed: Int = 0,
     onExploreFeed: (Int) -> Unit = {},
@@ -1702,8 +1699,6 @@ fun AppUi(
     val animeListState = rememberLazyListState()
     val gameListState = rememberLazyListState()
     val followListState = rememberLazyListState()
-    // 关注页横划后，顶栏单击回顶要作用在当前停住的那个关注列表上
-    var followActiveList by remember { mutableStateOf(followListState) }
     val exploreListState = rememberLazyListState()
     // 发现页现在有多条列表在横划切换，顶栏回顶要用当前停住的那条
     var exploreActiveList by remember { mutableStateOf(exploreListState) }
@@ -1834,7 +1829,7 @@ fun AppUi(
         val navRelay = remember { CouiHomeNavRelay() }
         val navListState: (Int) -> androidx.compose.foundation.lazy.LazyListState = { idx ->
             when (idx) {
-                FOLLOW_TAB -> followActiveList
+                FOLLOW_TAB -> followListState
                 EXPLORE_TAB -> exploreActiveList
                 2 -> watchListState
                 else -> historyListState
@@ -2179,15 +2174,32 @@ fun AppUi(
                                 ) { page ->
                                     when (page) {
                                         0 -> {
+                                            val followEntry = follows.getOrNull(followIndex)
+                                            val followBoardUrl = when {
+                                                followEntry == null -> animeUrl
+                                                followEntry.url.contains("fid=150") -> animeUrl
+                                                followEntry.url.contains("fid=152") -> gameUrl
+                                                else -> followEntry.url
+                                            }
+                                            val followBoardPage = when {
+                                                followEntry == null -> animePage
+                                                followEntry.url.contains("fid=150") -> animePage
+                                                followEntry.url.contains("fid=152") -> gamePage
+                                                else -> followPage
+                                            }
+                                            val ui = statusOf(followBoardUrl)
                                             FollowHomePage(
                                                 follows = follows,
                                                 followIndex = followIndex,
                                                 onSelect = onFollowSelect,
-                                                urlAt = followUrlAt,
-                                                pageAt = followPageAt,
-                                                statusOf = statusOf,
-                                                primaryListState = followListState,
-                                                onActiveList = { followActiveList = it },
+                                                page = followBoardPage,
+                                                url = followBoardUrl,
+                                                listState = followListState,
+                                                loading = ui.loading,
+                                                refreshing = ui.refreshing,
+                                                error = ui.error,
+                                                needLogin = ui.needLogin,
+                                                needUpgrade = ui.needUpgrade,
                                                 onOpenThread = onOpenThread,
                                                 onLoad = onLoad,
                                                 onImage = onImage,
@@ -2201,7 +2213,6 @@ fun AppUi(
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 markBounds = rootPager.currentPage == 0,
-                                                backdrop = if (blurBg) chromeBackdrop else null,
                                                 onSort = onFollowSort
                                             )
                                         }
@@ -5083,20 +5094,20 @@ private val discoverHot = listOf(
     "本月调查" to "调查",
 )
 
-/**
- * 关注：顶部是分段选择器（≤3）或切换菜单（>3），下面各关注列表用 HorizontalPager 横划切换。
- * 头部悬浮并带渐变遮罩，列表从顶栏下方穿过，和「浏览记录」页一样能采到渐变模糊。
- */
+/** 关注：≤3 个用分段选择器；>3 个把标题换成次级按钮 + 下拉菜单切换。 */
 @Composable
 private fun FollowHomePage(
     follows: List<FollowStore.Entry>,
     followIndex: Int,
     onSelect: (Int) -> Unit,
-    urlAt: (Int) -> String,
-    pageAt: (Int) -> ForumPage?,
-    statusOf: (String) -> PageUi,
-    primaryListState: LazyListState,
-    onActiveList: (LazyListState) -> Unit,
+    page: ForumPage?,
+    url: String,
+    listState: LazyListState,
+    loading: Boolean,
+    refreshing: Boolean,
+    error: String?,
+    needLogin: Boolean,
+    needUpgrade: Boolean,
     onOpenThread: (ThreadItem) -> Unit,
     onLoad: (String, NavArrival) -> Unit,
     onImage: (String) -> Unit,
@@ -5110,130 +5121,113 @@ private fun FollowHomePage(
     watch: List<String>,
     readTids: Set<Long>,
     markBounds: Boolean,
-    backdrop: CouiBackdrop?,
-    onSort: (Boolean) -> Unit,
+    onSort: (Boolean) -> Unit = {},
 ) {
-    val colors = CouiTheme.colorScheme
-    val count = follows.size.coerceAtLeast(1)
-    val safeIndex = followIndex.coerceIn(0, count - 1)
-    val pager = rememberPagerState(initialPage = safeIndex) { count }
-    val scope = rememberCoroutineScope()
-    // 普通 Map：Pager 每个 page 在组合期都会取一次列表状态，
-    // 若用快照状态容器，getOrPut 就成了「组合期间写状态」，会越界重组直至崩溃。
-    val extraStates = remember { HashMap<Int, LazyListState>() }
-    fun stateFor(i: Int): LazyListState =
-        if (i == 0) primaryListState else extraStates.getOrPut(i) { LazyListState() }
-
-    // 外部点选 / 登录回填改了 followIndex，把 Pager 滑过去。
-    LaunchedEffect(followIndex, count) {
-        val target = followIndex.coerceIn(0, count - 1)
-        if (target != pager.currentPage && !pager.isScrollInProgress) {
-            pager.animateScrollToPage(target)
-        }
-    }
-    // 横划停稳后回写选中项，并把当前列表状态交给顶栏回顶手势。
-    LaunchedEffect(pager.settledPage, count) {
-        val page = pager.settledPage.coerceIn(0, count - 1)
-        onActiveList(stateFor(page))
-        if (page != followIndex) onSelect(page)
-    }
-
-    // 选择器行加间距约 56dp，列表首项要让到悬浮头下面。
-    val headerClear = LocalBarInset.current + 48.dp
-
-    Box(Modifier.fillMaxSize()) {
-        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { slot ->
-            val url = urlAt(slot)
-            val page = pageAt(slot)
-            val ui = statusOf(url)
-            HomeBoardPage(
-                page = page,
-                url = url,
-                listState = stateFor(slot),
-                loading = ui.loading,
-                refreshing = ui.refreshing,
-                error = ui.error,
-                needLogin = ui.needLogin,
-                needUpgrade = ui.needUpgrade,
-                onOpenThread = onOpenThread,
-                onLoad = onLoad,
-                onImage = onImage,
-                onRefresh = onRefresh,
-                onThumbNeeded = onThumbNeeded,
-                onRetry = onRetry,
-                onDump = onDump,
-                onLogin = onLogin,
-                onOpenSite = onOpenSite,
-                blocked = blocked,
-                watch = watch,
-                readTids = readTids,
-                markBounds = markBounds && pager.settledPage == slot,
-                topInset = headerClear
-            )
-        }
-
-        // 悬浮头部：渐变遮罩让列表滑到选择器下方时自然淡出，选择器在 API34+ 带模糊材质。
-        Column(
-            Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            colors.background,
-                            colors.background.copy(alpha = 0.92f),
-                            colors.background.copy(alpha = 0.55f),
-                            // 收尾用同色透明；Color.Transparent 是透明黑，浅色底上会留灰边
-                            colors.background.copy(alpha = 0f)
-                        )
-                    )
-                )
-                .padding(top = LocalBarInset.current)
-                .padding(horizontal = 16.dp)
-                .padding(top = 6.dp, bottom = 10.dp)
-        ) {
-            if (follows.size > 3) {
-                FollowMenuBar(
-                    follows = follows,
-                    followIndex = followIndex,
-                    onSelect = { i -> scope.launch { pager.animateScrollToPage(i) } },
-                    backdrop = backdrop,
-                    onSort = onSort
-                )
-            } else if (follows.isNotEmpty()) {
+    Column(Modifier.fillMaxSize()) {
+        if (follows.size > 3) {
+            FollowMenuBar(follows, followIndex, onSelect, onSort = onSort)
+        } else if (follows.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = LocalBarInset.current)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val segModifier = Modifier
-                        .weight(1f)
-                        // 轮廓光：外描边一圈强调色，配合 backdrop 的模糊材质
-                        .border(
-                            1.dp,
-                            colors.accent.copy(alpha = 0.28f),
-                            RoundedCornerShape(999.dp)
-                        )
-                    if (android.os.Build.VERSION.SDK_INT >= 34 && backdrop != null) {
-                        SegmentedControl(
-                            modifier = segModifier,
-                            labels = follows.map { it.name },
-                            selectedIndex = safeIndex,
-                            onSelected = { i -> scope.launch { pager.animateScrollToPage(i) } },
-                            backdrop = backdrop,
-                            dark = CouiTheme.isDark,
-                        )
-                    } else {
-                        // 低版本不能给 SegmentedControl 传 backdrop（内部 check 会崩），材质退化为纯色
-                        SegmentedControl(
-                            modifier = segModifier,
-                            labels = follows.map { it.name },
-                            selectedIndex = safeIndex,
-                            onSelected = { i -> scope.launch { pager.animateScrollToPage(i) } },
-                            dark = CouiTheme.isDark,
-                        )
-                    }
+                    SegmentedControl(
+                        modifier = Modifier.weight(1f),
+                        labels = follows.map { it.name },
+                        selectedIndex = followIndex.coerceIn(0, follows.size - 1),
+                        onSelected = onSelect,
+                        dark = CouiTheme.isDark,
+                    )
                     Spacer(Modifier.width(8.dp))
                     FollowSortIconButton(onSort)
                 }
             }
         }
+        HomeBoardPage(
+            page = page,
+            url = url,
+            listState = listState,
+            loading = loading,
+            refreshing = refreshing,
+            error = error,
+            needLogin = needLogin,
+            needUpgrade = needUpgrade,
+            onOpenThread = onOpenThread,
+            onLoad = onLoad,
+            onImage = onImage,
+            onRefresh = onRefresh,
+            onThumbNeeded = onThumbNeeded,
+            onRetry = onRetry,
+            onDump = onDump,
+            onLogin = onLogin,
+            onOpenSite = onOpenSite,
+            blocked = blocked,
+            watch = watch,
+            readTids = readTids,
+            markBounds = markBounds,
+            topInset = if (follows.size > 3) 12.dp else if (follows.isEmpty()) LocalBarInset.current else 4.dp,
+        )
+    }
+}
+
+@Composable
+private fun FollowMenuBar(
+    follows: List<FollowStore.Entry>,
+    followIndex: Int,
+    onSelect: (Int) -> Unit,
+    onSort: (Boolean) -> Unit = {},
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = CouiTheme.isDark
+    var open by remember { mutableStateOf(false) }
+    val anchor = rememberCouiMenuAnchor()
+    val current = follows.getOrNull(followIndex)
+    val buttonColors = CouiButtonDefaults.secondaryColors(dark)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = LocalBarInset.current)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CouiButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .couiMenuAnchor(anchor),
+                onClick = { anchor.open { open = true } },
+                backdrop = null,
+                dark = dark,
+                style = CouiButtonStyle.Secondary,
+                themeTint = colors.accent,
+                colors = buttonColors
+            ) {
+                CouiText(
+                    text = current?.name ?: "关注",
+                    kind = CouiTextKind.Button,
+                    color = buttonColors.content,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.width(6.dp))
+                IconImg(CouiIcons.Filled.Popup, 16.dp, buttonColors.content)
+            }
+            Spacer(Modifier.width(8.dp))
+            FollowSortIconButton(onSort)
+        }
+        CouiMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            items = follows.mapIndexed { i, e -> CouiMenuItem(value = i, text = e.name) },
+            onItemClick = { picked ->
+                open = false
+                val idx = picked.value
+                if (idx in follows.indices) onSelect(idx)
+            },
+            anchor = anchor,
+            offset = DpOffset(0.dp, 8.dp)
+        )
     }
 }
 
@@ -5271,58 +5265,6 @@ private fun FollowSortIconButton(onSort: (Boolean) -> Unit) {
         anchor = anchor,
         offset = DpOffset(0.dp, 8.dp)
     )
-}
-
-@Composable
-private fun FollowMenuBar(
-    follows: List<FollowStore.Entry>,
-    followIndex: Int,
-    onSelect: (Int) -> Unit,
-    backdrop: CouiBackdrop? = null,
-    onSort: (Boolean) -> Unit = {},
-) {
-    val colors = CouiTheme.colorScheme
-    val dark = CouiTheme.isDark
-    var open by remember { mutableStateOf(false) }
-    val anchor = rememberCouiMenuAnchor()
-    val current = follows.getOrNull(followIndex)
-    val buttonColors = CouiButtonDefaults.secondaryColors(dark)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        CouiButton(
-            modifier = Modifier
-                .weight(1f)
-                .couiMenuAnchor(anchor),
-            onClick = { anchor.open { open = true } },
-            backdrop = null,
-            dark = dark,
-            style = CouiButtonStyle.Secondary,
-            themeTint = colors.accent,
-            colors = buttonColors
-        ) {
-            CouiText(
-                text = current?.name ?: "关注",
-                kind = CouiTextKind.Button,
-                color = buttonColors.content,
-                maxLines = 1,
-            )
-            Spacer(Modifier.width(6.dp))
-            IconImg(CouiIcons.Filled.Popup, 16.dp, buttonColors.content)
-        }
-        Spacer(Modifier.width(8.dp))
-        FollowSortIconButton(onSort)
-        CouiMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            items = follows.mapIndexed { i, e -> CouiMenuItem(value = i, text = e.name) },
-            onItemClick = { picked ->
-                open = false
-                val idx = picked.value
-                if (idx in follows.indices) onSelect(idx)
-            },
-            anchor = anchor,
-            offset = DpOffset(0.dp, 8.dp)
-        )
-    }
 }
 
 /** 版块详情：顶部头像 + 名称 + 帖子数 + 关注按钮 + 细分标签 + 排序菜单，下面接列表。 */
