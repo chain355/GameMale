@@ -777,7 +777,19 @@ class MainActivity : ComponentActivity() {
                         exploreFeed = it
                         if (it >= 0) prefetchExplore()
                     },
-                    onOpenBoard = { name, url -> openQuick(Site.boardListUrl(url), name) },
+                    onOpenBoard = { name, url ->
+                        // 版块入口的地址是网页里的相对/绝对链接，取 fid 失败时宁可提示也不要压一条空路由
+                        val target = runCatching { Site.boardListUrl(url) }.getOrDefault("")
+                        if (target.isBlank()) {
+                            Diag.log("explore", "版块地址解析失败 name=" + name + " url=" + url)
+                            toast("这个版块暂时打不开，换个入口试试")
+                        } else {
+                            runCatching { openQuick(target, name) }.onFailure { e ->
+                                Diag.log("explore", "打开版块异常 name=" + name + " url=" + target + " err=" + e)
+                                toast("打开版块失败：" + (e.message ?: e.javaClass.simpleName))
+                            }
+                        }
+                    },
                     onRootTab = { selectRootTab(it) },
                     onMarkAllRead = { markAllRead(it) },
                     homeJump = homeJump,
@@ -1155,7 +1167,7 @@ class MainActivity : ComponentActivity() {
                     fetchForumForRefresh(gameUrl, attempt = 0)
                 }
             }
-            2 -> watchLater = WatchStore.load(this)
+            3 -> watchLater = WatchStore.load(this)
             EXPLORE_TAB -> openExplore()
             else -> {
                 history = HistoryStore.load(this)

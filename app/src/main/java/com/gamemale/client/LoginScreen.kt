@@ -55,6 +55,27 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import com.itos.coui.backdrop.CouiBackdrop
+import com.itos.coui.backdrop.couiBackdrop
+import com.itos.coui.backdrop.rememberCouiBackdrop
+import com.itos.coui.menu.CouiMenuItem
+import com.itos.coui.menu.Menu as CouiMenu
+import com.itos.coui.menu.couiMenuAnchor
+import com.itos.coui.menu.rememberCouiMenuAnchor
+import com.itos.coui.textfield.UnderlinedTextField
+import com.itos.coui.topappbar.CouiTopAppBarDefaults
+import com.itos.coui.topappbar.TopAppBar as CouiTopAppBar
+import com.itos.coui.topappbar.TopAppBarButton as CouiTopAppBarButton
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.theme.CouiTheme
 
@@ -85,28 +106,25 @@ internal fun LoginDialog(
         if (ui.native) {
             NativeLoginPage(web, ui, onClose, onUseWeb, onSubmit, onRefreshCode, onRetry)
         } else {
-            Box(Modifier.fillMaxSize().background(colors.background)) {
-                Column(Modifier.fillMaxSize()) {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.systemBars)
-                            .height(56.dp)
-                            .padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircleBtn(CouiIcons.Filled.Back, onClose)
-                        Txt(
-                            "登录",
-                            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                            size = 17.sp,
-                            weight = FontWeight.Bold,
-                            color = colors.onSurface
-                        )
-                        HeaderTextBtn("表单登录", onUseForm)
-                        CircleSlotBtn(onDone) { IconCheck() }
-                    }
-                    LoginWebHost(web, interactive = true, Modifier.weight(1f).fillMaxWidth())
+            val topBackdrop = rememberCouiBackdrop()
+            Box(Modifier.fillMaxSize().background(colors.background).clipToBounds()) {
+                Box(Modifier.matchParentSize().couiBackdrop(topBackdrop)) {
+                    LoginWebHost(
+                        web,
+                        interactive = true,
+                        Modifier
+                            .fillMaxSize()
+                            .padding(top = loginBarInset())
+                    )
                 }
+                LoginTopBar(
+                    title = "登录",
+                    backdrop = topBackdrop,
+                    onBack = onClose,
+                    actionLabel = "表单登录",
+                    onAction = onUseForm,
+                    trailing = { CircleSlotBtn(onDone) { IconCheck() } },
+                )
             }
         }
     }
@@ -226,34 +244,24 @@ private fun NativeLoginPage(
             )
         )
     }
-    Box(Modifier.fillMaxSize().background(colors.background)) {
-        LoginWebHost(web, interactive = false, Modifier.fillMaxSize())
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(colors.background)
-                .imePadding()
-        ) {
-            Row(
-                Modifier.fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .height(56.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+    val topBackdrop = rememberCouiBackdrop()
+    val barInset = loginBarInset()
+    Box(Modifier.fillMaxSize().background(colors.background).clipToBounds()) {
+        // 顶栏要采到下面表单的模糊源，所以表单和隐藏的 WebView 一起放进采样层
+        Box(Modifier.matchParentSize().couiBackdrop(topBackdrop)) {
+            LoginWebHost(web, interactive = false, Modifier.fillMaxSize())
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(colors.background)
+                    .imePadding()
             ) {
-                CircleBtn(CouiIcons.Filled.Back, onClose)
-                Txt(
-                    "登录",
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    size = 17.sp,
-                    weight = FontWeight.Bold,
-                    color = colors.onSurface
-                )
-                HeaderTextBtn("网页登录", onUseWeb)
-            }
             if (!ui.formReady) {
                 Column(
-                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                    Modifier
+                        .fillMaxSize()
+                        .padding(top = barInset)
+                        .padding(horizontal = 24.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -280,6 +288,7 @@ private fun NativeLoginPage(
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp)
                 ) {
+                    Spacer(Modifier.height(barInset))
                     if (shownError != null) {
                         Txt(shownError, size = 14.sp, color = Color(0xFFDB382C))
                         Spacer(Modifier.height(14.dp))
@@ -397,6 +406,91 @@ private fun NativeLoginPage(
                     )
                 }
             }
+            }
+        }
+        LoginTopBar(
+            title = "登录",
+            backdrop = topBackdrop,
+            onBack = onClose,
+            actionLabel = "网页登录",
+            onAction = onUseWeb,
+        )
+    }
+}
+
+/** 登录页顶栏与内容之间的高度差：状态栏 + 顶栏本身。Dialog 内状态栏通常是 0。 */
+@Composable
+private fun loginBarInset(): Dp {
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    return statusTop + CouiTopAppBarDefaults.height
+}
+
+/** 登录页统一顶栏：Android 14 走 COUI 原生顶栏（渐变模糊），低版本复用项目里的同一套模糊顶栏。 */
+@Composable
+private fun LoginTopBar(
+    title: String,
+    backdrop: CouiBackdrop,
+    onBack: () -> Unit,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = CouiTheme.isDark
+    val statusTopPx = with(LocalDensity.current) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding().roundToPx()
+    }
+    if (floatingChromeAllowed()) {
+        CouiTopAppBar(
+            modifier = Modifier.fillMaxWidth(),
+            backdrop = backdrop,
+            dark = dark,
+            colors = CouiTopAppBarDefaults.colors(dark = dark),
+            windowInsets = WindowInsets(0, statusTopPx, 0, 0),
+            title = {
+                Txt(title, size = 17.sp, weight = FontWeight.Bold, color = colors.onSurface, maxLines = 1)
+            },
+            navigationIcon = {
+                CouiTopAppBarButton(onClick = onBack) {
+                    IconImg(CouiIcons.Filled.Back, 20.dp, colors.onSurface)
+                }
+            },
+            actions = {
+                if (actionLabel != null && onAction != null) {
+                    CouiTopAppBarButton(text = true, onClick = onAction) {
+                        Txt(actionLabel, size = 13.sp, weight = FontWeight.Medium, color = colors.onSurface)
+                    }
+                }
+                trailing?.invoke()
+            }
+        )
+    } else {
+        CouiGradientTopBar(
+            backdrop = backdrop,
+            gradientColor = if (dark) Color(0x99141414) else Color(0x99F7F7F9),
+            dark = dark,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = with(LocalDensity.current) { statusTopPx.toDp() }),
+        ) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(CouiTopAppBarDefaults.height)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircleBtn(CouiIcons.Filled.Back, onBack)
+                Txt(
+                    title,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    size = 17.sp,
+                    weight = FontWeight.Bold,
+                    color = colors.onSurface
+                )
+                if (actionLabel != null && onAction != null) HeaderTextBtn(actionLabel, onAction)
+                trailing?.invoke()
+            }
         }
     }
 }
@@ -408,46 +502,50 @@ private fun LoginQuestionPicker(
     onSelect: (String) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
+    val anchor = rememberCouiMenuAnchor()
     var open by remember { mutableStateOf(false) }
     val label = questions.firstOrNull { it.first == selected }?.second
         ?: questions.firstOrNull()?.second
         ?: "安全提问"
-    Spacer(Modifier.height(14.dp))
-    Txt("安全提问", size = 12.sp, color = colors.onSurfaceVariant)
-    Spacer(Modifier.height(6.dp))
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.onSurface.copy(alpha = 0.06f))
-    ) {
+    Spacer(Modifier.height(8.dp))
+    // 菜单锚在这一行上，进出场动画和展开位置都由 COUI 菜单自己按手指点击处算
+    Box(Modifier.fillMaxWidth().couiMenuAnchor(anchor)) {
         Row(
             Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
                 .clickable { open = !open }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Txt(label, size = 15.sp, color = colors.onSurface, modifier = Modifier.weight(1f), maxLines = 2)
-            Txt(if (open) "收起" else "选择", size = 12.sp, color = colors.accent)
-        }
-        if (open) {
-            questions.forEach { (id, text) ->
-                Txt(
-                    text,
-                    size = 14.sp,
-                    color = if (id == selected) colors.accent else colors.onSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onSelect(id)
-                            open = false
-                        }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                )
-            }
+            Txt("安全提问", size = 12.sp, color = colors.onSurfaceVariant)
+            Spacer(Modifier.width(12.dp))
+            Txt(
+                label,
+                modifier = Modifier.weight(1f),
+                size = 14.sp,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                align = TextAlign.End
+            )
+            Spacer(Modifier.width(4.dp))
+            IconPopup(colors.onSurfaceVariant)
         }
     }
+    CouiMenu(
+        expanded = open,
+        onDismissRequest = { open = false },
+        items = questions.map { (id, text) ->
+            CouiMenuItem(value = id, text = text, checked = id == selected)
+        },
+        onItemClick = { item ->
+            onSelect(item.value)
+            open = false
+        },
+        anchor = anchor,
+        offset = DpOffset(x = 0.dp, y = 8.dp)
+    )
 }
 
 @Composable
@@ -462,22 +560,33 @@ private fun LoginInputLine(
     onIme: () -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
-    Spacer(Modifier.height(14.dp))
-    Txt(label, size = 12.sp, color = colors.onSurfaceVariant)
-    BasicTextField(
+    // 密码框：遮住时刚敲下的最后一个字符短暂明文，和设置页血液献祭密码框同款
+    var revealLast by remember { mutableStateOf(false) }
+    var revealToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(revealToken) {
+        if (revealToken > 0) {
+            kotlinx.coroutines.delay(900)
+            revealLast = false
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    UnderlinedTextField(
+        modifier = Modifier.fillMaxWidth(),
         value = value,
-        onValueChange = onValue,
-        textStyle = TextStyle(color = colors.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Medium),
-        cursorBrush = SolidColor(colors.accent),
-        singleLine = true,
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        onValueChange = { next ->
+            if (secret && next.length > value.length) {
+                revealLast = true
+                revealToken++
+            }
+            onValue(next)
+        },
+        title = label,
+        placeholder = "请输入$label",
+        clearable = !secret,
+        visualTransformation = if (!secret) VisualTransformation.None else MaskedWithLast(revealLast),
         keyboardOptions = KeyboardOptions(
             autoCorrectEnabled = false,
-            keyboardType = when {
-                secret -> KeyboardType.Password
-                reveal -> KeyboardType.PasswordVisible
-                else -> KeyboardType.Text
-            },
+            keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
             imeAction = ime
         ),
         keyboardActions = KeyboardActions(
@@ -485,33 +594,30 @@ private fun LoginInputLine(
             onDone = { onIme() },
             onSend = { onIme() }
         ),
-        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-        decorationBox = { inner ->
-            Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                        if (value.isEmpty()) {
-                            Txt("请输入$label", size = 16.sp, color = colors.onSurfaceVariant, maxLines = 1)
-                        }
-                        inner()
-                    }
-                    if (onToggleReveal != null) {
-                        Box(
-                            Modifier.clip(CircleShape).clickable(onClick = onToggleReveal).padding(4.dp)
-                        ) {
-                            EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
-                        }
-                    }
+        trailing = if (onToggleReveal == null) {
+            null
+        } else {
+            {
+                Box(Modifier.clip(CircleShape).clickable(onClick = onToggleReveal).padding(6.dp)) {
+                    EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
                 }
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(colors.onSurface.copy(alpha = 0.22f))
-                )
             }
         }
     )
+}
+
+/** 密码遮罩：只在需要时把最后一个字符露出来，长度不变所以偏移映射可以直接用 Identity。 */
+private class MaskedWithLast(private val showLast: Boolean) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        if (text.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val raw = text.text
+        val masked = buildString(raw.length) {
+            for (i in raw.indices) {
+                if (showLast && i == raw.lastIndex) append(raw[i]) else append('•')
+            }
+        }
+        return TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
+    }
 }
 
 /** 顶栏/登录页用的对勾图标（COUI 图标集里没有 Check） */

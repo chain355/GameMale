@@ -280,7 +280,10 @@ import com.itos.coui.text.CouiTextKind
 import com.itos.coui.text.Text as CouiText
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.chip.ChipTab
+import com.itos.coui.chip.ChipTabRow
 import com.itos.coui.chip.CouiChipTabDefaults
+import com.itos.coui.chip.CouiChipTabItem
+import com.itos.coui.segmentbutton.SegmentedControl
 import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.CouiDialogActionColors
 import com.itos.coui.dialog.CouiDialogActionStyle
@@ -784,7 +787,7 @@ private val HistoryVector: ImageVector by lazy {
 }
 
 @Composable
-private fun IconImg(image: ImageVector, size: Dp, tint: Color) {
+internal fun IconImg(image: ImageVector, size: Dp, tint: Color) {
     // 17.0.1 起 COUI 提供公开 Icon 组件，着色、固有尺寸兜底都交给官方实现。
     CouiIcon(
         modifier = Modifier.size(size),
@@ -1686,6 +1689,8 @@ fun AppUi(
     val animeListState = rememberLazyListState()
     val gameListState = rememberLazyListState()
     val exploreListState = rememberLazyListState()
+    // 发现页现在有多条列表在横划切换，顶栏回顶要用当前停住的那条
+    var exploreActiveList by remember { mutableStateOf(exploreListState) }
     val rootPager = rememberPagerState(initialPage = 0) { ROOT_TAB_COUNT }
     val scope = rememberCoroutineScope()
     // 滑到某一页并停稳后才对上那一页的数据；滑动过程中四页都还在
@@ -1814,8 +1819,10 @@ fun AppUi(
         val navListState: (Int) -> androidx.compose.foundation.lazy.LazyListState = { idx ->
             when (idx) {
                 0 -> animeListState
-                EXPLORE_TAB -> exploreListState
-                else -> gameListState
+                1 -> gameListState
+                EXPLORE_TAB -> exploreActiveList
+                3 -> watchListState
+                else -> historyListState
             }
         }
         val handleTap: (Int) -> Unit = { idx ->
@@ -1837,10 +1844,10 @@ fun AppUi(
                 }
             } else {
                 navTapIndex = -1
-                val st = if (idx == 2) watchListState else historyListState
+                val st = navListState(idx)
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (!atTop) scope.launch { st.animateScrollToItem(0) }
-                if (idx == 3) onOpenHistoryTab()
+                if (idx == 4) onOpenHistoryTab()
             }
         }
         val handleLongPress: (Int) -> Unit = { idx ->
@@ -1866,9 +1873,9 @@ fun AppUi(
                 val items = listOf(
                     CouiNavigationItem("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
                     CouiNavigationItem("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
+                    CouiNavigationItem("发现", HomeVector, HomeVector),
                     CouiNavigationItem("收藏", StarVector, StarVector),
                     CouiNavigationItem("记录", HistoryVector, HistoryVector),
-                    CouiNavigationItem("发现", HomeVector, HomeVector),
                 )
                 // 手势观察层必须包住原生导航条：6.3.3 恢复单栏时漏掉这层，
                 // 结果原生 onSelection 还能切页，但单击回顶/双击刷新/长按已读全部收不到。
@@ -1919,9 +1926,9 @@ fun AppUi(
                 val navItems = listOf(
                     Triple("动漫", CouiIcons.Outlined.Album, CouiIcons.Filled.Album),
                     Triple("游戏", CouiIcons.Filled.Gamepad, CouiIcons.Filled.Gamepad),
+                    Triple("发现", HomeVector, HomeVector),
                     Triple("收藏", StarVector, StarVector),
                     Triple("记录", HistoryVector, HistoryVector),
-                    Triple("发现", HomeVector, HomeVector),
                 )
                 Row(
                     Modifier
@@ -2057,9 +2064,9 @@ fun AppUi(
                     AppRoute.Home -> when (rootPager.currentPage) {
                         0 -> "和谐动漫"
                         1 -> "和谐游戏"
-                        2 -> if (watchSelecting) "已选择 " + watchSelectionCount + " 项" else "收藏"
-                        3 -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
-                        else -> "发现"
+                        EXPLORE_TAB -> "发现"
+                        3 -> if (watchSelecting) "已选择 " + watchSelectionCount + " 项" else "收藏"
+                        else -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
                     }
                     AppRoute.Settings -> "设置"
                     AppRoute.Search -> "搜索"
@@ -2211,7 +2218,7 @@ fun AppUi(
                                             readTids = readTids
                                         )
                                         }
-                                        2 -> HistoryView(
+                                        3 -> HistoryView(
                                             watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts) },
                                             watchListState, onOpenWatch, onClearWatch,
                                             blocked = blockedWords,
@@ -2224,11 +2231,11 @@ fun AppUi(
                                             onDeleteSelected = onDeleteWatch,
                                             emptyText = "还没有收藏",
                                             deleteText = "移除",
-                                            markBounds = rootPager.currentPage == 2,
+                                            markBounds = rootPager.currentPage == 3,
                                             backdrop = if (blurBg) chromeBackdrop else null,
                                             blur = blurBg
                                         )
-                                        3 -> HistoryView(
+                                        4 -> HistoryView(
                                             history, historyListState, onOpenHistory, onClearHistory,
                                             blocked = blockedWords,
                                             watch = watchWords,
@@ -2241,11 +2248,11 @@ fun AppUi(
                                             onSelectionCount = onHistorySelectionCount,
                                             onSelectionMode = onHistorySelecting,
                                             onDeleteSelected = onDeleteHistory,
-                                            markBounds = rootPager.currentPage == 3,
+                                            markBounds = rootPager.currentPage == 4,
                                             backdrop = if (blurBg) chromeBackdrop else null,
                                             blur = blurBg
                                         )
-                                        4 -> {
+                                        2 -> {
                                             val ui = statusOf(EXPLORE_URL)
                                             ExploreHomePage(
                                                 home = exploreHome,
@@ -2265,7 +2272,9 @@ fun AppUi(
                                                 onLogin = onLogin,
                                                 blocked = blockedWords,
                                                 watch = watchWords,
-                                                readTids = readTids
+                                                readTids = readTids,
+                                                backdrop = if (blurBg) chromeBackdrop else null,
+                                                onActiveList = { exploreActiveList = it }
                                             )
                                         }
                                     }
@@ -3084,7 +3093,7 @@ private fun navActionBackground(backdrop: CouiBackdrop?, solid: Boolean): Modifi
  * 越靠上越模糊，下沿接近清晰。按钮放在内容槽里，不再单独铺一层均匀模糊。
  */
 @Composable
-private fun CouiGradientTopBar(
+internal fun CouiGradientTopBar(
     backdrop: CouiBackdrop,
     gradientColor: Color,
     dark: Boolean,
@@ -3990,7 +3999,7 @@ private fun DailyMarkCross(color: Color) {
 
 /** COUI alpha11 未暴露 Popup 图标，按 coui_pop_up_next 的原始几何复刻上下双箭头 */
 @Composable
-private fun IconPopup(tint: Color) {
+internal fun IconPopup(tint: Color) {
     Canvas(Modifier.size(width = 14.dp, height = 24.dp)) {
         val sw = 1.4.dp.toPx()
         val x = size.width / 14f
@@ -5040,7 +5049,7 @@ private val discoverHot = listOf(
     "本月调查" to "调查",
 )
 
-/** 发现：顶部三个大页，页内再细分。版块是保留完整信息的瀑布流。 */
+/** 发现：顶部三段（最新/热门/版块）用 COUI 分段选择器，组内子页用 chip，整组列表可横划切换。 */
 @Composable
 private fun ExploreHomePage(
     home: ExploreHome?,
@@ -5061,6 +5070,8 @@ private fun ExploreHomePage(
     blocked: List<String>,
     watch: List<String>,
     readTids: Set<Long>,
+    backdrop: CouiBackdrop? = null,
+    onActiveList: (LazyListState) -> Unit = {},
 ) {
     val colors = CouiTheme.colorScheme
     when {
@@ -5068,28 +5079,46 @@ private fun ExploreHomePage(
         home == null && needLogin -> LoginPromptView(onLogin)
         home == null -> ForumListSkeleton()
         else -> {
-            val showBoards = home.feeds.isEmpty() || feed < 0 || feed >= home.feeds.size
-            val currentTitle = home.feeds.getOrNull(feed)?.title
-            val page = when {
-                showBoards -> 2
-                currentTitle in discoverHot.map { it.first } -> 1
-                else -> 0
+            // 槽位顺序 = 最新三条 + 热门两条 + 版块页，横划就在这些槽位间切
+            val latestTabs = remember(home) { discoverTabsOf(home, discoverLatest) }
+            val hotTabs = remember(home) { discoverTabsOf(home, discoverHot) }
+            val allTabs = latestTabs + hotTabs
+            val slotFeeds = allTabs.map { it.first }
+            val boardSlot = slotFeeds.size
+            val pageCount = boardSlot + 1
+            val initial = if (feed >= 0 && slotFeeds.contains(feed)) slotFeeds.indexOf(feed) else boardSlot
+            val pager = rememberPagerState(initialPage = initial.coerceIn(0, pageCount - 1)) { pageCount }
+            val scope = rememberCoroutineScope()
+            val extraStates = remember { mutableStateMapOf<Int, LazyListState>() }
+            val gridState = rememberLazyStaggeredGridState()
+            val page = pager.currentPage
+            val group = when {
+                page < latestTabs.size -> 0
+                page < boardSlot -> 1
+                else -> 2
             }
-            val subEntries = if (page == 1) discoverHot else discoverLatest
-            val threads = if (showBoards) emptyList() else home.feeds[feed].threads.filter {
-                !ContentPrefs.hit(it.title, blocked)
+            fun targetOf(g: Int): Int = when (g) {
+                0 -> 0
+                1 -> if (hotTabs.isEmpty()) boardSlot else latestTabs.size
+                else -> boardSlot
             }
-            fun openMain(target: Int) {
-                if (target == page) return
-                if (target == 2) {
-                    onFeed(-1)
-                    return
+            // 外部（持久化 / 登录回填 / 其它页面跳转）改了 feed，就把 Pager 对齐过去
+            LaunchedEffect(feed, slotFeeds) {
+                val want = if (feed >= 0 && slotFeeds.contains(feed)) slotFeeds.indexOf(feed) else boardSlot
+                if (want in 0 until pageCount && want != pager.currentPage && !pager.isScrollInProgress) {
+                    pager.scrollToPage(want)
                 }
-                val titles = if (target == 0) discoverLatest else discoverHot
-                val index = titles.firstNotNullOfOrNull { (title, _) ->
-                    home.feeds.indexOfFirst { it.title == title }.takeIf { it >= 0 }
-                } ?: return
-                onFeed(index)
+            }
+            // 横划或点选停稳后回写，保持与外部状态、持久化一致
+            LaunchedEffect(pager.settledPage, slotFeeds) {
+                val want = slotFeeds.getOrNull(pager.settledPage) ?: -1
+                if (want != feed) onFeed(want)
+            }
+            // 顶栏单击回顶用当前这一页的列表状态
+            LaunchedEffect(pager.settledPage) {
+                if (pager.settledPage < boardSlot) {
+                    onActiveList(discoverListState(pager.settledPage, listState, extraStates))
+                }
             }
             Column(Modifier.fillMaxSize()) {
                 Column(
@@ -5099,150 +5128,272 @@ private fun ExploreHomePage(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("最新", "热门", "版块").forEachIndexed { index, label ->
-                            DiscoverPageTab(
-                                label,
-                                page == index,
-                                { openMain(index) },
-                                Modifier.weight(1f)
-                            )
-                        }
-                    }
-                    if (page < 2) {
-                        Row(Modifier.fillMaxWidth()) {
-                            subEntries.forEach { (title, short) ->
-                                val index = home.feeds.indexOfFirst { it.title == title }
-                                if (index < 0) return@forEach
-                                DiscoverTextLink(
-                                    short,
-                                    feed == index,
-                                    { onFeed(index) },
-                                    Modifier.weight(1f)
-                                )
-                            }
-                        }
+                    SegmentedControl(
+                        modifier = Modifier.fillMaxWidth(),
+                        labels = listOf("最新", "热门", "版块"),
+                        selectedIndex = group,
+                        onSelected = { g ->
+                            val target = targetOf(g).coerceIn(0, pageCount - 1)
+                            if (target != pager.currentPage) scope.launch { pager.animateScrollToPage(target) }
+                        },
+                        dark = CouiTheme.isDark,
+                    )
+                    if (group == 0 && latestTabs.isNotEmpty()) {
+                        DiscoverSubTabs(
+                            tabs = latestTabs,
+                            base = 0,
+                            selected = page,
+                            backdrop = backdrop,
+                            onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
+                        )
+                    } else if (group == 1 && hotTabs.isNotEmpty()) {
+                        DiscoverSubTabs(
+                            tabs = hotTabs,
+                            base = latestTabs.size,
+                            selected = page,
+                            backdrop = backdrop,
+                            onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
+                        )
                     }
                 }
-                val gridState = rememberLazyStaggeredGridState()
                 DiscoverPull(
                     refreshing = refreshing,
                     onRefresh = onRefresh,
                     atTop = {
-                        if (showBoards) !gridState.canScrollBackward else !listState.canScrollBackward
+                        val slot = pager.currentPage
+                        if (slot >= boardSlot) !gridState.canScrollBackward
+                        else !discoverListState(slot, listState, extraStates).canScrollBackward
                     },
                     modifier = Modifier.weight(1f)
                 ) {
-                if (!showBoards && threads.isEmpty()) {
-                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                        item {
-                            Box(
-                                Modifier.fillParentMaxHeight().fillMaxWidth(),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Txt(
-                                    if (home.feeds.getOrNull(feed)?.threads.isNullOrEmpty()) "这一栏还没有帖子"
-                                    else "屏蔽词把这里的帖子全隐藏了",
-                                    size = 14.sp,
-                                    color = colors.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                } else if (showBoards) {
-                    LazyVerticalStaggeredGrid(
-                        state = gridState,
-                        columns = StaggeredGridCells.Adaptive(150.dp),
+                    HorizontalPager(
+                        state = pager,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 110.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalItemSpacing = 8.dp
-                    ) {
-                        home.groups.forEach { group ->
-                            item(
-                                key = "group-" + group.name,
-                                span = StaggeredGridItemSpan.FullLine
-                            ) {
-                                Txt(
-                                    group.name,
-                                    modifier = Modifier.padding(top = 8.dp),
-                                    size = 13.sp,
-                                    weight = FontWeight.Medium,
-                                    color = colors.onSurfaceVariant
-                                )
-                            }
-                            staggerItems(group.boards, key = { group.name + "/" + it.url }) { board ->
-                                ExploreBoardCard(board, onOpenBoard, onOpenThread)
-                            }
-                        }
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 110.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(threads, key = { it.tid }) { thread ->
-                            val item = exploreThreadOf(
-                                thread.title, thread.url, thread.author, thread.board, thread.thumbs
+                    ) { slot ->
+                        if (slot >= boardSlot) {
+                            DiscoverBoardsPane(home, gridState, onOpenBoard, onOpenThread)
+                        } else {
+                            val feedPage = home.feeds.getOrNull(slotFeeds[slot])
+                            val threads = (feedPage?.threads ?: emptyList())
+                                .filter { !ContentPrefs.hit(it.title, blocked) }
+                            DiscoverThreadList(
+                                threads = threads,
+                                rawEmpty = feedPage?.threads.isNullOrEmpty(),
+                                state = discoverListState(slot, listState, extraStates),
+                                onOpenThread = onOpenThread,
+                                onOpenBoard = onOpenBoard,
+                                onImage = onImage,
+                                onThumbNeeded = onThumbNeeded,
+                                watch = watch,
+                                readTids = readTids,
                             )
-                            LaunchedEffect(thread.tid, thread.thumbs.size) {
-                                if (thread.thumbs.isEmpty()) onThumbNeeded(item)
-                            }
-                            val read = thread.tid.toLongOrNull()?.let { it in readTids } == true
-                            val title = if (ContentPrefs.hit(thread.title, watch)) "✨ " + thread.title else thread.title
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .alpha(if (read) 0.48f else 1f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(colors.container)
-                                    .clickable { onOpenThread(item) }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                            ) {
-                                Txt(
-                                    title,
-                                    size = 15.sp,
-                                    weight = FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    lineHeight = 1.35f
-                                )
-                                if (thread.board.isNotEmpty() || thread.author.isNotEmpty()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (thread.board.isNotEmpty()) {
-                                            Txt(
-                                                thread.board,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .clickable {
-                                                        if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl)
-                                                    }
-                                                    .padding(end = 8.dp),
-                                                size = 12.sp,
-                                                color = colors.accent,
-                                                maxLines = 1
-                                            )
-                                        }
-                                        if (thread.author.isNotEmpty()) {
-                                            Txt(thread.author, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
-                                        }
-                                    }
-                                }
-                                if (thread.thumbs.isNotEmpty()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    ThumbsGrid(thread.thumbs, onImage, dim = read)
-                                }
-                            }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 电脑版首页里某个大页下真正存在的子页：(帖子流下标, 短标题)。 */
+private fun discoverTabsOf(home: ExploreHome, entries: List<Pair<String, String>>): List<Pair<Int, String>> =
+    entries.mapNotNull { (title, short) ->
+        home.feeds.indexOfFirst { it.title == title }.takeIf { it >= 0 }?.let { it to short }
+    }
+
+/** 每个槽位各自的滚动位置。槽位 0 复用外部传进来的那个状态。 */
+private fun discoverListState(
+    slot: Int,
+    primary: LazyListState,
+    extra: MutableMap<Int, LazyListState>,
+): LazyListState = if (slot == 0) primary else extra.getOrPut(slot) { LazyListState() }
+
+/** 组内子页：API34+ 用 COUI ChipTabRow，低版本退成同形状的纯色胶囊，避免着色器闪退。 */
+@Composable
+private fun DiscoverSubTabs(
+    tabs: List<Pair<Int, String>>,
+    base: Int,
+    selected: Int,
+    backdrop: CouiBackdrop?,
+    onSelect: (Int) -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    val selectedIndex = selected - base
+    if (android.os.Build.VERSION.SDK_INT >= 34 && backdrop != null) {
+        ChipTabRow(
+            modifier = Modifier.fillMaxWidth(),
+            items = tabs.mapIndexed { index, tab -> CouiChipTabItem(index, tab.second) },
+            selectedKey = selectedIndex.takeIf { it in tabs.indices },
+            onSelectedKeyChange = { key -> (key as? Int)?.let { onSelect(base + it) } },
+            backdrop = backdrop,
+            dark = CouiTheme.isDark,
+        )
+    } else {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                val on = index == selectedIndex
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (on) colors.accent.copy(alpha = 0.14f) else Color.Transparent)
+                        .border(
+                            1.dp,
+                            if (on) Color.Transparent else colors.outlineVariant.copy(alpha = 0.5f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .clickable { if (!on) onSelect(base + index) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Txt(
+                        tab.second,
+                        size = 13.sp,
+                        weight = if (on) FontWeight.Medium else FontWeight.Normal,
+                        color = if (on) colors.accent else colors.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
+            }
+        }
+    }
+}
+
+/** 一个帖子流。卡片带点击区域标记，进详情时复用和谐动漫那套展开动画。 */
+@Composable
+private fun DiscoverThreadList(
+    threads: List<ExploreThread>,
+    rawEmpty: Boolean?,
+    state: LazyListState,
+    onOpenThread: (ThreadItem) -> Unit,
+    onOpenBoard: (String, String) -> Unit,
+    onImage: (String) -> Unit,
+    onThumbNeeded: (ThreadItem) -> Unit,
+    watch: List<String>,
+    readTids: Set<Long>,
+) {
+    val colors = CouiTheme.colorScheme
+    if (threads.isEmpty()) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+            item {
+                Box(
+                    Modifier.fillParentMaxHeight().fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Txt(
+                        if (rawEmpty == true) "这一栏还没有帖子" else "屏蔽词把这里的帖子全隐藏了",
+                        size = 14.sp,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
+    }
+    LazyColumn(
+        state = state,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 110.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(threads.withIndex().toList(), key = { "discover-" + it.index + "-" + it.value.tid }) { entry ->
+            val thread = entry.value
+            val item = exploreThreadOf(
+                thread.title, thread.url, thread.author, thread.board, thread.thumbs
+            )
+            LaunchedEffect(thread.tid, thread.thumbs.size) {
+                if (thread.thumbs.isEmpty()) onThumbNeeded(item)
+            }
+            val read = thread.tid.toLongOrNull()?.let { it in readTids } == true
+            val title = if (ContentPrefs.hit(thread.title, watch)) "✨ " + thread.title else thread.title
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .markSpot(threadBoundsKey(thread.url))
+                    .alpha(if (read) 0.48f else 1f)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.container)
+                    .clickable { onOpenThread(item) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Txt(
+                    title,
+                    size = 15.sp,
+                    weight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 1.35f,
+                    color = colors.onSurface
+                )
+                if (thread.board.isNotEmpty() || thread.author.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (thread.board.isNotEmpty()) {
+                            Txt(
+                                thread.board,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl)
+                                    }
+                                    .padding(end = 8.dp),
+                                size = 12.sp,
+                                color = colors.accent,
+                                maxLines = 1
+                            )
+                        }
+                        if (thread.author.isNotEmpty()) {
+                            Txt(thread.author, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+                if (thread.thumbs.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    ThumbsGrid(thread.thumbs, onImage, dim = read)
+                }
+            }
+        }
+    }
+}
+
+/** 版块目录：保留完整信息的瀑布流，key 里带序号，避免同名版块把列表撑崩。 */
+@Composable
+private fun DiscoverBoardsPane(
+    home: ExploreHome,
+    gridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
+    onOpenBoard: (String, String) -> Unit,
+    onOpenThread: (ThreadItem) -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    if (home.groups.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Txt("版块还没加载出来，下拉刷新试试", size = 14.sp, color = colors.onSurfaceVariant)
+        }
+        return
+    }
+    LazyVerticalStaggeredGrid(
+        state = gridState,
+        columns = StaggeredGridCells.Adaptive(150.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 110.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalItemSpacing = 8.dp
+    ) {
+        home.groups.forEachIndexed { gi, group ->
+            item(key = "group-" + gi, span = StaggeredGridItemSpan.FullLine) {
+                Txt(
+                    group.name,
+                    modifier = Modifier.padding(top = 8.dp),
+                    size = 13.sp,
+                    weight = FontWeight.Medium,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            staggerItems(group.boards.withIndex().toList(), key = { "board-" + gi + "-" + it.index }) { entry ->
+                ExploreBoardCard(entry.value, onOpenBoard, onOpenThread)
             }
         }
     }
@@ -5462,7 +5613,8 @@ private fun ExploreBoardCard(
                     weight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    lineHeight = 1.25f
+                    lineHeight = 1.25f,
+                    color = colors.onSurface
                 )
             }
         }
@@ -5494,7 +5646,8 @@ private fun ExploreBoardCard(
                 size = 13.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                lineHeight = 1.3f
+                lineHeight = 1.3f,
+                color = colors.onSurface
             )
             if (board.lastMeta.isNotEmpty() || board.lastAuthor.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
@@ -8051,21 +8204,15 @@ private fun SettingsView(
         }
     }
 
-    /** 卡片内行与行之间的极细分隔线：浅色与高对比度统一用浅灰，普通深色跟随主题描边。 */
+    /** 卡片内行与行之间的极细分隔线：所有模式都跟随主题描边色，深色/浅色/高对比度一致。 */
     @Composable
     fun itemSplit() {
-        val dark = colors.onSurface.luminance() > 0.5f
-        val line = if (!dark || highContrast) {
-            LightDivider
-        } else {
-            colors.outlineVariant.copy(alpha = 0.55f)
-        }
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(vertical = 2.dp)
                 .height(0.6.dp)
-                .background(line)
+                .background(colors.outlineVariant.copy(alpha = 0.55f))
         )
     }
     LazyColumn(
@@ -8380,17 +8527,16 @@ private fun SettingsView(
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Txt("功能代码编写", modifier = Modifier.weight(1f), size = 12.sp, color = colors.onSurfaceVariant)
-                    Txt("豆包", size = 12.sp, color = colors.onSurface)
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Txt("UI 界面细节优化", modifier = Modifier.weight(1f), size = 12.sp, color = colors.onSurfaceVariant)
-                    Txt(
-                        "orz12",
-                        size = 12.sp,
-                        color = colors.accent,
-                        decoration = TextDecoration.Underline,
-                        modifier = Modifier.clickable { onExternal("https://github.com/orz12") }
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt("豆包、", size = 12.sp, color = colors.onSurface)
+                        Txt(
+                            "orz12",
+                            size = 12.sp,
+                            color = colors.accent,
+                            decoration = TextDecoration.Underline,
+                            modifier = Modifier.clickable { onExternal("https://github.com/orz12") }
+                        )
+                    }
                 }
                 Spacer(Modifier.height(12.dp))
                 Pill("开源地址 · chain355/GameMale",
@@ -8446,9 +8592,6 @@ private fun SettingsView(
         )
     }
 }
-
-/** 设置页浅色模式的分隔线：固定浅灰，不跟着强调色走，避免在白底上太显眼。 */
-private val LightDivider = Color(0xFFE6E7EA)
 
 /** 设置页的「标题 + 说明 + 原生开关」行，整行可点。 */
 @Composable

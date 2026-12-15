@@ -21,8 +21,8 @@ const val GAME_URL =
 /** 电脑版论坛首页。底栏「首页」用它做探索版刷帖，不替换动漫/游戏。 */
 const val EXPLORE_URL = SITE + "forum.php?mobile=no"
 
-/** 首页 Pager 下标。0–3 仍是动漫、游戏、收藏、浏览记录。 */
-const val EXPLORE_TAB = 4
+/** 首页 Pager 下标：0 动漫、1 游戏、2 发现、3 收藏、4 浏览记录。 */
+const val EXPLORE_TAB = 2
 const val ROOT_TAB_COUNT = 5
 
 data class ForumItem(val name: String, val url: String, val icon: String?, val desc: String)
