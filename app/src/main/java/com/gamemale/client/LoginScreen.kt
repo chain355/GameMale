@@ -102,14 +102,6 @@ internal fun LoginDialog(
 ) {
     val colors = CouiTheme.colorScheme
     val darkMode = CouiTheme.isDark
-    val view = LocalView.current
-    // Dialog 是独立窗口，深色模式时把状态栏图标切成浅色，否则黑图标压在同色背景上看不清
-    DisposableEffect(view, darkMode) {
-        val window = (view.parent as? DialogWindowProvider)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-        controller?.isAppearanceLightStatusBars = !darkMode
-        onDispose { }
-    }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
@@ -117,6 +109,9 @@ internal fun LoginDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        // 必须在 Dialog 内容里取 LocalView：Dialog 外拿到的是 Activity 的 ComposeView，
+        // parent 链上没有 DialogWindowProvider，之前那处设置等于空操作。
+        DialogStatusBarAppearance(darkMode)
         if (ui.native) {
             NativeLoginPage(web, ui, onClose, onUseWeb, onSubmit, onRefreshCode, onRetry)
         } else {
@@ -141,6 +136,48 @@ internal fun LoginDialog(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DialogStatusBarAppearance(dark: Boolean) {
+    val view = LocalView.current
+    DisposableEffect(view, dark) {
+        fun dialogWindow(): android.view.Window? {
+            // Compose Dialog 的根视图实现 DialogWindowProvider；中间可能有包裹层，沿 parent 链找。
+            var node: android.view.View? = view
+            while (node != null) {
+                (node as? DialogWindowProvider)?.window?.let { return it }
+                node = node.parent as? android.view.View
+            }
+            (view.context as? android.app.Dialog)?.window?.let { return it }
+            return null
+        }
+
+        fun apply() {
+            val window = dialogWindow() ?: return
+            runCatching {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                // Dialog 窗口自带一层浅色 windowBackground。状态栏设透明后透出来的正是这层白，
+                // 深色模式下看着就是「状态栏没适配」。清掉它，让 Compose 的 background 铺到状态栏。
+                window.setBackgroundDrawable(
+                    android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+                )
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+            }
+        }
+
+        apply()
+        // 窗口拿到焦点 / decorView 挂载后系统可能重置一次外观，补两拍。
+        view.post { apply() }
+        val delayed = Runnable { apply() }
+        view.postDelayed(delayed, 300L)
+        view.postDelayed(delayed, 800L)
+        onDispose { view.removeCallbacks(delayed) }
     }
 }
 

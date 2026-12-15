@@ -40,6 +40,31 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
 import com.itos.coui.theme.CouiTheme
 
+/** 设置/内容偏好/更新日志等浮层状态与回调的聚合，用于给巨型 AppUi 调用瘦身。 */
+data class OverlayDeps(
+    val blockedWords: List<String>,
+    val watchWords: List<String>,
+    val readTids: Set<Long>,
+    val contentPrefOpen: Boolean,
+    val contentPrefKind: Int,
+    val contentPrefItems: List<String>,
+    val onOpenContentPref: (Int) -> Unit,
+    val onCloseContentPref: () -> Unit,
+    val onAddContentPref: (List<String>) -> Unit,
+    val onDeleteContentPref: (String) -> Unit,
+    val changelogOpen: Boolean,
+    val onOpenChangelog: () -> Unit,
+    val onCloseChangelog: () -> Unit,
+    val featuresOpen: Boolean,
+    val onOpenFeatures: () -> Unit,
+    val onCloseFeatures: () -> Unit,
+    val upgradeReleases: List<Changelog.Release>,
+    val onDismissUpgradeLog: () -> Unit,
+    val firstRunNotice: Boolean,
+    val onDismissFirstRunNotice: () -> Unit,
+    val appVersion: String
+)
+
 class MainActivity : ComponentActivity() {
 
     private val main = Handler(Looper.getMainLooper())
@@ -73,21 +98,15 @@ class MainActivity : ComponentActivity() {
     private fun forumSurface(): Boolean = onHomeBoard() || routes.top is AppRoute.Forum
 
     private fun forumUrl(): String? = when (val r = routes.top) {
-        AppRoute.Home -> when (homeTab) {
-            0 -> animeUrl
-            1 -> gameUrl
-            else -> null
-        }
+        // 关注页的实际地址跟着当前关注项走。写死 animeUrl/gameUrl 会让
+        // 「关注 - 和谐游戏」下拉刷新去刷动漫列表，看起来就是刷不动。
+        AppRoute.Home -> if (homeTab == FOLLOW_TAB) currentFollowUrl() else null
         is AppRoute.Forum -> r.url
         else -> null
     }
 
     private fun forumTitle(): String = when (val r = routes.top) {
-        AppRoute.Home -> when (homeTab) {
-            0 -> "和谐动漫"
-            1 -> "和谐游戏"
-            else -> ""
-        }
+        AppRoute.Home -> if (homeTab == FOLLOW_TAB) currentFollowTitle() else ""
         is AppRoute.Forum -> r.title
         else -> ""
     }
@@ -786,6 +805,8 @@ class MainActivity : ComponentActivity() {
                     gameUrl = gameUrl,
                     followPage = followPage,
                     followUrl = followUrl,
+                    followUrlAt = ::followUrlAt,
+                    followPageAt = ::followPageAt,
                     follows = follows,
                     followIndex = followIndex,
                     onFollowSelect = { selectFollow(it) },
@@ -815,48 +836,7 @@ class MainActivity : ComponentActivity() {
                     onMarkAllRead = { markAllRead(it) },
                     homeJump = homeJump,
                     homeJumpGen = homeJumpGen,
-                    blockedWords = blockedWords,
-                    watchWords = watchWords,
-                    readTids = readTids,
-                    contentPrefOpen = contentPrefOpen,
-                    contentPrefKind = contentPrefKind,
-                    contentPrefItems = if (contentPrefKind == 0) blockedWords else watchWords,
-                    onOpenContentPref = { k ->
-                        contentPrefKind = k
-                        contentPrefOpen = true
-                    },
-                    onCloseContentPref = { contentPrefOpen = false },
-                    onAddContentPref = { words ->
-                        val (added, moved) = addContentWords(contentPrefKind, words)
-                        val label = if (contentPrefKind == 0) "屏蔽词" else "特别关注"
-                        toast(
-                            when {
-                                added > 0 -> "已添加 $added 个$label"
-                                moved > 0 -> "已移到$label $moved 个词"
-                                else -> "这些词已在$label 中"
-                            }
-                        )
-                    },
-                    onDeleteContentPref = { w ->
-                        if (contentPrefKind == 0) {
-                            blockedWords = blockedWords - w
-                            ContentPrefs.save(this, blockedWords, watchWords)
-                        } else {
-                            watchWords = watchWords - w
-                            ContentPrefs.save(this, blockedWords, watchWords)
-                        }
-                    },
-                    changelogOpen = changelogOpen,
-                    onOpenChangelog = { changelogOpen = true },
-                    onCloseChangelog = { changelogOpen = false },
-                    featuresOpen = featuresOpen,
-                    onOpenFeatures = { featuresOpen = true },
-                    onCloseFeatures = { featuresOpen = false },
-                    upgradeReleases = upgradeReleases,
-                    onDismissUpgradeLog = { markUpgradeLogShown() },
-                    firstRunNotice = firstRunNotice,
-                    onDismissFirstRunNotice = { dismissFirstRunNotice() },
-                    appVersion = appVersionName
+                    overlay = overlayDeps()
                 )
                 }
             }
@@ -864,6 +844,56 @@ class MainActivity : ComponentActivity() {
         setContentView(root)
         fetcher.attach(browserHost)
     }
+
+    /**
+     * 「屏蔽词 / 特别关注 + 更新日志 + 功能介绍 + 首启提示 + 版本号」这一组状态与回调。
+     * 单独成方法构造：200+ 参数的 AppUi 组合调用已贴着 JVM 64KB 方法上限，
+     * 把这块挪出去才能给组合 lambda 腾出字节码空间。
+     */
+    private fun overlayDeps(): OverlayDeps = OverlayDeps(
+        blockedWords = blockedWords,
+        watchWords = watchWords,
+        readTids = readTids,
+        contentPrefOpen = contentPrefOpen,
+        contentPrefKind = contentPrefKind,
+        contentPrefItems = if (contentPrefKind == 0) blockedWords else watchWords,
+        onOpenContentPref = { k ->
+            contentPrefKind = k
+            contentPrefOpen = true
+        },
+        onCloseContentPref = { contentPrefOpen = false },
+        onAddContentPref = { words ->
+            val (added, moved) = addContentWords(contentPrefKind, words)
+            val label = if (contentPrefKind == 0) "屏蔽词" else "特别关注"
+            toast(
+                when {
+                    added > 0 -> "已添加 $added 个$label"
+                    moved > 0 -> "已移到$label $moved 个词"
+                    else -> "这些词已在$label 中"
+                }
+            )
+        },
+        onDeleteContentPref = { w ->
+            if (contentPrefKind == 0) {
+                blockedWords = blockedWords - w
+                ContentPrefs.save(this, blockedWords, watchWords)
+            } else {
+                watchWords = watchWords - w
+                ContentPrefs.save(this, blockedWords, watchWords)
+            }
+        },
+        changelogOpen = changelogOpen,
+        onOpenChangelog = { changelogOpen = true },
+        onCloseChangelog = { changelogOpen = false },
+        featuresOpen = featuresOpen,
+        onOpenFeatures = { featuresOpen = true },
+        onCloseFeatures = { featuresOpen = false },
+        upgradeReleases = upgradeReleases,
+        onDismissUpgradeLog = { markUpgradeLogShown() },
+        firstRunNotice = firstRunNotice,
+        onDismissFirstRunNotice = { dismissFirstRunNotice() },
+        appVersion = appVersionName
+    )
 
     /** 文本里的本站帖子链接。其他网站即使路径里有 thread- 也不接管。 */
     private fun threadUrlFromText(raw: String?): String? {
@@ -1021,6 +1051,28 @@ class MainActivity : ComponentActivity() {
         currentFollowUrl().contains("fid=152") -> gamePage
         else -> followPage
     }
+
+    /** 当前关注项的名称，顶栏标题用。 */
+    private fun currentFollowTitle(): String =
+        follows.getOrNull(followIndex)?.name ?: "关注"
+
+    /** 横划 Pager 用：第 i 个关注项的实际列表地址。 */
+    private fun followUrlAt(i: Int): String {
+        val e = follows.getOrNull(i) ?: return animeUrl
+        return when {
+            e.url.contains("fid=150") -> animeUrl
+            e.url.contains("fid=152") -> gameUrl
+            else -> e.url
+        }
+    }
+
+    /** 横划 Pager 用：第 i 个关注项当前已解析的列表。 */
+    private fun followPageAt(i: Int): ForumPage? =
+        when (followUrlAt(i)) {
+            animeUrl -> animePage
+            gameUrl -> gamePage
+            else -> if (i == followIndex) followPage else null
+        }
 
     /** 冷启动拉论坛目录失败时，文案落到当前首页板块，不另造一个全局错误。 */
     private fun homeBoardUrl(): String = when (homeTab) {

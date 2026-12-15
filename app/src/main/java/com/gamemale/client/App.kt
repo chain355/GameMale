@@ -72,6 +72,9 @@ class App : Application(), ImageLoaderFactory {
             }
             previous?.uncaughtException(thread, error)
         }
+        // 主线程卡死不会抛异常，Java 处理器抓不到，这里补一条看门狗把堆栈落盘。
+        // 放在处理器之后并整体兜底：看门狗自身绝不允许影响启动。
+        runCatching { AnrWatchdog.start(this) }
     }
 
     /** 崩溃瞬间把日志尾部一起带走，用户导出后不需要再翻 app.log。 */
@@ -91,5 +94,6 @@ class App : Application(), ImageLoaderFactory {
     companion object {
         /** 放在 logs/ 下，FileProvider 的 logs 路径能直接分享出去。 */
         const val CRASH_FILE = "logs/crash.txt"
+        const val ANR_FILE = "logs/anr.txt"
     }
 }
