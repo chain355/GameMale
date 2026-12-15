@@ -80,6 +80,12 @@ object FollowStore {
         return next
     }
 
+    /** 关注管理里拖动排序：直接按新顺序整表落盘，保持列表与界面一致。 */
+    fun reorder(ctx: Context, list: List<Entry>): List<Entry> {
+        save(ctx, list.take(MAX))
+        return list.take(MAX)
+    }
+
     fun remove(ctx: Context, url: String): List<Entry> {
         val next = load(ctx).filter { it.url != url && it.key != url }
         save(ctx, next)

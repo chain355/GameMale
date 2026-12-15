@@ -563,8 +563,20 @@ class MainActivity : ComponentActivity() {
                         refreshCacheStats()
                     },
                     onExportLogs = { Diag.export(this) },
-                    onRefreshThread = { (navigation.top as? AppRoute.Thread)?.url?.let { reloadThread(it) } },
-                    onOpenBrowser = { (navigation.top as? AppRoute.Thread)?.url?.let { openInBrowser(it) } },
+                    onRefreshThread = {
+                        when (val top = navigation.top) {
+                            is AppRoute.Thread -> reloadThread(top.url)
+                            is AppRoute.Forum -> load(top.url, fresh = true)
+                            else -> Unit
+                        }
+                    },
+                    onOpenBrowser = {
+                        when (val top = navigation.top) {
+                            is AppRoute.Thread -> openInBrowser(top.url)
+                            is AppRoute.Forum -> openInBrowser(top.url)
+                            else -> Unit
+                        }
+                    },
                     onClearCache = {
                         prefetchToken++
                         fetcher.dropPending()
@@ -811,6 +823,21 @@ class MainActivity : ComponentActivity() {
                     followPage = followPage,
                     followUrl = followUrl,
                     follows = follows,
+                    onReorderFollows = { from, to ->
+                        if (from in follows.indices && to in follows.indices && from != to) {
+                            val next = follows.toMutableList()
+                            val moved = next.removeAt(from)
+                            next.add(to, moved)
+                            follows = FollowStore.reorder(this@MainActivity, next)
+                            toast("顺序已更新")
+                        }
+                    },
+                    onRemoveFollow = { key ->
+                        val name = follows.firstOrNull { it.key == key || it.url == key }?.name
+                        follows = FollowStore.remove(this@MainActivity, key)
+                        if (followIndex > follows.lastIndex) followIndex = follows.lastIndex.coerceAtLeast(0)
+                        toast(if (name != null) "已取消关注「$name」" else "已取消关注")
+                    },
                     followIndex = followIndex,
                     onFollowSelect = { selectFollow(it) },
                     followedKeys = follows.map { it.url }.toSet(),
@@ -1041,6 +1068,9 @@ class MainActivity : ComponentActivity() {
     /** 当前选中的关注项地址（动漫/游戏走各自地址，其余走 followUrl）。 */
     private fun currentFollowUrl(): String {
         val e = follows.getOrNull(followIndex) ?: return animeUrl
+        // 带 typeid 的是板块下的细分标签，必须原样使用；以前这里无条件按 fid 映射成
+        // animeUrl/gameUrl，结果关注标签变成了关注整个板块。
+        if (e.url.contains("typeid=")) return e.url
         return when {
             e.url.contains("fid=150") -> animeUrl
             e.url.contains("fid=152") -> gameUrl
@@ -1050,6 +1080,7 @@ class MainActivity : ComponentActivity() {
 
     /** 当前关注项的列表页。 */
     private fun currentFollowPage(): ForumPage? = when {
+        currentFollowUrl().contains("typeid=") -> followPage
         currentFollowUrl().contains("fid=150") -> animePage
         currentFollowUrl().contains("fid=152") -> gamePage
         else -> followPage
@@ -1062,6 +1093,7 @@ class MainActivity : ComponentActivity() {
     /** 横划 Pager 用：第 i 个关注项的实际列表地址。 */
     private fun followUrlAt(i: Int): String {
         val e = follows.getOrNull(i) ?: return animeUrl
+        if (e.url.contains("typeid=")) return e.url
         return when {
             e.url.contains("fid=150") -> animeUrl
             e.url.contains("fid=152") -> gameUrl
@@ -1635,6 +1667,29 @@ class MainActivity : ComponentActivity() {
                                 if (forumCache.size > 6) forumCache.remove(forumCache.keys.first())
                                 // 不再顺手在后台刷新另一个板块：冷启动与日常刷新都只动当前板块，
                                 // 另一个板块等用户真正切过去时再取
+                                // 移动版模板没有标签栏，首次进入就会缺这一排。补一次桌面版，
+                                // 只拿标签，不影响正文；拿到后写回缓存和快照，二次进入直接就有。
+                                if (fp.cats.isEmpty() && url.contains("mod=forumdisplay") &&
+                                    !url.contains("typeid=") && fp.threads.isNotEmpty()
+                                ) {
+                                    val desktop = url.replace("mobile=yes", "mobile=no")
+                                    HttpFetch.get(desktop) { cr ->
+                                        val cats = cr.getOrNull()?.let { Site.parseCatsFromHtml(it) }
+                                            ?: emptyList()
+                                        if (cats.isNotEmpty()) runOnUiThread {
+                                            val cur = forumCache[url] ?: return@runOnUiThread
+                                            if (cur.cats.isEmpty()) {
+                                                val merged = cur.copy(
+                                                    cats = mergeCats(prevCats(url), cats)
+                                                )
+                                                showForum(url, merged)
+                                                forumCache[url] = merged
+                                                SnapshotStore.put(url, merged)
+                                                Diag.log("load", "补齐标签 " + cats.size + " url=" + url)
+                                            }
+                                        }
+                                    }
+                                }
                                 if (fp.threads.isEmpty()) {
                                     // 兜底：有些老地址（forum-138-1.html）打开其实是帖子页。
                                     // 但列表地址本身绝不能走这条路——取页偶尔会残留上一篇帖子页

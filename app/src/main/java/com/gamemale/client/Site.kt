@@ -711,16 +711,7 @@ object Site {
         )
         if (doc.selectFirst(".threadListTit") != null) return parseMobileForum(doc, title)
 
-        val cats = ArrayList<CatTab>()
-        val seenCat = HashSet<String>()
-        for (a in doc.select("#thread_types li a")) {
-            val label = a.text().replace(Regex("\\s+"), "")
-            if (label.isEmpty()) continue
-            val href = a.absUrl("href")
-            if (href.isBlank() || !href.startsWith("http")) continue
-            if (!seenCat.add(href)) continue
-            cats.add(CatTab(label, href))
-        }
+        val cats = parseCats(doc)
 
         val threads = ArrayList<ThreadItem>()
         // 公告（非 normalthread_ 的 tbody）
@@ -776,6 +767,35 @@ object Site {
      * 帖子链接改写成 thread-{tid}-1-1.html，详情和预览图仍走电脑模板。
      * 分类标签这套模板里没有，留空，卡片上就不显示。
      */
+    /**
+     * 板块细分标签。移动版模板没有 #thread_types，所以两种模板都试一遍，
+     * 并在最后按 typeid 兜底，避免首次进入（mobile=yes）拿不到标签栏。
+     */
+    /** 单独解析标签，供移动版页面缺标签时用桌面版补一次。 */
+    fun parseCatsFromHtml(html: String): List<CatTab> =
+        runCatching { parseCats(Jsoup.parse(html, SITE)) }.getOrDefault(emptyList())
+
+    private fun parseCats(doc: org.jsoup.nodes.Document): List<CatTab> {
+        val out = ArrayList<CatTab>()
+        val seen = HashSet<String>()
+        fun push(label: String, href: String) {
+            val clean = label.replace(Regex("\\s+"), "")
+            if (clean.isEmpty()) return
+            if (href.isBlank() || !href.startsWith("http")) return
+            val key = Regex("[?&]typeid=(\\d+)").find(href)?.groupValues?.get(1) ?: href
+            if (!seen.add(key)) return
+            out.add(CatTab(clean, href))
+        }
+        for (a in doc.select("#thread_types li a")) push(a.text(), a.absUrl("href"))
+        if (out.isEmpty()) {
+            for (a in doc.select("a[href*=typeid=]")) {
+                if (!a.absUrl("href").contains("mod=forumdisplay")) continue
+                push(a.text(), a.absUrl("href"))
+            }
+        }
+        return out
+    }
+
     private fun parseMobileForum(doc: org.jsoup.nodes.Document, title: String): ForumPage {
         val threads = ArrayList<ThreadItem>()
         for (li in doc.select("div.threadlist li")) {
@@ -812,7 +832,7 @@ object Site {
             )
         }
         val (pages, pageNo, pageCount) = pagination(doc)
-        return ForumPage(title, emptyList(), threads, pages, pageNo, pageCount)
+        return ForumPage(title, parseCats(doc), threads, pages, pageNo, pageCount)
     }
 
     /**

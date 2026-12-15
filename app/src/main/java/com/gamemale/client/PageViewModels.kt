@@ -69,6 +69,11 @@ class HomeViewModel : ViewModel() {
         // 按地址归位，而不是按当前 tab 归位：后台刷新可能在切页之后才回来，
         // 不能因为此刻停在另一个 tab 就把响应丢掉，更不能写进当前页。
         when {
+            // 细分标签有自己的列表地址，不能写进板块槽位，否则切回板块会串数据。
+            url.contains("typeid=") -> {
+                followPage = page
+                followUrl = url
+            }
             url.contains("fid=150") -> {
                 animePage = page
                 animeUrl = url
