@@ -1358,7 +1358,7 @@ class MainActivity : ComponentActivity() {
         // 只标记这一页：已有内容用顶部圆圈，空白页用骨架。
         begin(url)
         Diag.log("load", "start nav=" + routes.top + " url=" + url)
-        if (forumSurface() && loadedForumUrl == url) retryCount = 0
+        if (forumSurface() && loadedForumUrl != url) retryCount = 0
         if (forumSurface()) {
             loadedForumUrl = url
             loadedForumTitle = forumTitle()
@@ -1520,6 +1520,11 @@ class MainActivity : ComponentActivity() {
                     Diag.log("load", "fail url=" + url + " reason=" + reason)
                     if (reason == "登录中") {
                         stopBusy(url)
+                        return@onFailure
+                    }
+                    if (reason.contains("请求太密集") || reason.contains("队列已满")) {
+                        retryCount = 0
+                        fail(url, reason + "，稍后再试")
                         return@onFailure
                     }
                     if (reason.contains("Cloudflare")) {

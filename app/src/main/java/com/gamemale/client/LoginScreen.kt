@@ -58,6 +58,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
@@ -100,7 +101,7 @@ internal fun LoginDialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = true
+            decorFitsSystemWindows = false
         )
     ) {
         if (ui.native) {
@@ -123,7 +124,7 @@ internal fun LoginDialog(
                     onBack = onClose,
                     actionLabel = "表单登录",
                     onAction = onUseForm,
-                    trailing = { CircleSlotBtn(onDone) { IconCheck() } },
+                    trailing = { CouiCircleSlotButton(onClick = onDone) { IconCheck() } },
                 )
             }
         }
@@ -345,7 +346,10 @@ private fun NativeLoginPage(
                         Spacer(Modifier.height(8.dp))
                         Txt("验证码", size = 12.sp, color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(8.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             val bytes = ui.seccode
                             val bitmap = remember(bytes) {
                                 bytes?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
@@ -383,7 +387,7 @@ private fun NativeLoginPage(
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(
-                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Txt("保持登录", size = 15.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
@@ -418,11 +422,26 @@ private fun NativeLoginPage(
     }
 }
 
-/** 登录页顶栏与内容之间的高度差：状态栏 + 顶栏本身。Dialog 内状态栏通常是 0。 */
+/** Dialog 首帧的 WindowInsets 常拿不到真实状态栏高度，这里用系统资源兜底。 */
+@Composable
+private fun loginStatusTopPx(): Int {
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    val insetsPx = with(density) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding().roundToPx()
+    }
+    val res = context.resources
+    val id = res.getIdentifier("status_bar_height", "dimen", "android")
+    val resPx = if (id != 0) res.getDimensionPixelSize(id) else with(density) { 24.dp.roundToPx() }
+    return maxOf(insetsPx, resPx)
+}
+
+/** 登录页顶栏与内容之间的高度差：状态栏 + 顶栏本身。 */
 @Composable
 private fun loginBarInset(): Dp {
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    return statusTop + CouiTopAppBarDefaults.height
+    val density = LocalDensity.current
+    val statusTop = loginStatusTopPx()
+    return with(density) { statusTop.toDp() } + CouiTopAppBarDefaults.height
 }
 
 /** 登录页统一顶栏：Android 14 走 COUI 原生顶栏（渐变模糊），低版本复用项目里的同一套模糊顶栏。 */
@@ -437,9 +456,7 @@ private fun LoginTopBar(
 ) {
     val colors = CouiTheme.colorScheme
     val dark = CouiTheme.isDark
-    val statusTopPx = with(LocalDensity.current) {
-        WindowInsets.statusBars.asPaddingValues().calculateTopPadding().roundToPx()
-    }
+    val statusTopPx = loginStatusTopPx()
     if (floatingChromeAllowed()) {
         CouiTopAppBar(
             modifier = Modifier.fillMaxWidth(),
@@ -514,8 +531,8 @@ private fun LoginQuestionPicker(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable { open = !open }
-                .padding(vertical = 10.dp),
+                .clickable { anchor.open { open = true } }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Txt("安全提问", size = 12.sp, color = colors.onSurfaceVariant)
@@ -537,7 +554,7 @@ private fun LoginQuestionPicker(
         expanded = open,
         onDismissRequest = { open = false },
         items = questions.map { (id, text) ->
-            CouiMenuItem(value = id, text = text, checked = id == selected)
+            CouiMenuItem(value = id, text = text)
         },
         onItemClick = { item ->
             onSelect(item.value)

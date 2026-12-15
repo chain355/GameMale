@@ -3727,6 +3727,53 @@ internal fun CircleSlotBtn(onClick: () -> Unit, content: @Composable () -> Unit)
     ) { content() }
 }
 
+/** 与 [CouiCircleButton] 同一套玻璃圆底/描边/按压，但内容用槽位传入（如对勾图标）。 */
+@Composable
+internal fun CouiCircleSlotButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    backdrop: CouiBackdrop? = rememberCouiWindowBackdrop(),
+    tint: Color? = null,
+    containerColor: Color? = null,
+    blurPx: Float = -1f,
+    content: @Composable () -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    val shape = CircleShape
+    val dark = colors.onSurface.luminance() > 0.5f
+    val glass = if (containerColor != null) {
+        Modifier.background(containerColor)
+    } else if (glassAllowed() && backdrop != null) {
+        Modifier.drawCouiBackdrop(
+            backdrop = backdrop,
+            shape = { shape },
+            effects = { blur(if (blurPx < 0f) 16.dp.toPx() else blurPx) },
+            onDrawSurface = {
+                drawRect(colors.container.copy(alpha = if (dark) 0.18f else 0.52f))
+            },
+        )
+    } else {
+        Modifier.background(colors.container.copy(alpha = if (dark) 0.22f else 0.88f))
+    }
+    Box(
+        Modifier
+            .size(40.dp)
+            .clip(shape)
+            .then(glass)
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = if (dark) 0.18f else 0.50f), Color.White.copy(alpha = 0.03f))
+                ),
+                shape
+            )
+            .pressMorph(onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { content() }
+    }
+}
+
 @Composable
 private fun IconRefresh() {
     val c = CouiTheme.colorScheme.onSurfaceVariant
@@ -8204,15 +8251,21 @@ private fun SettingsView(
         }
     }
 
-    /** 卡片内行与行之间的极细分隔线：所有模式都跟随主题描边色，深色/浅色/高对比度一致。 */
+    /** 卡片内行与行之间的极细分隔线：亮色浅灰、深色高对比度深灰、深色关高对比度沿用主题描边。 */
     @Composable
     fun itemSplit() {
+        val dark = colors.onSurface.luminance() > 0.5f
+        val line = when {
+            !dark -> LightDivider
+            highContrast -> DarkDivider
+            else -> colors.outlineVariant.copy(alpha = 0.55f)
+        }
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(vertical = 2.dp)
                 .height(0.6.dp)
-                .background(colors.outlineVariant.copy(alpha = 0.55f))
+                .background(line)
         )
     }
     LazyColumn(
@@ -8592,6 +8645,12 @@ private fun SettingsView(
         )
     }
 }
+
+/** 设置页浅色模式分隔线：固定浅灰，不跟强调色走，避免在白底上太显眼。 */
+private val LightDivider = Color(0xFFE6E7EA)
+
+/** 深色高对比度模式的分隔线：深灰，既不在纯黑底上发白刺眼，也保持清晰可见。 */
+private val DarkDivider = Color(0xFF3A3D42)
 
 /** 设置页的「标题 + 说明 + 原生开关」行，整行可点。 */
 @Composable
