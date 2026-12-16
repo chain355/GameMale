@@ -5913,20 +5913,56 @@ private fun DiscoverSubTabs(
     val selectedIndex = selected - base
     // 统一走 COUI 原生 ChipTab（自带轮廓光与玻璃材质），不再按系统版本降级成自绘胶囊。
     // 没有采样源时给一枚本地源兜底，组件本身仍按官方材质绘制。
-    val localSource = rememberCouiBackdrop()
-    ChipTabRow(
-        modifier = Modifier.fillMaxWidth(),
-        items = tabs.mapIndexed { index, tab -> CouiChipTabItem(index, tab.second) },
-        selectedKey = selectedIndex.takeIf { it in tabs.indices },
-        onSelectedKeyChange = { key -> (key as? Int)?.let { onSelect(base + it) } },
-        backdrop = backdrop ?: localSource,
-        dark = CouiTheme.isDark,
-        textStyle = androidx.compose.ui.text.TextStyle(
-            fontSize = 13.sp,
-            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-        ),
-    )
+    if (android.os.Build.VERSION.SDK_INT >= 34) {
+        val localSource = rememberCouiBackdrop()
+        ChipTabRow(
+            modifier = Modifier.fillMaxWidth(),
+            items = tabs.mapIndexed { index, tab -> CouiChipTabItem(index, tab.second) },
+            selectedKey = selectedIndex.takeIf { it in tabs.indices },
+            onSelectedKeyChange = { key -> (key as? Int)?.let { onSelect(base + it) } },
+            backdrop = backdrop ?: localSource,
+            dark = CouiTheme.isDark,
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 13.sp,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+            ),
+        )
+    } else {
+        // COUI ChipTabRow 的凝光材质依赖 Android 14 的 AGSL 运行时着色器，
+        // 低版本（实测 Android 13）会直接抛 IllegalArgumentException 闪退。
+        // 低版本退回 COUI 官方 Button（backdrop = null，不带实时模糊）绘制同款胶囊。
+        val dark = CouiTheme.isDark
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEachIndexed { index, tab ->
+                val isSelected = index == selectedIndex
+                val btnColors = if (isSelected) CouiButtonDefaults.primaryColors(colors.accent)
+                else CouiButtonDefaults.secondaryColors(dark)
+                CouiButton(
+                    onClick = { onSelect(base + index) },
+                    backdrop = null,
+                    dark = dark,
+                    style = if (isSelected) CouiButtonStyle.Primary else CouiButtonStyle.Secondary,
+                    colors = btnColors,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    CouiText(
+                        text = tab.second,
+                        kind = CouiTextKind.Button,
+                        color = btnColors.content
+                    )
+                }
+            }
+        }
+    }
 }
 
 /** 一个帖子流。卡片带点击区域标记，进详情时复用和谐动漫那套展开动画。 */
@@ -10962,23 +10998,51 @@ private fun BoardTagChip(
     onFollow: (() -> Unit)?,
 ) {
     val colors = CouiTheme.colorScheme
-    ChipTab(
-        selected = selected,
-        onClick = onOpen,
-        label = label,
-        backdrop = backdrop,
-        dark = dark,
-        contentColor = if (selected) Color.White else CouiChipTabDefaults.contentColor(dark),
-        selectedColor = colors.accent,
-        selectedContentColor = Color.White,
-        textStyle = androidx.compose.ui.text.TextStyle(
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-        ),
-        icon = if (onFollow == null || followed) null else {
-            {
-                // 关注热区单独吃掉点击，避免顺带触发标签切换。
+    if (android.os.Build.VERSION.SDK_INT >= 34) {
+        ChipTab(
+            selected = selected,
+            onClick = onOpen,
+            label = label,
+            backdrop = backdrop,
+            dark = dark,
+            contentColor = if (selected) Color.White else CouiChipTabDefaults.contentColor(dark),
+            selectedColor = colors.accent,
+            selectedContentColor = Color.White,
+            textStyle = androidx.compose.ui.text.TextStyle(
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+            ),
+            icon = if (onFollow == null || followed) null else {
+                {
+                    // 关注热区单独吃掉点击，避免顺带触发标签切换。
+                    Box(
+                        Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onFollow),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        IconImg(CouiIcons.Filled.Add, 12.dp, CouiChipTabDefaults.contentColor(dark))
+                    }
+                }
+            },
+        )
+    } else {
+        // Android 14 以下 ChipTab 的凝光着色器不可用，退回 COUI 官方 Button 胶囊。
+        val contentColor = if (selected) Color.White else CouiChipTabDefaults.contentColor(dark)
+        val btnColors = if (selected) CouiButtonDefaults.primaryColors(colors.accent)
+        else CouiButtonDefaults.secondaryColors(dark)
+        CouiButton(
+            onClick = onOpen,
+            backdrop = null,
+            dark = dark,
+            style = if (selected) CouiButtonStyle.Primary else CouiButtonStyle.Secondary,
+            colors = btnColors,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+            modifier = Modifier.height(28.dp)
+        ) {
+            if (onFollow != null && !followed) {
                 Box(
                     Modifier
                         .size(16.dp)
@@ -10986,11 +11050,17 @@ private fun BoardTagChip(
                         .clickable(onClick = onFollow),
                     contentAlignment = Alignment.Center
                 ) {
-                    IconImg(CouiIcons.Filled.Add, 12.dp, CouiChipTabDefaults.contentColor(dark))
+                    IconImg(CouiIcons.Filled.Add, 12.dp, contentColor)
                 }
+                Spacer(Modifier.width(2.dp))
             }
-        },
-    )
+            CouiText(
+                text = label,
+                kind = CouiTextKind.Button,
+                color = contentColor
+            )
+        }
+    }
 }
 
 
