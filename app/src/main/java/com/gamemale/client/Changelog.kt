@@ -19,6 +19,10 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.2.5",
+            changes = listOf("应用显示名称统一为「GameMale」", "设置页「特色功能」介绍按当前版本能力重写（关注页与全部关注、板块标签栏、发现页滚动推荐图、数据导入导出、半屏面板等）")
+        ),
+        Release(
             "7.2.4",
             fixes = listOf("Android 14 以下系统进入发现页闪退：COUI ChipTab 凝光材质依赖 Android 14 运行时着色器，低版本自动退回 COUI 普通胶囊按钮，高版本保持原生材质不变")
         ),

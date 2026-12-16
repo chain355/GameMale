@@ -33,7 +33,7 @@
             android:layout_weight="1"
             android:maxLines="1"
             android:ellipsize="end"
-            android:text="Gamemale"
+            android:text="GameMale"
             android:textSize="15sp"
             android:textStyle="bold"
             android:textColor="#1B1C1E" />
