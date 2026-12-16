@@ -5468,13 +5468,14 @@ private fun ForumDetail(
             page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
             ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
-            topInset = if (isSearch) LocalBarInset.current else 4.dp,
+            // 非搜索页：把 ForumView 自带的 12dp 顶部内边距抵掉，排序按钮紧接标签栏
+            topInset = if (isSearch) LocalBarInset.current else (-12).dp,
             listHeader = if (isSearch) null else {
                 {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(horizontal = 4.dp, vertical = 0.dp),
                         horizontalArrangement = Arrangement.Start
                     ) {
                         ForumSortButton(forum.url.contains("filter=reply"), onFollowSort)
@@ -5509,7 +5510,7 @@ private fun BoardDetailHeader(
         Modifier
             .fillMaxWidth()
             .padding(top = LocalBarInset.current)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (cats.isNotEmpty()) 0.dp else 8.dp),
         verticalArrangement = Arrangement.Top
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

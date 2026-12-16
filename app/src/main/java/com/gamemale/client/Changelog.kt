@@ -19,6 +19,10 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.2.2",
+            fixes = listOf("板块详情页标签栏与帖子排序按钮之间的多余边距已去掉，排序按钮紧贴标签栏下方")
+        ),
+        Release(
             "7.2.1",
             changes = listOf(
                 "板块详情标签栏只显示「当前标签 + 后相邻标签」，点「更多」里的标签后标签栏自动以该标签为起点；关注页板块切换菜单给当前展示的板块加选中态"
