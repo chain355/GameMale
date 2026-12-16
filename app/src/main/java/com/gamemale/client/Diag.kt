@@ -78,6 +78,44 @@ object Diag {
         ctx.startActivity(Intent.createChooser(i, "导出诊断日志").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
+    /** SAF 目录树 uri 对应的文件夹展示名（只取最后一级目录名）。 */
+    fun treeDisplayName(ctx: Context, treeUri: android.net.Uri): String? {
+        return runCatching {
+            val docId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+            val docUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            ctx.contentResolver.query(
+                docUri,
+                arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: treeUri.lastPathSegment?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
+            ?: treeUri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+    }
+
+    /** 把当前日志写入用户通过系统文件管理器选定的目录，返回生成的文件名。 */
+    fun saveToTree(ctx: Context, treeUri: android.net.Uri): String {
+        val f = file ?: throw IllegalStateException("日志未初始化")
+        if (!f.exists()) {
+            f.parentFile?.mkdirs()
+            f.writeText("(还没有日志)\n")
+        }
+        val name = "gamemale-log-" +
+            java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
+        val resolver = ctx.contentResolver
+        val parentId = android.provider.DocumentsContract.getTreeDocumentId(treeUri)
+        val parentUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+        val docUri = android.provider.DocumentsContract.createDocument(
+            resolver, parentUri, "text/plain", name
+        ) ?: throw IllegalStateException("无法在所选目录创建文件")
+        resolver.openOutputStream(docUri)?.use { out ->
+            f.inputStream().use { it.copyTo(out) }
+        } ?: throw IllegalStateException("无法写入所选目录")
+        return name
+    }
+
     fun clear() {
         runCatching { file?.delete() }
     }

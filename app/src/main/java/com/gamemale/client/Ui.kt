@@ -1603,6 +1603,8 @@ fun AppUi(
     onClearCache: () -> Unit = {},
     onExportLogs: () -> Unit = {},
     onSaveLogs: () -> Unit = {},
+    onPickLogDir: () -> Unit = {},
+    logExportDirName: String = "",
     onExportData: () -> Unit = {},
     onImportData: () -> Unit = {},
     onRefreshThread: () -> Unit = {},
@@ -2569,6 +2571,8 @@ fun AppUi(
                                     onClearCache = onClearCache,
                                     onExportLogs = onExportLogs,
                                     onSaveLogs = onSaveLogs,
+                                    onPickLogDir = onPickLogDir,
+                                    logExportDirName = logExportDirName,
                                     onExportData = onExportData,
                                     onImportData = onImportData,
                                     follows = follows,
@@ -9056,6 +9060,8 @@ private fun SettingsView(
     onClearCache: () -> Unit,
     onExportLogs: () -> Unit = {},
     onSaveLogs: () -> Unit = {},
+    onPickLogDir: () -> Unit = {},
+    logExportDirName: String = "",
     onExportData: () -> Unit = {},
     onImportData: () -> Unit = {},
     follows: List<FollowStore.Entry> = emptyList(),
@@ -9420,11 +9426,26 @@ private fun SettingsView(
                     value = "",
                     open = false
                 ) { anchor, couiAnchor ->
+                    val hasDir = logExportDirName.isNotBlank()
+                    val items = if (hasDir) {
+                        listOf("导出到 " + logExportDirName, "分享诊断日志", "重新选择导出目录")
+                    } else {
+                        listOf("选择导出目录", "分享诊断日志")
+                    }
                     onOpenMenu(
                         SettingsMenuState(
-                            "导出诊断日志", anchor,
-                            listOf("导出到 Download", "分享诊断日志"), -1,
-                            onPick = { i -> if (i == 0) onSaveLogs() else onExportLogs() },
+                            "导出诊断日志", anchor, items, -1,
+                            onPick = { i ->
+                                if (hasDir) {
+                                    when (i) {
+                                        0 -> onSaveLogs()
+                                        1 -> onExportLogs()
+                                        else -> onPickLogDir()
+                                    }
+                                } else {
+                                    if (i == 0) onPickLogDir() else onExportLogs()
+                                }
+                            },
                             couiAnchor = couiAnchor
                         )
                     )

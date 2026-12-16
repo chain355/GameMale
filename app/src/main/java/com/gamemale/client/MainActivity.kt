@@ -418,6 +418,10 @@ class MainActivity : ComponentActivity() {
         currentAccountId = Accounts.currentId(this)
         history = HistoryStore.load(this)
         attachments = AttachmentStore.load(this)
+        getSharedPreferences("gm", MODE_PRIVATE).let { sp ->
+            logDirTree = sp.getString("logExportTree", "").orEmpty()
+            logDirName = sp.getString("logExportDirName", "").orEmpty()
+        }
         follows = FollowStore.withAll(FollowStore.load(this))
         Diag.log("history", "启动载入 " + history.size + " 条")
 
@@ -660,10 +664,17 @@ class MainActivity : ComponentActivity() {
                     onLoginRetry = { loginSession.retry() },
                     onLoginUseWeb = { loginSession.useWeb() },
                     onSaveLogs = {
-                        runCatching { Diag.saveToDownload(this@MainActivity) }
-                            .onSuccess { toast("日志已导出到 Download") }
-                            .onFailure { toast("导出失败：" + (it.message ?: "未知错误")) }
+                        val tree = logDirTree
+                        if (tree.isBlank()) {
+                            openLogDirPicker()
+                        } else {
+                            runCatching { Diag.saveToTree(this@MainActivity, Uri.parse(tree)) }
+                                .onSuccess { toast("日志已导出到 " + logDirName) }
+                                .onFailure { toast("导出失败：" + (it.message ?: "未知错误")) }
+                        }
                     },
+                    onPickLogDir = { openLogDirPicker() },
+                    logExportDirName = logDirName,
                     onLoginUseForm = { loginSession.useForm() },
                     verifyPage = verifyPage,
                     verifyWeb = verifyWeb,
@@ -1153,6 +1164,34 @@ class MainActivity : ComponentActivity() {
     private var aggGen = 0
     private var allFollowLoaded = false
 
+    /** 用户通过系统文件管理器选定的日志导出目录（SAF tree uri）与展示用文件夹名。 */
+    private var logDirTree by mutableStateOf("")
+    private var logDirName by mutableStateOf("")
+
+    private val logDirLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { contentResolver.takePersistableUriPermission(uri, flags) }
+        val name = Diag.treeDisplayName(this, uri) ?: "导出目录"
+        getSharedPreferences("gm", MODE_PRIVATE).edit()
+            .putString("logExportTree", uri.toString())
+            .putString("logExportDirName", name)
+            .commit()
+        logDirTree = uri.toString()
+        logDirName = name
+        // 选好目录后立刻把当前日志导出到该目录。
+        runCatching { Diag.saveToTree(this, uri) }
+            .onSuccess { toast("日志已导出到 " + name) }
+            .onFailure { toast("导出失败：" + (it.message ?: "未知错误")) }
+    }
+
+    private fun openLogDirPicker() {
+        runCatching { logDirLauncher.launch(null) }
+            .onFailure { toast("无法打开文件夹选择器：" + (it.message ?: "未知错误")) }
+    }
+
     /** 关注页「全部关注」：逐个用手机模板拉已关注项的列表，再在界面层合并排序。 */
     private fun loadAllFollow(force: Boolean = true) {
         val entries = follows.filter { it.kind != FollowStore.KIND_ALL }
@@ -1579,7 +1618,10 @@ class MainActivity : ComponentActivity() {
         Diag.log("nav", "long press mark all read tab=" + tab)
         val ids = when (tab) {
             FOLLOW_TAB -> {
-                currentFollowPage()?.threads
+                val page = if (follows.getOrNull(followIndex)?.kind == FollowStore.KIND_ALL) {
+                    buildAllFollowPage()
+                } else currentFollowPage()
+                page?.threads
                     ?.filter { !ContentPrefs.hit(it.title, blockedWords) }
                     ?.mapNotNull { it.tid.toLongOrNull() }
                     ?.filter { it > 0 }
