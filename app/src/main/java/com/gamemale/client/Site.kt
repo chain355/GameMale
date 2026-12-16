@@ -812,6 +812,13 @@ object Site {
     private fun parseCats(doc: org.jsoup.nodes.Document): List<CatTab> {
         val out = ArrayList<CatTab>()
         val seen = HashSet<String>()
+        // 帖子数在源码里是标签名后面的 <span class="xg1 num">8691</span>，
+        // a.text() 会把它拼成「兽人向8691」。这里按源码结构先摘掉 num 节点再取文本。
+        fun catLabel(a: Element): String {
+            val c = a.clone()
+            c.select("span.num, em.num").remove()
+            return cleanCatName(c.text())
+        }
         fun push(label: String, href: String) {
             val clean = cleanCatName(label)
             if (clean.isEmpty()) return
@@ -820,11 +827,11 @@ object Site {
             if (!seen.add(key)) return
             out.add(CatTab(clean, href))
         }
-        for (a in doc.select("#thread_types li a")) push(a.text(), a.absUrl("href"))
+        for (a in doc.select("#thread_types li a")) push(catLabel(a), a.absUrl("href"))
         if (out.isEmpty()) {
             for (a in doc.select("a[href*=typeid=]")) {
                 if (!a.absUrl("href").contains("mod=forumdisplay")) continue
-                push(a.text(), a.absUrl("href"))
+                push(catLabel(a), a.absUrl("href"))
             }
         }
         return out

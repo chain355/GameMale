@@ -5389,7 +5389,9 @@ private fun FollowSwitchButton(
     CouiMenu(
         expanded = open,
         onDismissRequest = { open = false },
-        items = follows.mapIndexed { i, e -> CouiMenuItem(value = i, text = e.name) },
+        items = follows.mapIndexed { i, e ->
+            CouiMenuItem(value = i, text = e.name, selected = i == followIndex)
+        },
         onItemClick = { picked ->
             open = false
             val idx = picked.value
@@ -5461,8 +5463,6 @@ private fun ForumDetail(
                 currentUrl = forum.url,
                 onOpenTag = { tagUrl -> onLoad(tagUrl, NavArrival.InPlace) },
             )
-            // 标签栏与下面的帖子列表之间留出 16dp 呼吸空间
-            if (page?.cats?.isNotEmpty() == true) Spacer(Modifier.height(16.dp))
         }
         ForumView(
             page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
@@ -5500,7 +5500,8 @@ private fun BoardDetailHeader(
     currentUrl: String = "",
     onOpenTag: (String) -> Unit = {},
 ) {
-    val followed = followedKeys.contains(boardUrl)
+    val boardRoot = Site.boardListUrl(boardUrl)
+    val followed = followedKeys.contains(boardRoot)
     val colors = CouiTheme.colorScheme
     val dark = CouiTheme.isDark
     val localTagSource = rememberCouiBackdrop()
@@ -5509,7 +5510,7 @@ private fun BoardDetailHeader(
             .fillMaxWidth()
             .padding(top = LocalBarInset.current)
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.Top
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (icon.isNotBlank()) {
@@ -5532,19 +5533,20 @@ private fun BoardDetailHeader(
                 Txt(name, size = 17.sp, weight = FontWeight.Bold, color = colors.onSurface, maxLines = 1)
                 Txt("$count 个主题", size = 12.sp, color = colors.onSurfaceVariant)
             }
-            FollowToggleButton(followed) { onToggleFollow(name, boardUrl, icon, "board") }
+            FollowToggleButton(followed) { onToggleFollow(name, boardRoot, icon, "board") }
         }
         if (cats.isNotEmpty()) {
-            // 标签栏只放「当前标签 + 前后邻居」，其余收进「更多」的 COUI menu。
+            Spacer(Modifier.height(16.dp))
+            // 标签栏只放「当前标签 + 后相邻标签」，其余收进「更多」的 COUI menu。
             val curType = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
             val curIndex = if (curType == null) 0 else
                 cats.indexOfFirst {
                     Regex("[?&]typeid=(\\d+)").find(it.url)?.groupValues?.get(1) == curType
                 }.let { if (it < 0) 0 else it }
-            val allFit = cats.size <= 3
+            val allFit = cats.size <= 2
             val visibleIdx: List<Int> = if (allFit) cats.indices.toList() else {
-                val start = (curIndex - 1).coerceIn(0, (cats.size - 3).coerceAtLeast(0))
-                (start until (start + 3).coerceAtMost(cats.size)).toList()
+                val start = curIndex.coerceIn(0, (cats.size - 2).coerceAtLeast(0))
+                listOf(start, (start + 1).coerceAtMost(cats.size - 1)).distinct()
             }
             val moreIdx = cats.indices.filter { it !in visibleIdx }
             fun tagTarget(cat: CatTab): String {

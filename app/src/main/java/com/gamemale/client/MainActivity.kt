@@ -1430,7 +1430,14 @@ class MainActivity : ComponentActivity() {
                         e.copy(name = title + " - " + Site.cleanCatName(e.name))
                     } else e
                 }
-                if (changed) follows = FollowStore.reorder(this, next)
+                if (changed) {
+                    // 落盘放后台，别在解析回主线程时同步写文件
+                    val migrated = next
+                    Thread {
+                        FollowStore.reorder(this, migrated)
+                        runOnUiThread { follows = FollowStore.withAll(migrated) }
+                    }.start()
+                }
             }
         }
     }
