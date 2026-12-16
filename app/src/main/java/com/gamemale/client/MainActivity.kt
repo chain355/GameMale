@@ -4973,7 +4973,8 @@ class MainActivity : ComponentActivity() {
 
     private fun beginReplyFlow() {
         taskFlow = TaskFlow(listOf(
-            FlowStep("提交回复", StepMark.Running, "提交中……"),
+            FlowStep("刷新帖子", StepMark.Running, "先获取最新页面"),
+            FlowStep("提交回复", StepMark.Pending, "提交到刷新后的帖子"),
             FlowStep("等待更新", StepMark.Pending, "等待约1秒"),
             FlowStep("核对回复", StepMark.Pending, "按当前最后一页核对本次回复")
         ))
@@ -5151,6 +5152,32 @@ class MainActivity : ComponentActivity() {
         }
         replyBody = text
         beginReplyFlow()
+        // 先刷新帖子，用刷新后的页面提交回复，避免旧页面里的 formhash/会话与站点不同步导致回复异常。
+        reload { refreshed ->
+            if (taskFlow == null) return@reload
+            if (!refreshed) {
+                taskFlow = taskFlow
+                    ?.finishRunning(StepMark.Failed, "刷新失败")
+                    ?.withResult(FlowResult(
+                        title = "回复没有发出去",
+                        message = "没能先刷新帖子，回复尚未提交。内容还在，可以再试一次。",
+                        mark = StepMark.Failed,
+                        primary = "重试",
+                        action = FlowAction.RetryReply,
+                        secondary = "返回修改",
+                        secondaryAction = FlowAction.Edit
+                    ))
+                return@reload
+            }
+            taskFlow = taskFlow
+                ?.finishRunning(StepMark.Done, "已获取最新页面")
+                ?.startNext("正在提交到刷新后的帖子")
+            submitReplyOnFreshPage(text)
+        }
+    }
+
+    /** 用刷新后的 lastHtml 里的 #fastpostform 提交回复。 */
+    private fun submitReplyOnFreshPage(text: String) {
         val form = Site.parseForm(lastHtml, "#fastpostform")
         Diag.log(
             "reply",

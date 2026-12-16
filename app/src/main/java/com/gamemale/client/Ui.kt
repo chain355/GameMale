@@ -2840,6 +2840,36 @@ fun AppUi(
                 )
             }
         }
+        // 回复/评分/读取评分页时的状态浮层：与自动任务同款，可左右横划关闭。
+        val activeFlow = taskFlow
+        if (activeFlow != null) {
+            if (activeFlow.result == null) {
+                val taskLift = when {
+                    route is AppRoute.Thread -> 74.dp
+                    showBottomBar && route == AppRoute.Home && !inHistorySelection -> 88.dp
+                    else -> 16.dp
+                }
+                AnimatedVisibility(
+                    visible = true,
+                    modifier = Modifier.align(Alignment.BottomCenter).zIndex(31f),
+                    enter = slideInVertically(tween(280)) { it } + fadeIn(tween(200)),
+                    exit = fadeOut(tween(140))
+                ) {
+                    TaskFlowBanner(
+                        flow = activeFlow,
+                        lift = taskLift,
+                        blur = menuBlur,
+                        blurEnabled = blurBg,
+                        onSwipeDismiss = { onFlowAction(FlowAction.Dismiss) }
+                    )
+                }
+            } else {
+                TaskFlowResultDialog(
+                    flow = activeFlow,
+                    onAction = onFlowAction
+                )
+            }
+        }
         if (replyOpen) ReplyDialog(
             replyComposerKey,
             replyDraft,
@@ -7667,13 +7697,14 @@ private fun CouiComposerBar(
     onValueChange: (String) -> Unit,
     placeholder: String,
     onSubmit: () -> Unit,
-    backdrop: CouiBackdrop?
+    backdrop: CouiBackdrop?,
+    allowEmpty: Boolean = false
 ) {
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val shape = RoundedCornerShape(24.dp)
     val hint = colors.onSurface.copy(alpha = if (dark) 0.30f else 0.26f)
-    val canSend = value.isNotBlank()
+    val canSend = allowEmpty || value.isNotBlank()
     val field = if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
@@ -7771,7 +7802,8 @@ private fun CouiMessageField(
         onValueChange = onValueChange,
         placeholder = placeholder,
         onSubmit = { onSubmit(value) },
-        backdrop = backdrop
+        backdrop = backdrop,
+        allowEmpty = allowEmpty
     )
 }
 
@@ -7973,31 +8005,10 @@ private fun ReplyDialog(
     onAction: (FlowAction) -> Unit,
     backdrop: CouiBackdrop?
 ) {
+    // 任务流进行中与失败结果分别由根层底部浮层、COUI 多操作弹窗展示；
+    // 这里只在没有任务流时显示输入栏（「返回修改」清掉任务流后会回到输入栏）。
     if (flow == null) {
         ReplyComposer(seed, initial, editing, onCancel, onSend, backdrop)
-        return
-    }
-    AppDialog(
-        onDismissRequest = { if (!flow.locked) onCancel(initial) },
-        properties = DialogProperties(
-            dismissOnClickOutside = !flow.locked,
-            dismissOnBackPress = !flow.locked,
-            scrimAlpha = 0.32f
-        )
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .dialogPlate()
-                .padding(18.dp)
-        ) {
-            DialogHead(if (editing) "编辑回复" else "回复", { if (!flow.locked) onCancel(initial) })
-            Spacer(Modifier.height(10.dp))
-            TaskFlowView(flow) { action ->
-                if (action == FlowAction.Dismiss || action == FlowAction.Login) onCancel(initial)
-                if (action != FlowAction.Dismiss) onAction(action)
-            }
-        }
     }
 }
 
@@ -8011,42 +8022,135 @@ private fun RateDialog(
     onAction: (FlowAction) -> Unit,
     backdrop: CouiBackdrop?
 ) {
+    // 读取评分页与提交评分的状态统一走根层底部浮层；失败走 COUI 多操作弹窗。
     if (flow == null) {
         RateComposer(initial, fields, onCancel, onSend, backdrop)
-        return
     }
-    // 有最终结果（失败、待重试）时仍然给出原来的操作面板；只有读取评分项的过程改为压暗 + 转圈。
-    if (flow.result != null) {
-        AppDialog(
-            onDismissRequest = { if (!flow.locked) onCancel(initial) },
-            properties = DialogProperties(
-                dismissOnClickOutside = !flow.locked,
-                dismissOnBackPress = !flow.locked,
-                scrimAlpha = 0.32f
+}
+
+/** 回复/评分/读取评分页的状态浮层：外观与横划关闭手势沿用自动任务底部横幅。 */
+@Composable
+private fun TaskFlowBanner(
+    flow: TaskFlow,
+    lift: Dp,
+    blur: PageBlur?,
+    blurEnabled: Boolean,
+    onSwipeDismiss: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    val shape = RoundedCornerShape(18.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(start = 16.dp, end = 16.dp, bottom = lift)
+            .graphicsLayer {
+                translationX = offset.value
+                alpha = (1f - kotlin.math.abs(offset.value) / 420f).coerceIn(0.15f, 1f)
+            }
+            .pointerInput(flow) {
+                val threshold = 72.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragCancel = {
+                        scope.launch { offset.animateTo(0f, tween(180)) }
+                    },
+                    onDragEnd = {
+                        val x = offset.value
+                        scope.launch {
+                            if (kotlin.math.abs(x) >= threshold) {
+                                offset.animateTo(if (x >= 0f) 980f else -980f, tween(160))
+                                onSwipeDismiss()
+                            } else {
+                                offset.animateTo(0f, tween(180))
+                            }
+                        }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        scope.launch { offset.snapTo(offset.value + dragAmount) }
+                    }
+                )
+            }
+            .clip(shape)
+            .frost(
+                blur,
+                blurEnabled,
+                radius = 30f,
+                tint = colors.container.copy(alpha = 0.66f),
+                fallback = colors.container
             )
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .dialogPlate()
-                    .padding(18.dp)
-                    .verticalScroll(rememberScrollState())
+            .border(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.03f))
+                ),
+                shape
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        flow.steps.forEachIndexed { index, step ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                DialogHead("评分", { if (!flow.locked) onCancel(initial) })
-                Spacer(Modifier.height(10.dp))
-                TaskFlowView(flow) { action ->
-                    if (action == FlowAction.Dismiss || action == FlowAction.Login) onCancel(initial)
-                    if (action != FlowAction.Dismiss) onAction(action)
+                StepMarkIcon(step.mark)
+                Spacer(Modifier.width(9.dp))
+                Column(Modifier.weight(1f)) {
+                    Txt(
+                        step.title,
+                        size = 13.sp,
+                        weight = FontWeight.Medium,
+                        color = when (step.mark) {
+                            StepMark.Failed -> Color(0xFFE25C4A)
+                            StepMark.Warn -> Color(0xFFC48A2A)
+                            StepMark.Pending -> colors.onSurfaceVariant
+                            else -> colors.onSurface
+                        }
+                    )
+                    if (step.detail.isNotBlank()) {
+                        Spacer(Modifier.height(1.dp))
+                        Txt(step.detail, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f)
+                    }
                 }
             }
         }
-        return
     }
-    // 读取评分明细也走 COUI 原生加载弹窗，材质模糊和转圈动画由组件统一。
-    CouiLoadingDialog(
-        message = flow.steps.lastOrNull()?.detail?.ifBlank { "正在读取评分明细…" } ?: "正在读取评分明细…",
-        backdrop = backdrop,
-        onDismiss = if (!flow.locked) ({ onCancel(initial) }) else null
+}
+
+/** 提交失败/被拒时的 COUI 原生多操作弹窗（竖排操作按钮，沿用库里的 Dialog 与材质）。 */
+@Composable
+private fun TaskFlowResultDialog(flow: TaskFlow, onAction: (FlowAction) -> Unit) {
+    val result = flow.result ?: return
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (glassAllowed() && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    val rows = mutableListOf<List<CouiDialogAction>>()
+    fun add(text: String?, action: FlowAction, primary: Boolean = false) {
+        if (text.isNullOrBlank()) return
+        rows.add(listOf(CouiDialogAction(
+            text = text,
+            onClick = { onAction(action) },
+            style = if (primary) CouiDialogActionStyle.Primary else CouiDialogActionStyle.Secondary,
+            colors = if (primary) CouiDialogDefaults.primaryActionColors(colors.accent) else null
+        )))
+    }
+    add(result.primary, result.action, primary = true)
+    add(result.secondary, result.secondaryAction)
+    add(result.tertiary, result.tertiaryAction)
+    add(result.trailing, result.trailingAction)
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = { onAction(FlowAction.Dismiss) },
+        title = result.title,
+        message = result.message,
+        actionRows = rows,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
     )
 }
 
