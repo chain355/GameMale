@@ -5468,8 +5468,8 @@ private fun ForumDetail(
             page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
             ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
-            // 非搜索页：把 ForumView 自带的 12dp 顶部内边距抵掉，排序按钮紧接标签栏
-            topInset = if (isSearch) LocalBarInset.current else (-12).dp,
+            // 非搜索页：ForumView 自带 12dp 顶部内边距，抵掉 4dp 后标签栏与排序按钮之间保留 8dp
+            topInset = if (isSearch) LocalBarInset.current else (-4).dp,
             listHeader = if (isSearch) null else {
                 {
                     Row(
@@ -5510,7 +5510,7 @@ private fun BoardDetailHeader(
         Modifier
             .fillMaxWidth()
             .padding(top = LocalBarInset.current)
-            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = if (cats.isNotEmpty()) 0.dp else 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.Top
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -5538,16 +5538,17 @@ private fun BoardDetailHeader(
         }
         if (cats.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
-            // 标签栏只放「当前标签 + 后相邻标签」，其余收进「更多」的 COUI menu。
+            // 标签栏放「当前标签 + 前后相邻标签」，其余收进「更多」的 COUI menu。
             val curType = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
             val curIndex = if (curType == null) 0 else
                 cats.indexOfFirst {
                     Regex("[?&]typeid=(\\d+)").find(it.url)?.groupValues?.get(1) == curType
                 }.let { if (it < 0) 0 else it }
-            val allFit = cats.size <= 2
+            val allFit = cats.size <= 3
             val visibleIdx: List<Int> = if (allFit) cats.indices.toList() else {
-                val start = curIndex.coerceIn(0, (cats.size - 2).coerceAtLeast(0))
-                listOf(start, (start + 1).coerceAtMost(cats.size - 1)).distinct()
+                listOf(curIndex - 1, curIndex, curIndex + 1)
+                    .filter { it in cats.indices }
+                    .distinct()
             }
             val moreIdx = cats.indices.filter { it !in visibleIdx }
             fun tagTarget(cat: CatTab): String {

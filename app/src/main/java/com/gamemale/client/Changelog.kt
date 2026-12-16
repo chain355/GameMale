@@ -19,6 +19,10 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.2.3",
+            fixes = listOf("板块详情页标签栏与帖子排序按钮之间保留 8dp 间距", "标签栏改为显示当前标签及其前后相邻标签，其余收进更多菜单")
+        ),
+        Release(
             "7.2.2",
             fixes = listOf("板块详情页标签栏与帖子排序按钮之间的多余边距已去掉，排序按钮紧贴标签栏下方")
         ),
