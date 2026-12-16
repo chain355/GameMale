@@ -83,6 +83,11 @@ object AttachmentStore {
         runCatching { indexFile(ctx).writeText(arr.toString()) }
     }
 
+    /** 数据导入时写回整张索引（路径已在导入侧重写为本机路径）。 */
+    fun writeIndex(ctx: Context, json: String) {
+        runCatching { indexFile(ctx).writeText(json) }
+    }
+
     fun find(ctx: Context, tid: Long, name: String): Entry? =
         load(ctx).firstOrNull { it.tid == tid && it.name == name.trim() && it.exists }
 

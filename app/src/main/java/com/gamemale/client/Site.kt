@@ -799,10 +799,14 @@ object Site {
     fun parseCatsFromHtml(html: String): List<CatTab> =
         runCatching { parseCats(Jsoup.parse(html, SITE)) }.getOrDefault(emptyList())
 
-    /** 标签名去掉站点附带的帖子数，例如「问题 (26)」「问题[26]」都收成「问题」。 */
+    /**
+     * 标签名去掉站点附带的帖子数：「问题 (26)」「问题[26]」以及手机模板里
+     * 空格分隔的「兽人向 8691」都收成纯标签名；标签名内部的空格（如
+     * 「和谐动漫 - 兽人向」）保留不动。
+     */
     fun cleanCatName(label: String): String = label
         .replace(Regex("\\s*[(（\\[【]\\s*\\d+\\s*[)）\\]】]\\s*$"), "")
-        .replace(Regex("\\s+"), "")
+        .replace(Regex("\\s+\\d+\\s*$"), "")
         .trim()
 
     private fun parseCats(doc: org.jsoup.nodes.Document): List<CatTab> {

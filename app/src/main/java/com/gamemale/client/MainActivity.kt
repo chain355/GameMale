@@ -26,6 +26,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
@@ -68,6 +69,14 @@ data class OverlayDeps(
 class MainActivity : ComponentActivity() {
 
     private val main = Handler(Looper.getMainLooper())
+
+    /** 数据备份导出/导入：都走系统文件选择器，不额外申请存储权限。 */
+    private val exportDataLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument(DataBackup.MIME)
+    ) { uri -> if (uri != null) runExportData(uri) }
+    private val importDataLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> if (uri != null) runImportData(uri) }
     private lateinit var fetcher: Fetcher
     private lateinit var browserHost: FrameLayout
 
@@ -113,13 +122,26 @@ class MainActivity : ComponentActivity() {
 
     /** 首页两个版块只改自己的地址；已经压进来的版块替换栈顶，不再多一层。 */
     private fun retargetForum(url: String, title: String, arrival: NavArrival = NavArrival.Enter) {
-        when (routes.top) {
+        val top = routes.top
+        when (top) {
             AppRoute.Home -> when (homeTab) {
                 0 -> animeUrl = url
                 1 -> gameUrl = url
                 else -> routes.push(AppRoute.Forum(url, title))
             }
-            is AppRoute.Forum -> routes.replaceTop(AppRoute.Forum(url, title), arrival)
+            is AppRoute.Forum -> {
+                // 同板块切标签/排序：沿用原来的板块名与 logo（logo 不随标签刷新而丢），
+                // 只有真正换到另一个板块时才用新页面的标题。
+                val same = boardFidOf(top.url) != null && boardFidOf(top.url) == boardFidOf(url)
+                routes.replaceTop(
+                    AppRoute.Forum(
+                        url,
+                        if (same && top.title.isNotBlank()) top.title else title,
+                        if (same) top.icon else ""
+                    ),
+                    arrival
+                )
+            }
             else -> routes.push(AppRoute.Forum(url, title))
         }
     }
@@ -568,6 +590,16 @@ class MainActivity : ComponentActivity() {
                         refreshCacheStats()
                     },
                     onExportLogs = { Diag.export(this) },
+                    onExportData = {
+                        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                            .format(java.util.Date())
+                        runCatching { exportDataLauncher.launch("gamemale-backup-$stamp.zip") }
+                            .onFailure { toast("无法打开导出面板：" + (it.message ?: "未知错误")) }
+                    },
+                    onImportData = {
+                        runCatching { importDataLauncher.launch(arrayOf(DataBackup.MIME, "application/octet-stream", "*/*")) }
+                            .onFailure { toast("无法打开文件选择器：" + (it.message ?: "未知错误")) }
+                    },
                     onRefreshThread = {
                         when (val top = navigation.top) {
                             is AppRoute.Thread -> reloadThread(top.url)
@@ -1385,6 +1417,22 @@ class MainActivity : ComponentActivity() {
     private fun showForum(url: String, page: ForumPage?) {
         forumPage = page
         homeVm.absorbBoard(routes.top == AppRoute.Home, url, page)
+        // 旧版本存下的标签关注只有标签名；拿到板块名后补成「板块名 - 标签名」。
+        if (!url.contains("typeid=") && !url.contains("search.php")) {
+            runCatching {
+                val title = page?.title?.trim().orEmpty()
+                val fid = boardFidOf(url) ?: return@runCatching
+                if (title.isBlank() || title.length > 20 || !HistoryTitle.usable(title)) return@runCatching
+                var changed = false
+                val next = follows.map { e ->
+                    if (e.kind == "tag" && boardFidOf(e.url) == fid && !e.name.contains(" - ")) {
+                        changed = true
+                        e.copy(name = title + " - " + Site.cleanCatName(e.name))
+                    } else e
+                }
+                if (changed) follows = FollowStore.reorder(this, next)
+            }
+        }
     }
 
     private fun boardOf(url: String): ForumPage? = homeVm.boardOf(url)
@@ -2460,6 +2508,15 @@ class MainActivity : ComponentActivity() {
             toast("这个分类入口没有有效链接")
             return
         }
+        // 同一板块内切标签：先把路由换到新标签地址并保留原 logo/板块名，
+        // 这样界面立刻看到新地址的 refreshing 状态，刷新动画才会转起来；
+        // 列表先沿用旧内容，等响应回来再替换。
+        val topNow = routes.top
+        if (arrival == NavArrival.InPlace && topNow is AppRoute.Forum &&
+            boardFidOf(topNow.url) != null && boardFidOf(topNow.url) == boardFidOf(url)
+        ) {
+            routes.replaceTop(AppRoute.Forum(url, topNow.title, topNow.icon), NavArrival.InPlace)
+        }
         begin(url)
         fetcher.fetch(url) { r ->
             runOnUiThread {
@@ -2533,6 +2590,69 @@ class MainActivity : ComponentActivity() {
             if (fixes.isEmpty()) return
             history = HistoryStore.repairTitles(this, fixes)
         }
+    }
+
+    /** 导出全部用户数据（不含账号与帖子缓存）到用户选定的 zip。 */
+    private fun runExportData(uri: Uri) {
+        toast("正在导出数据…")
+        Thread {
+            val res = runCatching { DataBackup.export(this, uri) }
+            runOnUiThread {
+                res.onSuccess { r ->
+                    Diag.log("backup", "导出 files=${r.files} attachments=${r.attachments} prefs=${r.prefs} bytes=${r.bytes}")
+                    toast("已导出：%d 项数据，%d 个附件".format(r.files + r.prefs, r.attachments))
+                }.onFailure { toast("导出失败：" + (it.message ?: "未知错误")) }
+            }
+        }.start()
+    }
+
+    /** 从备份 zip 恢复数据并立刻刷新界面上的各项状态。 */
+    private fun runImportData(uri: Uri) {
+        toast("正在导入数据…")
+        Thread {
+            val res = runCatching { DataBackup.import(this, uri) }
+            runOnUiThread {
+                res.onSuccess { r ->
+                    Diag.log("backup", "导入 files=${r.files} attachments=${r.attachments} prefs=${r.prefs}")
+                    reloadAfterRestore()
+                    toast("已导入：%d 项数据，%d 个附件".format(r.files + r.prefs, r.attachments))
+                }.onFailure { toast("导入失败：" + (it.message ?: "未知错误")) }
+            }
+        }.start()
+    }
+
+    /** 导入后把内存里的设置与各清单重新读一遍，界面即时生效。 */
+    private fun reloadAfterRestore() {
+        val prefs = getSharedPreferences("gm", MODE_PRIVATE)
+        follows = FollowStore.withAll(FollowStore.load(this))
+        followIndex = followIndex.coerceIn(0, (follows.size - 1).coerceAtLeast(0))
+        allFollowLoaded = false
+        history = HistoryStore.load(this)
+        watchLater = WatchStore.load(this)
+        readTids = ReadStore.load(this)
+        val content = ContentPrefs.load(this)
+        blockedWords = content.first
+        watchWords = content.second
+        attachments = AttachmentStore.load(this)
+        loadAutoTaskPrefs(prefs)
+        val systemDark = (resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        themeMode = prefs.getInt("themeMode", if (prefs.getBoolean("dark", systemDark)) 1 else 2)
+        darkMode = when (themeMode) {
+            1 -> true
+            2 -> false
+            else -> systemDark
+        }
+        blurBg = prefs.getBoolean("blurBg", true)
+        highContrast = prefs.getBoolean("highContrast", true)
+        fontScale = prefs.getFloat("fontScale", 1f)
+        cacheMb = prefs.getInt("cacheMb", cacheMb)
+        cache.limitMb = cacheMb
+        searchHistory = prefs.getString("searchHistory", "").orEmpty()
+            .split("\n").filter { it.isNotBlank() }
+        refreshCacheStats()
+        applyStatusBar()
     }
 
     private fun openSettings() {

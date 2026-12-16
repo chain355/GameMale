@@ -1603,6 +1603,8 @@ fun AppUi(
     onClearCache: () -> Unit = {},
     onExportLogs: () -> Unit = {},
     onSaveLogs: () -> Unit = {},
+    onExportData: () -> Unit = {},
+    onImportData: () -> Unit = {},
     onRefreshThread: () -> Unit = {},
     onOpenBrowser: () -> Unit = {},
     canGoBack: Boolean = false,
@@ -2567,6 +2569,8 @@ fun AppUi(
                                     onClearCache = onClearCache,
                                     onExportLogs = onExportLogs,
                                     onSaveLogs = onSaveLogs,
+                                    onExportData = onExportData,
+                                    onImportData = onImportData,
                                     follows = follows,
                                     onReorderFollows = onReorderFollows,
                                     onRemoveFollow = onRemoveFollow,
@@ -5457,6 +5461,8 @@ private fun ForumDetail(
                 currentUrl = forum.url,
                 onOpenTag = { tagUrl -> onLoad(tagUrl, NavArrival.InPlace) },
             )
+            // 标签栏与下面的帖子列表之间留出 16dp 呼吸空间
+            if (page?.cats?.isNotEmpty() == true) Spacer(Modifier.height(16.dp))
         }
         ForumView(
             page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
@@ -5529,25 +5535,18 @@ private fun BoardDetailHeader(
             FollowToggleButton(followed) { onToggleFollow(name, boardUrl, icon, "board") }
         }
         if (cats.isNotEmpty()) {
-            // 标签：点击切到该标签的列表，只有右侧「+」才是关注；
-            // 当前列表对应的那枚用一级按钮（实心强调色）标出来。
-            var tagsExpanded by remember { mutableStateOf(false) }
-            // 展开层在收起动画播完之前不能从组合树里拆掉，否则退场是硬切。
-            var popupShown by remember { mutableStateOf(false) }
-            LaunchedEffect(tagsExpanded) {
-                if (tagsExpanded) {
-                    popupShown = true
-                } else {
-                    delay(260)
-                    popupShown = false
-                }
+            // 标签栏只放「当前标签 + 前后邻居」，其余收进「更多」的 COUI menu。
+            val curType = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
+            val curIndex = if (curType == null) 0 else
+                cats.indexOfFirst {
+                    Regex("[?&]typeid=(\\d+)").find(it.url)?.groupValues?.get(1) == curType
+                }.let { if (it < 0) 0 else it }
+            val allFit = cats.size <= 3
+            val visibleIdx: List<Int> = if (allFit) cats.indices.toList() else {
+                val start = (curIndex - 1).coerceIn(0, (cats.size - 3).coerceAtLeast(0))
+                (start until (start + 3).coerceAtMost(cats.size)).toList()
             }
-            var anchorRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
-            val collapsed = 4
-            val allFit = cats.size <= collapsed
-            val shown = if (allFit) cats else cats.take(collapsed)
-            // 「全部分类」必须是本板块的无分类列表。站点给的链接有时指向默认子板块
-            // （点「全部分类」跳进了「天际SE重制版」），这里按当前板块 fid 归一。
+            val moreIdx = cats.indices.filter { it !in visibleIdx }
             fun tagTarget(cat: CatTab): String {
                 val curFid = Regex("[?&]fid=(\\d+)").find(boardUrl)?.groupValues?.get(1)
                     ?: return cat.url
@@ -5568,35 +5567,21 @@ private fun BoardDetailHeader(
             }
             fun isCurrent(cat: CatTab): Boolean =
                 currentUrl.isNotBlank() && run {
-                    val curType = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
-                    val catType = Regex("[?&]typeid=(\\d+)").find(cat.url)?.groupValues?.get(1)
-                    curType != null && curType == catType
+                    val curT = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
+                    val catT = Regex("[?&]typeid=(\\d+)").find(cat.url)?.groupValues?.get(1)
+                    curT != null && curT == catT
                 }
-            // 标签行按实际宽度决定能放几枚：放不下才补「更多」，且「更多」与标签同组件同字号。
-            // 之前写死 4 枚，超宽时「更多」被挤出屏幕外，看起来像没显示。
+            var moreOpen by remember { mutableStateOf(false) }
+            val moreAnchor = rememberCouiMenuAnchor()
+            val localTagSource = rememberCouiBackdrop()
             androidx.compose.ui.layout.SubcomposeLayout(
-                Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { anchorRect = it.boundsInWindow() }
+                Modifier.fillMaxWidth()
             ) { constraints ->
                 val maxW = constraints.maxWidth
                 val gap = 6.dp.roundToPx()
-                val morePlaceable = subcompose("more") {
-                    BoardTagChip(
-                        label = "更多",
-                        selected = false,
-                        followed = false,
-                        backdrop = backdrop ?: localTagSource,
-                        dark = dark,
-                        onOpen = { tagsExpanded = true },
-                        onFollow = null,
-                    )
-                }.first().measure(androidx.compose.ui.unit.Constraints())
-                val places = mutableListOf<androidx.compose.ui.layout.Placeable>()
-                var used = 0
-                var overflow = false
-                for ((i, cat) in cats.withIndex()) {
-                    val p = subcompose("tag" + i) {
+                val places = visibleIdx.map { i ->
+                    val cat = cats[i]
+                    subcompose("tag$i") {
                         BoardTagChip(
                             label = cat.label,
                             selected = isCurrent(cat),
@@ -5604,19 +5589,30 @@ private fun BoardDetailHeader(
                             backdrop = backdrop ?: localTagSource,
                             dark = dark,
                             onOpen = { onOpenTag(tagTarget(cat)) },
-                            onFollow = { onToggleFollow(cat.label, tagTarget(cat), "", "tag") },
+                            onFollow = {
+                                // 关注标签统一按「板块名 - 标签名」记录
+                                onToggleFollow("$name - ${cat.label}", tagTarget(cat), "", "tag")
+                            },
                         )
                     }.first().measure(androidx.compose.ui.unit.Constraints())
-                    val need = used + (if (places.isEmpty()) 0 else gap) + p.width
-                    // 还要给行尾的「更多」留出位置
-                    if (need + gap + morePlaceable.width > maxW) {
-                        overflow = true
-                        break
-                    }
-                    places.add(p)
-                    used = need
                 }
-                val rowH = maxOf(places.maxOfOrNull { it.height } ?: 0, 0)
+                val morePlaceable = if (moreIdx.isNotEmpty()) {
+                    subcompose("more") {
+                        Box(Modifier.couiMenuAnchor(moreAnchor)) {
+                            BoardTagChip(
+                                label = "更多",
+                                selected = false,
+                                followed = false,
+                                backdrop = backdrop ?: localTagSource,
+                                dark = dark,
+                                onOpen = { moreAnchor.open { moreOpen = true } },
+                                onFollow = null,
+                            )
+                        }
+                    }.first().measure(androidx.compose.ui.unit.Constraints())
+                } else null
+                val rowH = if (morePlaceable != null) maxOf(places.maxOfOrNull { it.height } ?: 0, morePlaceable.height)
+                else places.maxOfOrNull { it.height } ?: 0
                 layout(maxW, rowH) {
                     var x = 0
                     places.forEachIndexed { i, p ->
@@ -5624,120 +5620,32 @@ private fun BoardDetailHeader(
                         p.placeRelative(x, (rowH - p.height) / 2)
                         x += p.width
                     }
-                    if (overflow) {
+                    if (morePlaceable != null) {
                         val mx = (if (places.isEmpty()) 0 else x + gap)
-                            .coerceAtMost(maxW - morePlaceable.width)
+                            .coerceAtMost((maxW - morePlaceable.width).coerceAtLeast(0))
                         morePlaceable.placeRelative(mx, (rowH - morePlaceable.height) / 2)
                     }
                 }
             }
-            // 展开：从标签栏铺开一整层浮动遮罩，完整标签列表落在遮罩上方，
-            // 「更多」移到末尾变成「收起」，点遮罩任意空白处收起。
-            if (popupShown) {
-                val density = androidx.compose.ui.platform.LocalDensity.current
-                val config = androidx.compose.ui.platform.LocalConfiguration.current
-                val topPx = anchorRect.bottom.toInt().coerceAtLeast(0)
-                val scrim by androidx.compose.animation.core.animateFloatAsState(
-                    targetValue = if (tagsExpanded) 1f else 0f,
-                    animationSpec = androidx.compose.animation.core.tween(240),
-                    label = "tag-scrim"
-                )
-                androidx.compose.ui.window.Popup(
-                    alignment = Alignment.TopStart,
-                    offset = androidx.compose.ui.unit.IntOffset(0, 0),
-                    onDismissRequest = { tagsExpanded = false },
-                    properties = androidx.compose.ui.window.PopupProperties(
-                        focusable = true,
-                        dismissOnClickOutside = true
-                    )
-                ) {
-                    Box(
-                        Modifier
-                            .size(config.screenWidthDp.dp, config.screenHeightDp.dp)
-                    ) {
-                        // 浮动遮罩：压暗下面的帖子列表，点击收起；随展开/收起淡入淡出。
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { alpha = scrim }
-                                .background(Color.Black.copy(alpha = 0.32f))
-                                .clickable(
-                                    interactionSource = remember {
-                                        androidx.compose.foundation.interaction.MutableInteractionSource()
-                                    },
-                                    indication = null
-                                ) { tagsExpanded = false }
-                        )
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(top = with(density) { topPx.toDp() })
-                                .padding(horizontal = 16.dp)
-                        ) {
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = tagsExpanded,
-                                enter = androidx.compose.animation.fadeIn(
-                                    androidx.compose.animation.core.tween(200)
-                                ) + androidx.compose.animation.expandVertically(
-                                    animationSpec = androidx.compose.animation.core.tween(
-                                        320,
-                                        easing = pageMotionEasing
-                                    ),
-                                    expandFrom = Alignment.Top
-                                ),
-                                exit = androidx.compose.animation.fadeOut(
-                                    androidx.compose.animation.core.tween(200)
-                                ) + androidx.compose.animation.shrinkVertically(
-                                    animationSpec = androidx.compose.animation.core.tween(
-                                        220,
-                                        easing = pageMotionEasing
-                                    ),
-                                    shrinkTowards = Alignment.Top
-                                )
-                            ) {
-                                androidx.compose.foundation.layout.FlowRow(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(colors.card)
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    cats.forEach { cat ->
-                                        BoardTagChip(
-                                            label = cat.label,
-                                            selected = isCurrent(cat),
-                                            followed = followedKeys.contains(cat.url),
-                                            backdrop = localTagSource,
-                                            dark = dark,
-                                            onOpen = {
-                                                tagsExpanded = false
-                                                onOpenTag(tagTarget(cat))
-                                            },
-                                            onFollow = {
-                                                onToggleFollow(cat.label, tagTarget(cat), "", "tag")
-                                            },
-                                        )
-                                    }
-                                    BoardTagChip(
-                                        label = "收起",
-                                        selected = false,
-                                        followed = false,
-                                        backdrop = localTagSource,
-                                        dark = dark,
-                                        onOpen = { tagsExpanded = false },
-                                        onFollow = null,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            // 剩余标签：COUI 原生 menu，锚在「更多」上
+            CouiMenu(
+                expanded = moreOpen,
+                onDismissRequest = { moreOpen = false },
+                items = moreIdx.map { i ->
+                    CouiMenuItem(value = i, text = cats[i].label, selected = isCurrent(cats[i]))
+                },
+                onItemClick = { picked ->
+                    moreOpen = false
+                    val cat = cats.getOrNull(picked.value)
+                    if (cat != null) onOpenTag(tagTarget(cat))
+                },
+                anchor = moreAnchor,
+                offset = DpOffset(0.dp, 6.dp)
+            )
         }
     }
 }
+
 
 @Composable
 private fun FollowToggleButton(followed: Boolean, onToggle: () -> Unit) {
@@ -9004,6 +8912,8 @@ private fun SettingsView(
     onClearCache: () -> Unit,
     onExportLogs: () -> Unit = {},
     onSaveLogs: () -> Unit = {},
+    onExportData: () -> Unit = {},
+    onImportData: () -> Unit = {},
     follows: List<FollowStore.Entry> = emptyList(),
     onReorderFollows: (Int, Int) -> Unit = { _, _ -> },
     onRemoveFollow: (String) -> Unit = {},
@@ -9039,6 +8949,7 @@ private fun SettingsView(
     }
 
     var clearAsk by remember { mutableStateOf(false) }
+    var importAsk by remember { mutableStateOf(false) }
     var followSheet by remember { mutableStateOf(false) }
     var autoSheet by remember { mutableStateOf(false) }
 
@@ -9281,7 +9192,48 @@ private fun SettingsView(
             }
         }
         item {
-            section("缓存管理") {
+            section("数据管理") {
+                // 数据导入导出放在模块最前面：整包备份，不含账号与帖子缓存。
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onExportData() }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconImg(CouiIcons.Outlined.Album, 20.dp, colors.onSurface)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Txt("导出数据", size = 14.sp, color = colors.onSurface)
+                        Txt(
+                            "关注、浏览记录、收藏、设置、附件等，不含账号与帖子缓存",
+                            size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f
+                        )
+                    }
+                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
+                }
+                itemSplit()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { importAsk = true }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconImg(CouiIcons.Filled.Favorite, 20.dp, colors.onSurface)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Txt("导入数据", size = 14.sp, color = colors.onSurface)
+                        Txt(
+                            "从导出的备份 zip 恢复，会覆盖当前对应的数据",
+                            size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f
+                        )
+                    }
+                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(10.dp))
                 val mb = (cacheBytes / 1024.0 / 1024.0)
                 Txt(
                     "已用 %.1f MB（含浏览记录 / 附件）· %d 篇帖子".format(mb, cacheCount),
@@ -9435,6 +9387,16 @@ private fun SettingsView(
                 Spacer(Modifier.height(10.dp))
             }
         }
+    }
+
+    if (importAsk) {
+        CouiConfirmDialog(
+            title = "导入数据",
+            message = "会覆盖当前设备上的关注列表、浏览记录、收藏、已读、内容偏好、设置项、回帖奖励账本和附件；账号与帖子缓存不受影响。",
+            confirmText = "选择备份文件",
+            onConfirm = { importAsk = false; onImportData() },
+            onDismiss = { importAsk = false }
+        )
     }
 
     if (clearAsk) {
