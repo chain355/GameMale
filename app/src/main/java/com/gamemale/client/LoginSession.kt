@@ -19,7 +19,8 @@ internal class LoginSession(
     private val account: AccountViewModel,
     private val handler: Handler,
     private val toast: (String) -> Unit,
-    private val onComplete: () -> Unit
+    private val onComplete: () -> Unit,
+    private val onAskReturn: () -> Unit = {}
 ) {
     var web: WebView? = null
         private set
@@ -382,13 +383,8 @@ internal class LoginSession(
     }
 
     private fun askReturn() {
-        android.app.AlertDialog.Builder(activity)
-            .setTitle("已获取到登录信息")
-            .setMessage("检测到登录 Cookie，是否返回首页并刷新帖子列表？")
-            .setPositiveButton("返回首页") { d, _ -> d.dismiss(); onComplete() }
-            .setNegativeButton("继续浏览") { d, _ -> d.dismiss() }
-            .setCancelable(false)
-            .show()
+        // 交给 Compose 层用 COUI 确认弹窗展示，避免系统 AlertDialog 破坏统一样式
+        handler.post { onAskReturn() }
     }
 
     private fun destroy(view: WebView?) {

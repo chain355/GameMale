@@ -36,9 +36,22 @@ object FollowStore {
         Entry(GAME_URL, "和谐游戏", GAME_URL, "", "board", 2L),
     )
 
+    /** 把旧版默认关注（和谐动漫、和谐游戏）落盘，仅升级迁移时调用。 */
+    fun seedDefaults(ctx: Context): List<Entry> {
+        val seed = seedList()
+        save(ctx, seed)
+        return withAll(seed)
+    }
+
+    /** 清空关注列表（新装用户不再默认关注任何板块）。 */
+    fun clearAll(ctx: Context): List<Entry> {
+        save(ctx, emptyList())
+        return withAll(emptyList())
+    }
+
     fun load(ctx: Context): List<Entry> = runCatching {
         val f = file(ctx)
-        if (!f.exists()) return seedList()
+        if (!f.exists()) return emptyList()
         val arr = JSONArray(f.readText())
         val out = ArrayList<Entry>(arr.length())
         for (i in 0 until arr.length()) {
@@ -59,8 +72,8 @@ object FollowStore {
                 )
             )
         }
-        if (out.isEmpty()) seedList() else out
-    }.getOrDefault(seedList())
+        out
+    }.getOrDefault(emptyList())
 
     private fun save(ctx: Context, list: List<Entry>) {
         runCatching {

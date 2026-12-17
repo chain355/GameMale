@@ -422,6 +422,7 @@ class MainActivity : ComponentActivity() {
             logDirTree = sp.getString("logExportTree", "").orEmpty()
             logDirName = sp.getString("logExportDirName", "").orEmpty()
         }
+        initFollowDefaults(getSharedPreferences("gm", MODE_PRIVATE))
         follows = FollowStore.withAll(FollowStore.load(this))
         Diag.log("history", "启动载入 " + history.size + " 条")
 
@@ -659,6 +660,18 @@ class MainActivity : ComponentActivity() {
                     loginUi = loginUi,
                     onLoginDone = { loginSession.confirmDone() },
                     onLoginClose = { closeLogin() },
+                    loginAskReturn = loginAskReturn,
+                    onLoginReturnHome = {
+                        loginAskReturn = false
+                        completeLogin()
+                    },
+                    onLoginReturnDismiss = { loginAskReturn = false },
+                    loginExpiredAsk = loginExpiredAsk,
+                    onLoginExpiredLogin = {
+                        loginExpiredAsk = false
+                        openLogin()
+                    },
+                    onLoginExpiredDismiss = { loginExpiredAsk = false },
                     onLoginSubmit = { loginSession.submit(it) },
                     onLoginRefreshCode = { loginSession.refreshCaptcha() },
                     onLoginRetry = { loginSession.retry() },
@@ -3167,6 +3180,33 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * 关注默认值迁移：
+     * - 全新安装：关注页为空（只保留固定的「全部关注」聚合项），不再默认关注和谐动漫/和谐游戏；
+     * - 从旧版本升级：保留原有 follow.json；若旧版从未落盘则按旧版默认补上和谐动漫/和谐游戏。
+     * 只执行一次，结果落盘，之后不再改动用户选择。
+     */
+    private fun initFollowDefaults(prefs: android.content.SharedPreferences) {
+        if (prefs.contains("followDefaultsInitializedV2")) return
+        val followFile = java.io.File(filesDir, "follow.json")
+        val usedBefore = prefs.contains("installedSdk") ||
+            prefs.contains("lastSeenVersion") ||
+            prefs.contains("firstRunNoticeShown") ||
+            prefs.contains("themeMode") ||
+            prefs.contains("blurBg") ||
+            prefs.contains("fontScale") ||
+            java.io.File(filesDir, "history.json").exists() ||
+            followFile.exists()
+        if (usedBefore) {
+            val existing = FollowStore.load(this)
+            if (existing.isEmpty()) FollowStore.seedDefaults(this)
+        } else {
+            FollowStore.clearAll(this)
+        }
+        prefs.edit().putBoolean("followDefaultsInitializedV2", true).commit()
+        Diag.log("follow", "init defaults usedBefore=" + usedBefore)
+    }
+
+    /**
      * 自动任务开关只在首次进入这个版本时决定一次：
      * 全新安装默认关闭；从旧版本升上来则保留开启。
      * 初始化结果立即落盘，之后升级不会再改用户的选择。
@@ -3967,11 +4007,17 @@ class MainActivity : ComponentActivity() {
     private var loginPage: Boolean
         get() = accountVm.loginPage
         set(value) { accountVm.loginPage = value }
+    private var loginAskReturn: Boolean
+        get() = accountVm.loginAskReturn
+        set(value) { accountVm.loginAskReturn = value }
+    private var loginExpiredAsk: Boolean
+        get() = accountVm.loginExpiredAsk
+        set(value) { accountVm.loginExpiredAsk = value }
     private var loginUi: LoginUiModel
         get() = accountVm.loginUi
         set(value) { accountVm.loginUi = value }
     private val loginSession by lazy {
-        LoginSession(this, accountVm, handler, ::toast, ::completeLogin)
+        LoginSession(this, accountVm, handler, ::toast, ::completeLogin) { loginAskReturn = true }
     }
     private val loginWeb: WebView?
         get() = loginSession.web
@@ -5340,12 +5386,7 @@ class MainActivity : ComponentActivity() {
             busy = false
             replyOpen = false
             rateOpen = false
-            android.app.AlertDialog.Builder(this)
-                .setTitle("登录状态已失效")
-                .setMessage("站点那边的登录有效期到了，需要重新登录一次才能继续回复、评分和下载附件。")
-                .setPositiveButton("去登录") { d, _ -> d.dismiss(); openLogin() }
-                .setNegativeButton("稍后") { d, _ -> d.dismiss() }
-                .show()
+            loginExpiredAsk = true
             return
         }
         taskFlow = flow.finishRunning(StepMark.Failed, "登录已失效").withResult(FlowResult(
@@ -6430,6 +6471,7 @@ class MainActivity : ComponentActivity() {
 
     private fun closeLogin() {
         if (!loginPage) return
+        loginAskReturn = false
         loginSession.close()
         fetcher.resumeAfterLogin()
         if (addMode) {

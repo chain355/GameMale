@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.3.0",
+            fixes = listOf(
+                "新安装用户关注页默认为空，不再默认关注和谐动漫和和谐游戏；旧版本升级用户保留原有默认关注",
+                "登录状态失效兜底改为 COUI 多操作弹窗，获取登录信息后的返回首页询问改为 COUI 确认弹窗"
+            )
+        ),
+        Release(
             "7.2.9",
             fixes = listOf("附件管理查看附件、帖子附件自由复制改为 COUI 半屏 Sheet，支持长按自由选择任意文本")
         ),

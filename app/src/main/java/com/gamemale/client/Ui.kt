@@ -1623,6 +1623,12 @@ fun AppUi(
     loginUi: LoginUiModel = LoginUiModel(),
     onLoginDone: () -> Unit = {},
     onLoginClose: () -> Unit = {},
+    loginAskReturn: Boolean = false,
+    onLoginReturnHome: () -> Unit = {},
+    onLoginReturnDismiss: () -> Unit = {},
+    loginExpiredAsk: Boolean = false,
+    onLoginExpiredLogin: () -> Unit = {},
+    onLoginExpiredDismiss: () -> Unit = {},
     onLoginSubmit: (LoginInput) -> Unit = {},
     onLoginRefreshCode: () -> Unit = {},
     onLoginRetry: () -> Unit = {},
@@ -2738,6 +2744,24 @@ fun AppUi(
                 onRetry = onLoginRetry,
                 onUseWeb = onLoginUseWeb,
                 onUseForm = onLoginUseForm
+            )
+        }
+
+        if (loginAskReturn) {
+            CouiConfirmDialog(
+                title = "已获取到登录信息",
+                message = "检测到登录 Cookie，是否返回首页并刷新帖子列表？",
+                confirmText = "返回首页",
+                onConfirm = onLoginReturnHome,
+                onDismiss = onLoginReturnDismiss,
+                dismissText = "继续浏览"
+            )
+        }
+
+        if (loginExpiredAsk) {
+            LoginExpiredDialog(
+                onLogin = onLoginExpiredLogin,
+                onDismiss = onLoginExpiredDismiss
             )
         }
 
@@ -8121,6 +8145,39 @@ private fun TaskFlowBanner(
             }
         }
     }
+}
+
+/** 登录失效兜底：COUI 原生多操作弹窗（竖排「去登录」「稍后」）。 */
+@Composable
+private fun LoginExpiredDialog(onLogin: () -> Unit, onDismiss: () -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (glassAllowed() && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    val rows = listOf(
+        listOf(CouiDialogAction(
+            text = "去登录",
+            onClick = onLogin,
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+        )),
+        listOf(CouiDialogAction(
+            text = "稍后",
+            onClick = onDismiss,
+            style = CouiDialogActionStyle.Secondary
+        ))
+    )
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = onDismiss,
+        title = "登录状态已失效",
+        message = "站点那边的登录有效期到了，需要重新登录一次才能继续回复、评分和下载附件。",
+        actionRows = rows,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+    )
 }
 
 /** 提交失败/被拒时的 COUI 原生多操作弹窗（竖排操作按钮，沿用库里的 Dialog 与材质）。 */

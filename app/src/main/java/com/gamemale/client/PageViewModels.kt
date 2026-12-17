@@ -301,6 +301,10 @@ class AccountViewModel : ViewModel() {
     var addMode: Boolean = false
     var loginPage by mutableStateOf(false)
     var loginUi by mutableStateOf(LoginUiModel())
+    /** 登录检测到 Cookie 后询问是否返回首页（COUI 确认弹窗）。 */
+    var loginAskReturn by mutableStateOf(false)
+    /** 登录失效且不在任务流中时的兜底 COUI 多操作弹窗。 */
+    var loginExpiredAsk by mutableStateOf(false)
     var loginPrompted: Boolean = false
     var verifyPage by mutableStateOf(false)
     var verifyTarget: String? = null
