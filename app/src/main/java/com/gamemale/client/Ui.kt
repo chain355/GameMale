@@ -1640,6 +1640,7 @@ fun AppUi(
     accountsOpen: Boolean = false,
     accounts: List<Accounts.Acc> = emptyList(),
     currentAccountId: String? = null,
+    profile: ProfileDeps = ProfileDeps(),
     onOpenAccounts: () -> Unit = {},
     onSwitchAccount: (Accounts.Acc) -> Unit = {},
     onDeleteAccount: (Accounts.Acc) -> Unit = {},
@@ -1731,6 +1732,20 @@ fun AppUi(
     val route = nav.top
     val baseDensity = LocalDensity.current
     // 聚合参数拆回同名局部值，下方界面逻辑保持原样。
+    val profileVm = profile.vm
+    val blockedUsers = profile.blockedUsers
+    val profileFollowed = profile.followed
+    val profileBlocked = profile.blocked
+    val onOpenProfile = profile.onOpenProfile
+    val onEnsureMyProfile = profile.onEnsureMyProfile
+    val onProfileShare = profile.onShare
+    val onProfileCopyLink = profile.onCopyLink
+    val onProfileOpenBrowser = profile.onOpenBrowser
+    val onProfileRefresh = profile.onRefresh
+    val onProfileToggleFollow = profile.onToggleFollow
+    val onProfileToggleBlock = profile.onToggleBlock
+    val onProfileAlbum = profile.onAlbum
+    val onCloseProfileAlbum = profile.onCloseAlbum
     val blockedWords = overlay.blockedWords
     val watchWords = overlay.watchWords
     val readTids = overlay.readTids
@@ -1766,6 +1781,7 @@ fun AppUi(
     // 发现页现在有多条列表在横划切换，顶栏回顶要用当前停住的那条
     var exploreActiveList by remember { mutableStateOf(exploreListState) }
     val rootPager = rememberPagerState(initialPage = 0) { ROOT_TAB_COUNT }
+    var profileSearchSignal by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     // 滑到某一页并停稳后才对上那一页的数据；滑动过程中四页都还在
     LaunchedEffect(rootPager.settledPage, showBottomBar) {
@@ -1842,12 +1858,23 @@ fun AppUi(
     }
     // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
     val topBoardOrThread = route is AppRoute.Thread || route is AppRoute.Forum
+    val topProfile = route is AppRoute.Profile ||
+        (route == AppRoute.Home && rootPager.currentPage == PROFILE_TAB)
     val topMenuItems = buildList {
         if (!loggedIn) add(Triple("登录", 4) { onLogin() })
         if (topBoardOrThread) add(Triple("分享", 0) { onShare() })
         if (topBoardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
         if (topBoardOrThread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
         if (topBoardOrThread) add(Triple("刷新", 2) { onRefreshThread() })
+        if (topProfile) {
+            add(Triple("分享", 0) { onProfileShare() })
+            add(Triple("复制链接", 5) { onProfileCopyLink() })
+            add(Triple("用浏览器打开", 1) { onProfileOpenBrowser() })
+            add(Triple("刷新", 2) { onProfileRefresh() })
+            add(Triple(if (profileFollowed) "取消关注" else "关注", 11) { onProfileToggleFollow() })
+            add(Triple("搜索", 10) { profileSearchSignal += 1; Unit })
+            add(Triple(if (profileBlocked) "取消屏蔽" else "屏蔽", 12) { onProfileToggleBlock() })
+        }
         if (route is AppRoute.Thread &&
             threadPage?.subject?.let(HistoryTitle::usable) == true
         ) {
@@ -1916,12 +1943,15 @@ fun AppUi(
                     navTapAt = now
                     if (!atTop) scope.launch { st.animateScrollToItem(0) }
                 }
-            } else {
+            } else if (idx == 3) {
                 navTapIndex = -1
-                val st = navListState(idx)
+                val st = historyListState
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (!atTop) scope.launch { st.animateScrollToItem(0) }
-                if (idx == 3) onOpenHistoryTab()
+                onOpenHistoryTab()
+            } else {
+                navTapIndex = -1
+                onEnsureMyProfile()
             }
         }
         val handleLongPress: (Int) -> Unit = { idx ->
@@ -1949,6 +1979,7 @@ fun AppUi(
                     CouiNavigationItem("发现", HomeVector, HomeVector),
                     CouiNavigationItem("收藏", StarVector, StarVector),
                     CouiNavigationItem("记录", HistoryVector, HistoryVector),
+                    CouiNavigationItem("我", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
                 )
                 // 手势观察层必须包住原生导航条：6.3.3 恢复单栏时漏掉这层，
                 // 结果原生 onSelection 还能切页，但单击回顶/双击刷新/长按已读全部收不到。
@@ -2001,6 +2032,7 @@ fun AppUi(
                     Triple("发现", HomeVector, HomeVector),
                     Triple("收藏", StarVector, StarVector),
                     Triple("记录", HistoryVector, HistoryVector),
+                    Triple("我", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
                 )
                 Row(
                     Modifier
@@ -2116,13 +2148,23 @@ fun AppUi(
                 val boardOrThread = page is AppRoute.Thread || page is AppRoute.Forum
                 val pageMenu = buildList {
                     if (!loggedIn) add(Triple("登录", 4) { onLogin() })
-                    if (boardOrThread) add(Triple("分享", 0) { onShare() })
-                    if (boardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
-                    if (boardOrThread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
-                    if (boardOrThread) add(Triple("刷新", 2) { onRefreshThread() })
-                    if (page is AppRoute.Thread) add(
-                        Triple(if (watchTidSaved) "取消收藏" else "收藏", 8) { onToggleWatch() }
-                    )
+                    if (page is AppRoute.Profile) {
+                        add(Triple("分享", 0) { onProfileShare() })
+                        add(Triple("复制链接", 5) { onProfileCopyLink() })
+                        add(Triple("用浏览器打开", 1) { onProfileOpenBrowser() })
+                        add(Triple("刷新", 2) { onProfileRefresh() })
+                        add(Triple(if (profileFollowed) "取消关注" else "关注", 11) { onProfileToggleFollow() })
+                        add(Triple("搜索", 10) { profileSearchSignal += 1; Unit })
+                        add(Triple(if (profileBlocked) "取消屏蔽" else "屏蔽", 12) { onProfileToggleBlock() })
+                    } else {
+                        if (boardOrThread) add(Triple("分享", 0) { onShare() })
+                        if (boardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
+                        if (boardOrThread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
+                        if (boardOrThread) add(Triple("刷新", 2) { onRefreshThread() })
+                        if (page is AppRoute.Thread) add(
+                            Triple(if (watchTidSaved) "取消收藏" else "收藏", 8) { onToggleWatch() }
+                        )
+                    }
                     if (page !is AppRoute.Settings && page != AppRoute.Attachments) add(Triple("设置", 3) { onSettings() })
                 }
                 val pageBlur = rememberPageBlur()
@@ -2148,12 +2190,15 @@ fun AppUi(
                         FOLLOW_TAB -> "关注"
                         EXPLORE_TAB -> "发现"
                         2 -> if (watchSelecting) "已选择 " + watchSelectionCount + " 项" else "收藏"
-                        else -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
+                        3 -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
+                        else -> "我"
                     }
                     AppRoute.Settings -> "设置"
                     AppRoute.Search -> "搜索"
                     AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
                     is AppRoute.Forum -> page.title.ifEmpty { "版块" }
+                    is AppRoute.Profile -> profileVm?.overview?.username?.takeIf { it.isNotBlank() }
+                        ?: page.name.ifEmpty { "个人主页" }
                     is AppRoute.Thread -> threadOf(page.url)?.subject?.takeIf { it.isNotBlank() }
                         ?: page.title.ifEmpty { "帖子" }
                     AppRoute.Deep -> "帖子"
@@ -2296,6 +2341,7 @@ fun AppUi(
                                                 onLogin = onLogin,
                                                 onOpenSite = onOpenSite,
                                                 blocked = blockedWords,
+                                                blockedUsers = blockedUsers,
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 markBounds = rootPager.currentPage == 0,
@@ -2322,6 +2368,7 @@ fun AppUi(
                                                 onDump = onDump,
                                                 onLogin = onLogin,
                                                 blocked = blockedWords,
+                                                blockedUsers = blockedUsers,
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 onActiveList = { exploreActiveList = it }
@@ -2361,6 +2408,28 @@ fun AppUi(
                                             backdrop = null,
                                             blur = blurBg
                                         )
+                                        else -> {
+                                            if (!loggedIn) {
+                                                LoginPromptView(onLogin)
+                                            } else {
+                                                LaunchedEffect(rootPager.currentPage, currentAccountId) {
+                                                    if (rootPager.currentPage == PROFILE_TAB) onEnsureMyProfile()
+                                                }
+                                                ProfileContent(
+                                                    pvm = profileVm,
+                                                    fallbackUid = currentAccountId.orEmpty(),
+                                                    fallbackName = loginName.orEmpty(),
+                                                    profileSearchSignal = profileSearchSignal,
+                                                    onOpenThread = onOpenThread,
+                                                    onExternal = onExternal,
+                                                    onImage = onImage,
+                                                    onRetry = onProfileRefresh,
+                                                    onOpenAlbum = onProfileAlbum,
+                                                    onCloseAlbum = onCloseProfileAlbum,
+                                                    bottomPad = 110.dp
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 }
@@ -2407,7 +2476,8 @@ fun AppUi(
                                     else -> ForumDetail(
                                         forum, forumPage, ui, onOpenThread, onLoad, currentUrl, onImage, forumListState,
                                         onRefresh, onThumbNeeded, blockedWords, watchWords, readTids,
-                                        followedKeys, onToggleFollow, onFollowSort
+                                        followedKeys, onToggleFollow, onFollowSort,
+                                        blockedUsers = blockedUsers
                                     )
                                 }
                                 }
@@ -2505,11 +2575,29 @@ fun AppUi(
                                                 attachFocus = attachFocus, onFocusConsumed = onFocusConsumed,
                                                 onNeedAttachText = onNeedAttachText,
                                                 onOpenAttachment = onOpenAttachment,
-                                                onCopyText = onCopyText, onFreeCopyText = onFreeCopyText
+                                                onCopyText = onCopyText, onFreeCopyText = onFreeCopyText,
+                                                onOpenProfile = onOpenProfile
                                             )
                                         }
                                     }
                                 }
+                                }
+                            }
+                            entry<AppRoute.Profile> { profile ->
+                                ScenePage(profile) {
+                                    ProfileContent(
+                                        pvm = profileVm,
+                                        fallbackUid = profile.uid,
+                                        fallbackName = profile.name,
+                                        profileSearchSignal = profileSearchSignal,
+                                        onOpenThread = onOpenThread,
+                                        onExternal = onExternal,
+                                        onImage = onImage,
+                                        onRetry = onProfileRefresh,
+                                        onOpenAlbum = onProfileAlbum,
+                                        onCloseAlbum = onCloseProfileAlbum,
+                                        bottomPad = 32.dp
+                                    )
                                 }
                             }
                             entry<AppRoute.Attachments> {
@@ -3516,6 +3604,9 @@ private fun menuIconFor(index: Int): ImageVector? = when (index) {
     5 -> CopyVector
     6, 7, 8 -> StarVector
     9 -> CouiIcons.Outlined.ListFilter
+    10 -> CouiIcons.Outlined.Search
+    11 -> CouiIcons.Filled.Favorite
+    12 -> CouiIcons.Outlined.ListFilter
     else -> CouiIcons.Outlined.Setting
 }
 
@@ -5299,6 +5390,7 @@ private fun FollowHomePage(
     onLogin: () -> Unit,
     onOpenSite: () -> Unit,
     blocked: List<String>,
+    blockedUsers: List<BlockedUser> = emptyList(),
     watch: List<String>,
     readTids: Set<Long>,
     markBounds: Boolean,
@@ -5393,6 +5485,7 @@ private fun FollowHomePage(
                 onLogin = onLogin,
                 onOpenSite = onOpenSite,
                 blocked = blocked,
+                blockedUsers = blockedUsers,
                 watch = watch,
                 readTids = readTids,
                 markBounds = markBounds,
@@ -5503,6 +5596,7 @@ private fun ForumDetail(
     onToggleFollow: (String, String, String, String) -> Unit,
     onFollowSort: (Boolean) -> Unit,
     backdrop: CouiBackdrop? = null,
+    blockedUsers: List<BlockedUser> = emptyList(),
 ) {
     val isSearch = forum.url.contains("search.php")
     Column(Modifier.fillMaxSize()) {
@@ -5526,6 +5620,7 @@ private fun ForumDetail(
             page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
             ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
+            blockedUsers = blockedUsers, applyUserBlock = !isSearch,
             // 非搜索页：ForumView 自带 12dp 顶部内边距，抵掉 4dp 后标签栏与排序按钮之间保留 8dp
             topInset = if (isSearch) LocalBarInset.current else (-4).dp,
             listHeader = if (isSearch) null else {
@@ -5813,6 +5908,7 @@ private fun ExploreHomePage(
     onDump: () -> Unit,
     onLogin: () -> Unit,
     blocked: List<String>,
+    blockedUsers: List<BlockedUser> = emptyList(),
     watch: List<String>,
     readTids: Set<Long>,
     onActiveList: (LazyListState) -> Unit = {},
@@ -5925,7 +6021,10 @@ private fun ExploreHomePage(
                         } else {
                             val feedPage = home.feeds.getOrNull(slotFeeds[slot])
                             val threads = (feedPage?.threads ?: emptyList())
-                                .filter { !ContentPrefs.hit(it.title, blocked) }
+                                .filter {
+                                    !ContentPrefs.hit(it.title, blocked) &&
+                                        !BlockStore.isBlocked(blockedUsers, it.authorUid, it.author)
+                                }
                             DiscoverThreadList(
                                 threads = threads,
                                 rawEmpty = feedPage?.threads.isNullOrEmpty(),
@@ -6622,6 +6721,7 @@ private fun HomeBoardPage(
     onLogin: () -> Unit,
     onOpenSite: () -> Unit,
     blocked: List<String> = emptyList(),
+    blockedUsers: List<BlockedUser> = emptyList(),
     watch: List<String> = emptyList(),
     readTids: Set<Long> = emptySet(),
     markBounds: Boolean = true,
@@ -6637,6 +6737,7 @@ private fun HomeBoardPage(
             page, loading, onOpenThread, onLoad, url, onImage, listState,
             refreshing || loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
+            blockedUsers = blockedUsers,
             markBounds = markBounds, topInset = topInset, listHeader = listHeader
         )
     }
@@ -6656,6 +6757,8 @@ private fun ForumView(
     onThumbNeeded: (ThreadItem) -> Unit = {},
     searchUpdating: Boolean = false,
     blocked: List<String> = emptyList(),
+    blockedUsers: List<BlockedUser> = emptyList(),
+    applyUserBlock: Boolean = true,
     watch: List<String> = emptyList(),
     readTids: Set<Long> = emptySet(),
     markBounds: Boolean = true,
@@ -6778,7 +6881,10 @@ private fun ForumView(
                 item(key = "list-header") { listHeader() }
             }
             val list = (page?.threads ?: emptyList())
-                .filter { t -> !ContentPrefs.hit(t.title, blocked) }
+                .filter { t ->
+                    !ContentPrefs.hit(t.title, blocked) &&
+                        (!applyUserBlock || !BlockStore.isBlocked(blockedUsers, t.authorUid, t.author))
+                }
                 .map { t ->
                     if (ContentPrefs.hit(t.title, watch)) t.copy(title = "✨ " + t.title) else t
                 }
@@ -7390,7 +7496,8 @@ private fun ThreadView(
     onNeedAttachText: (String) -> Unit,
     onOpenAttachment: (AttachmentStore.Entry) -> Unit,
     onCopyText: (String) -> Unit,
-    onFreeCopyText: (String, String) -> Unit
+    onFreeCopyText: (String, String) -> Unit,
+    onOpenProfile: (String, String) -> Unit = { _, _ -> }
 ) {
     val colors = CouiTheme.colorScheme
     val attachOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
@@ -7490,17 +7597,27 @@ private fun ThreadView(
                 Column {
                     // 作者行
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val openAuthor: () -> Unit = {
+                            if (post.authorUid.isNotBlank()) onOpenProfile(post.authorUid, post.author)
+                        }
                         if (!post.avatar.isNullOrEmpty()) {
                             AsyncImage(
                                 model = post.avatar,
                                 contentDescription = null,
-                                modifier = Modifier.size(36.dp).clip(CircleShape)
+                                modifier = Modifier.size(36.dp).clip(CircleShape).then(
+                                    if (post.authorUid.isNotBlank()) Modifier.clickable { openAuthor() } else Modifier
+                                )
                             )
                             Spacer(Modifier.width(10.dp))
                         }
                         Column(Modifier.weight(1f)) {
-                            Txt(post.author, size = 14.sp, weight = FontWeight.SemiBold, color = colors.onSurface)
-                            Txt(post.time, size = 11.sp, color = colors.onSurfaceVariant)
+                            Txt(
+                                post.author, size = 14.sp, weight = FontWeight.SemiBold, color = colors.onSurface,
+                                modifier = if (post.authorUid.isNotBlank()) Modifier.clip(RoundedCornerShape(6.dp)).clickable { openAuthor() } else Modifier
+                            )
+                            val subtitle = listOf(post.time, post.authorLevel)
+                                .filter { it.isNotBlank() }.joinToString(" · ")
+                            Txt(subtitle, size = 11.sp, color = colors.onSurfaceVariant)
                         }
                         if (post.pid.isNotEmpty()) {
                             Box(
@@ -10264,6 +10381,415 @@ private fun SelectableLinkText(text: String, size: androidx.compose.ui.unit.Text
         text = annotated,
         style = TextStyle(color = color, fontSize = size, lineHeight = (size.value * 1.55f).sp)
     )
+}
+
+/** 个人主页：概览头部 + 主题/日志/相册分段选择器（内容可横划切换）+ 相册详情 Sheet。 */
+@Composable
+private fun ProfileContent(
+    pvm: ProfileViewModel?,
+    fallbackUid: String,
+    fallbackName: String,
+    profileSearchSignal: Int,
+    onOpenThread: (ThreadItem) -> Unit,
+    onExternal: (String) -> Unit,
+    onImage: (String) -> Unit,
+    onRetry: () -> Unit,
+    onOpenAlbum: (ProfileAlbum) -> Unit,
+    onCloseAlbum: () -> Unit,
+    bottomPad: Dp = 32.dp,
+) {
+    val vm = pvm ?: return
+    val colors = CouiTheme.colorScheme
+    val uid = vm.uid.ifBlank { fallbackUid }
+    val ov = vm.overview
+    val name = ov?.username?.takeIf { it.isNotBlank() }
+        ?: vm.displayName.ifBlank { fallbackName }.ifBlank { "用户 $uid" }
+    val avatar = ov?.avatar?.takeIf { it.isNotBlank() }
+        ?: if (AccountUid.isValid(uid)) Site.avatarUrl(uid) else ""
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    LaunchedEffect(profileSearchSignal) {
+        if (profileSearchSignal > 0) searching = true
+    }
+    val segSource = rememberCouiBackdrop()
+    val pager = rememberPagerState(pageCount = { 3 })
+    val scope = rememberCoroutineScope()
+    if (ov == null && vm.threads == null && vm.loading) {
+        Box(
+            Modifier.fillMaxSize().padding(top = LocalBarInset.current),
+            contentAlignment = Alignment.Center
+        ) { Txt("正在加载个人主页…", size = 14.sp, color = colors.onSurfaceVariant) }
+        return
+    }
+    if (ov == null && vm.threads == null && vm.error != null) {
+        Column(
+            Modifier.fillMaxSize().padding(top = LocalBarInset.current + 90.dp).padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Txt(vm.error ?: "个人主页加载失败", size = 14.sp, color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(10.dp))
+            Txt(
+                "点此重试", size = 14.sp, color = colors.accent,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { onRetry() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize().padding(top = LocalBarInset.current)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(62.dp).clip(CircleShape).background(colors.container),
+                contentAlignment = Alignment.Center
+            ) {
+                if (avatar.isNotBlank()) {
+                    NetImage(avatar, Modifier.fillMaxSize(), crop = true)
+                } else {
+                    IconImg(CouiIcons.Filled.UserCircle, 34.dp, colors.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(
+                        name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!ov?.level.isNullOrBlank()) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(colors.accent.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) { Txt(ov.level, size = 10.sp, color = colors.accent, maxLines = 1) }
+                    }
+                }
+                if (!ov?.title.isNullOrBlank()) {
+                    Txt(
+                        ov.title, size = 12.sp, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val threadCount = ov?.threadsCount?.takeIf { it.isNotBlank() }
+                    ?: vm.threads?.threads?.size?.toString() ?: "—"
+                val blogCount = ov?.blogsCount?.takeIf { it.isNotBlank() }
+                    ?: if (vm.blogs.isNotEmpty() || !vm.loading) vm.blogs.size.toString() else "—"
+                val albumCount = ov?.albumsCount?.takeIf { it.isNotBlank() }
+                    ?: if (vm.albums.isNotEmpty() || !vm.loading) vm.albums.size.toString() else "—"
+                Spacer(Modifier.height(3.dp))
+                Txt(
+                    "主题 $threadCount · 日志 $blogCount · 相册 $albumCount",
+                    size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1
+                )
+                if (!ov?.bio.isNullOrBlank()) {
+                    Txt(ov!!.bio, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (searching) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(colors.container)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconImg(CouiIcons.Outlined.Search, 17.dp, colors.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
+                    cursorBrush = SolidColor(colors.accent),
+                    modifier = Modifier.weight(1f),
+                    decorationBox = { inner ->
+                        Box {
+                            if (query.isEmpty()) {
+                                Txt("搜索该用户的主题或日志", size = 13.sp, color = colors.onSurfaceVariant)
+                            }
+                            inner()
+                        }
+                    }
+                )
+                Txt(
+                    "取消", size = 12.sp, color = colors.accent,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .clickable { searching = false; query = "" }.padding(6.dp)
+                )
+            }
+        }
+        SegmentedControl(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            labels = listOf("主题", "日志", "相册"),
+            selectedIndex = pager.currentPage,
+            backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
+            onSelected = { tab ->
+                scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 2)) }
+            },
+            dark = CouiTheme.isDark
+        )
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            key = { it }
+        ) { tab ->
+            when (tab) {
+                0 -> ProfileThreadsPane(
+                    threads = vm.threads?.threads.orEmpty(),
+                    loading = vm.loading && vm.threads == null,
+                    query = query,
+                    bottomPad = bottomPad,
+                    onOpenThread = onOpenThread
+                )
+                1 -> ProfileBlogsPane(
+                    blogs = vm.blogs,
+                    loading = vm.loading && vm.blogs.isEmpty(),
+                    query = query,
+                    bottomPad = bottomPad,
+                    onOpen = onExternal
+                )
+                else -> ProfileAlbumsPane(
+                    albums = vm.albums,
+                    loading = vm.loading && vm.albums.isEmpty(),
+                    query = query,
+                    bottomPad = bottomPad,
+                    onOpenAlbum = onOpenAlbum
+                )
+            }
+        }
+    }
+    val album = vm.albumOpen
+    if (album != null) {
+        CouiSheet(
+            title = album.title.ifBlank { "相册" },
+            onDismiss = onCloseAlbum,
+            scrollableContent = false
+        ) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 430.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                if (vm.albumLoading) {
+                    Txt("正在加载相册…", size = 13.sp, color = colors.onSurfaceVariant)
+                } else if (vm.albumPhotos.isEmpty()) {
+                    Txt(
+                        vm.albumNotice.ifBlank { "这个相册暂时没有可查看的图片" },
+                        size = 13.sp, color = colors.onSurfaceVariant, lineHeight = 1.45f
+                    )
+                } else {
+                    vm.albumPhotos.chunked(2).forEach { pair ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            pair.forEach { url ->
+                                Box(
+                                    Modifier.weight(1f).height(146.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(colors.container)
+                                ) {
+                                    NetImage(url, Modifier.fillMaxSize(), onClick = { onImage(url) }, crop = true)
+                                }
+                            }
+                            if (pair.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+}
+
+private object AccountUid {
+    fun isValid(uid: String): Boolean =
+        uid.isNotBlank() && uid.length in 1..10 && uid[0] != '0' && uid.all(Char::isDigit)
+}
+
+@Composable
+private fun ProfileThreadsPane(
+    threads: List<ThreadItem>,
+    loading: Boolean,
+    query: String,
+    bottomPad: Dp,
+    onOpenThread: (ThreadItem) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val q = query.trim()
+    val shown = if (q.isEmpty()) threads else threads.filter {
+        it.title.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true)
+    }
+    if (loading) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Txt("加载主题中…", size = 13.sp, color = colors.onSurfaceVariant)
+        }
+        return
+    }
+    if (shown.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Txt(
+                if (q.isNotEmpty()) "没有找到包含「$q」的主题" else "还没有发布过主题",
+                size = 13.sp, color = colors.onSurfaceVariant
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(shown, key = { it.tid }) { t ->
+            CardBox(onClick = { onOpenThread(t) }) {
+                Column {
+                    if (t.board.isNotEmpty() || !t.typeName.isNullOrEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (t.board.isNotEmpty()) {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(colors.accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) { Txt(t.board, size = 11.sp, color = colors.accent, maxLines = 1) }
+                                Spacer(Modifier.width(6.dp))
+                            }
+                            if (!t.typeName.isNullOrEmpty()) {
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(8.dp))
+                                        .background(colors.accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) { Txt(t.typeName, size = 11.sp, color = colors.accent, maxLines = 1) }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    Txt(t.title, size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 1.35f)
+                    Spacer(Modifier.height(6.dp))
+                    val meta = listOf(
+                        t.date, "回复 ${t.replies}", "查看 ${t.views}"
+                    ).filter { it.isNotBlank() && !it.endsWith(" ") }.joinToString(" · ")
+                    Txt(meta, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileBlogsPane(
+    blogs: List<ProfileBlog>,
+    loading: Boolean,
+    query: String,
+    bottomPad: Dp,
+    onOpen: (String) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val q = query.trim()
+    val shown = if (q.isEmpty()) blogs else blogs.filter {
+        it.title.contains(q, ignoreCase = true) || it.summary.contains(q, ignoreCase = true)
+    }
+    if (loading) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Txt("加载日志中…", size = 13.sp, color = colors.onSurfaceVariant)
+        }
+        return
+    }
+    if (shown.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Txt(
+                if (q.isNotEmpty()) "没有找到包含「$q」的日志" else "还没有发布过日志",
+                size = 13.sp, color = colors.onSurfaceVariant
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(shown, key = { it.id }) { b ->
+            CardBox(onClick = { onOpen(b.url) }) {
+                Column {
+                    if (b.thumb.isNotBlank()) {
+                        Box(Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp)).background(colors.container)) {
+                            NetImage(b.thumb, Modifier.fillMaxSize(), crop = true)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Txt(b.title, size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 1.35f)
+                    if (b.summary.isNotBlank()) {
+                        Spacer(Modifier.height(5.dp))
+                        Txt(b.summary, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 1.4f)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    val meta = buildList {
+                        if (b.date.isNotBlank()) add(b.date)
+                        if (b.reads.isNotBlank()) add("${b.reads} 次阅读")
+                        if (b.comments.isNotBlank()) add("${b.comments} 个评论")
+                    }.joinToString(" · ")
+                    if (meta.isNotBlank()) Txt(meta, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileAlbumsPane(
+    albums: List<ProfileAlbum>,
+    loading: Boolean,
+    query: String,
+    bottomPad: Dp,
+    onOpenAlbum: (ProfileAlbum) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val q = query.trim()
+    val shown = if (q.isEmpty()) albums else albums.filter { it.title.contains(q, ignoreCase = true) }
+    if (loading) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Txt("加载相册中…", size = 13.sp, color = colors.onSurfaceVariant)
+        }
+        return
+    }
+    if (shown.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Txt(
+                if (q.isNotEmpty()) "没有找到包含「$q」的相册" else "还没有创建相册",
+                size = 13.sp, color = colors.onSurfaceVariant
+            )
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(shown, key = { it.id }) { al ->
+            CardBox(onClick = { onOpenAlbum(al) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(82.dp).clip(RoundedCornerShape(12.dp)).background(colors.container),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (al.cover.isNotBlank()) NetImage(al.cover, Modifier.fillMaxSize(), crop = true)
+                        else IconImg(CouiIcons.Filled.Album, 28.dp, colors.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Txt(al.title, size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (al.count.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Txt("${al.count} 张图片", size = 12.sp, color = colors.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /** 文本展示半屏 Sheet：支持链接跳转、长按自由选择任意文本复制 */

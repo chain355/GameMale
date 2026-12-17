@@ -24,7 +24,8 @@ const val EXPLORE_URL = SITE + "forum.php?mobile=no"
 /** 首页 Pager 下标：0 关注、1 发现、2 收藏、3 浏览记录。动漫/游戏并入关注。 */
 const val FOLLOW_TAB = 0
 const val EXPLORE_TAB = 1
-const val ROOT_TAB_COUNT = 4
+const val ROOT_TAB_COUNT = 5
+const val PROFILE_TAB = 4
 
 data class ForumItem(val name: String, val url: String, val icon: String?, val desc: String)
 
@@ -37,6 +38,7 @@ data class ExploreThread(
     val board: String,
     val boardUrl: String,
     val thumbs: List<String> = emptyList(),
+    val authorUid: String = "",
 )
 
 data class ExploreFeed(val title: String, val threads: List<ExploreThread>)
@@ -84,7 +86,9 @@ data class ThreadItem(
     val thumbs: List<String> = emptyList(),
     val avatar: String = "",
     /** 「全部关注」合并列表里这条帖子的来源板块名；普通板块列表为空。 */
-    val board: String = ""
+    val board: String = "",
+    /** 发帖人 UID，用于屏蔽用户（列表里拿不到时为空，回退按用户名匹配）。 */
+    val authorUid: String = ""
 )
 
 data class CatTab(val label: String, val url: String)
@@ -137,7 +141,47 @@ data class PostItem(
     val attachments: List<AttachItem>,
     val rating: RatingSummary?,
     val isOp: Boolean,
-    val links: List<Pair<String, String>> = emptyList()
+    val links: List<Pair<String, String>> = emptyList(),
+    val authorUid: String = "",
+    val authorLevel: String = ""
+)
+
+data class ProfileOverview(
+    val uid: String,
+    val username: String,
+    val avatar: String = "",
+    val title: String = "",
+    val bio: String = "",
+    val level: String = "",
+    val visits: String = "",
+    val points: String = "",
+    val threadsCount: String = "",
+    val blogsCount: String = "",
+    val albumsCount: String = ""
+)
+
+data class ProfileBlog(
+    val id: String,
+    val title: String,
+    val url: String,
+    val date: String = "",
+    val summary: String = "",
+    val thumb: String = "",
+    val reads: String = "",
+    val comments: String = ""
+)
+
+data class ProfileAlbum(
+    val id: String,
+    val title: String,
+    val url: String,
+    val cover: String = "",
+    val count: String = ""
+)
+
+data class ProfileAlbumDetail(
+    val photos: List<String> = emptyList(),
+    val notice: String = ""
 )
 
 data class PollOption(
@@ -753,7 +797,10 @@ object Site {
                     date = tr.selectFirst("td.by em")?.text() ?: "",
                     replies = "",
                     views = "",
-                    sticky = true
+                    sticky = true,
+                    authorUid = Regex("space-uid-(\\d+)").find(
+                        tr.selectFirst("td.by a[href*=space-uid]")?.absUrl("href").orEmpty()
+                    )?.groupValues?.get(1).orEmpty()
                 )
             )
         }
@@ -777,7 +824,10 @@ object Site {
                     replies = parts.getOrNull(0)?.trim() ?: "",
                     views = parts.getOrNull(1)?.trim() ?: "",
                     sticky = false,
-                    thumbs = collectThumbs(tr)
+                    thumbs = collectThumbs(tr),
+                    authorUid = Regex("space-uid-(\\d+)").find(
+                        tr.selectFirst("td.by a[href*=space-uid]")?.absUrl("href").orEmpty()
+                    )?.groupValues?.get(1).orEmpty()
                 )
             )
         }
@@ -868,7 +918,10 @@ object Site {
                     replies = li.selectFirst(".replies")?.text()?.trim().orEmpty(),
                     views = li.selectFirst(".views")?.text()?.trim().orEmpty(),
                     sticky = false,
-                    avatar = avatar
+                    avatar = avatar,
+                    authorUid = Regex("space-uid-(\\d+)").find(
+                        li.selectFirst("a[href*=space-uid]")?.absUrl("href").orEmpty()
+                    )?.groupValues?.get(1).orEmpty()
                 )
             )
         }
@@ -927,9 +980,18 @@ object Site {
             val plc = table.selectFirst("td.plc") ?: continue
             val pi = plc.selectFirst(".pi")
             val authi = pi?.selectFirst(".authi")
-            val author = authi?.selectFirst("a.xi2")?.text()?.trim()
-                ?: table.selectFirst("td.pls a.xi2")?.text()?.trim()
-                ?: "未知"
+            val authorEl = authi?.selectFirst("a.xi2")
+                ?: table.selectFirst("td.pls a.xi2")
+            val author = authorEl?.text()?.trim() ?: "未知"
+            val authorUid = Regex("space-uid-(\\d+)").find(
+                authorEl?.absUrl("href").orEmpty().ifBlank {
+                    table.selectFirst("a[href*=space-uid]")?.absUrl("href").orEmpty()
+                }
+            )?.groupValues?.get(1).orEmpty()
+            val authorLevel = table.select("td.pls em")
+                .map { it.text().trim() }
+                .firstOrNull { it.startsWith("Lvl.", ignoreCase = true) }
+                .orEmpty()
             val time = authi?.selectFirst("em")?.text()?.replace("发表于", "")?.trim() ?: ""
             val floor = pi?.selectFirst("strong")?.text()?.trim() ?: ""
             val avatarEl = table.selectFirst("td.pls img[src*=avatar]") ?: authi?.selectFirst("img[src*=avatar]")
@@ -1033,7 +1095,7 @@ object Site {
                 if (blocks.any { it is Block.Image && it.url == u }) continue
                 blocks.add(Block.Image(u))
             }
-            posts.add(PostItem(pid, author, avatar, time, floor, linkifyBlocks(blocks), attachments, rating, posts.isEmpty(), links))
+            posts.add(PostItem(pid, author, avatar, time, floor, linkifyBlocks(blocks), attachments, rating, posts.isEmpty(), links, authorUid, authorLevel))
         }
 
         val lastEdit = doc.select("em").map { it.text() }.firstOrNull { it.contains("编辑") }
@@ -1590,4 +1652,138 @@ object Site {
             }
         }
     }
+    // ===== 个人主页 =====
+    fun isProfileThreadUrl(url: String): Boolean =
+        url.contains("home.php") && url.contains("mod=space") && url.contains("do=thread")
+
+    fun profileHomeUrl(uid: String) = SITE + "home.php?mod=space&uid=$uid&do=index"
+    fun profileThreadUrl(uid: String) = SITE + "home.php?mod=space&uid=$uid&do=thread&view=me&from=space"
+    fun profileBlogUrl(uid: String) = SITE + "home.php?mod=space&uid=$uid&do=blog&view=me&from=space"
+    fun profileAlbumUrl(uid: String) = SITE + "home.php?mod=space&uid=$uid&do=album&view=me&from=space"
+    fun profilePublicUrl(uid: String) = SITE + "space-uid-$uid.html"
+
+    fun parseProfileOverview(html: String, uid: String): ProfileOverview {
+        val doc = Jsoup.parse(html, SITE)
+        val username = doc.selectFirst("#profile .hm h2 a")?.text()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: doc.selectFirst("#profile .hm h2")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "用户 $uid"
+        val avatar = doc.selectFirst("#profile .hm img")?.absUrl("src")
+            ?.takeIf { it.startsWith("http") }
+            ?: Site.avatarUrl(uid)
+        val title = doc.selectFirst("#spacename")?.text()?.trim()?.removeSuffix("...")?.trim().orEmpty()
+        val bio = doc.selectFirst("#spacedescription")?.text()?.trim().orEmpty()
+        val text = doc.selectFirst("#ct")?.text().orEmpty()
+        fun num(label: String): String =
+            Regex(label + "\\s*[:：]\\s*([0-9,]+)").find(text)?.groupValues?.get(1)?.replace(",", "").orEmpty()
+        val visits = Regex("已有\\s*([0-9,]+)\\s*人访问").find(text)?.groupValues?.get(1)?.replace(",", "").orEmpty()
+        val level = Regex("Lvl\\.\\s*[^<\\s·]+(?:\\s*·\\s*[IVX]+)?").find(
+            doc.select("#g_upmine, #ct").text() + " " + doc.selectFirst("a[href*=usergroup]")?.text().orEmpty()
+        )?.value?.trim().orEmpty()
+        return ProfileOverview(
+            uid = uid, username = username, avatar = avatar, title = title, bio = bio,
+            level = level, visits = visits,
+            points = num("积分"), threadsCount = num("主题"), blogsCount = num("日志"), albumsCount = num("相册")
+        )
+    }
+
+    fun parseProfileThreads(html: String, ownerUid: String, ownerName: String): ForumPage {
+        val doc = Jsoup.parse(html, SITE)
+        val out = ArrayList<ThreadItem>()
+        val seen = HashSet<String>()
+        for (tr in doc.select("#ct tr")) {
+            val a = tr.selectFirst("th > a[href*=thread-]")
+                ?: tr.selectFirst("th a[href*=thread-]") ?: continue
+            val href = a.absUrl("href")
+            val tid = Regex("thread-(\\d+)").find(href)?.groupValues?.get(1)
+                ?: Regex("[?&]tid=(\\d+)").find(href)?.groupValues?.get(1) ?: continue
+            if (!seen.add(tid)) continue
+            val title = a.text().trim()
+            if (title.isEmpty()) continue
+            val board = tr.selectFirst("td > a[href*=forum-]")?.text()?.trim().orEmpty()
+            val replies = tr.selectFirst("td.num a")?.text()?.trim().orEmpty()
+            val views = tr.selectFirst("td.num em")?.text()?.trim().orEmpty()
+            val date = tr.selectFirst("td.by em span[title]")?.attr("title")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: tr.selectFirst("td.by em")?.text()?.trim().orEmpty()
+            out.add(
+                ThreadItem(
+                    tid = tid, title = title, url = SITE + "thread-$tid-1-1.html",
+                    typeName = null, author = ownerName, date = date,
+                    replies = replies, views = views, sticky = false,
+                    board = board, authorUid = ownerUid
+                )
+            )
+        }
+        val (pages, pageNo, pageCount) = pagination(doc)
+        return ForumPage(ownerName.ifBlank { "主题" } + "的主题", emptyList(), out, pages, pageNo, pageCount)
+    }
+
+    fun parseProfileBlogs(html: String): List<ProfileBlog> {
+        val doc = Jsoup.parse(html, SITE)
+        val out = ArrayList<ProfileBlog>()
+        val seen = HashSet<String>()
+        for (dl in doc.select("#ct dl.bbda, .xld dl.bbda")) {
+            val a = dl.selectFirst("dt a[href*=blog-], dt a[href*=do=blog]") ?: continue
+            val href = a.absUrl("href")
+            val id = Regex("blog-(\\d+)-(\\d+)").find(href)?.groupValues?.get(2)
+                ?: Regex("[?&]id=(\\d+)").find(href)?.groupValues?.get(1)
+                ?: href
+            if (!seen.add(id)) continue
+            val title = a.text().trim()
+            if (title.isEmpty()) continue
+            val summary = dl.selectFirst("dd.cl")?.text()?.trim().orEmpty()
+            val thumb = dl.selectFirst("dd.cl img")?.let { img ->
+                listOf("data-src", "src").map { img.absUrl(it) }
+                    .firstOrNull { it.startsWith("http") }
+            }.orEmpty()
+            val date = dl.selectFirst("dd span.xg1")?.text()?.trim()
+                ?: dl.selectFirst("dd.xg1 span.xg1")?.text()?.trim().orEmpty()
+            val meta = dl.select("dd.xg1").lastOrNull()?.text().orEmpty()
+            val reads = Regex("([0-9,]+)\\s*次阅读").find(meta)?.groupValues?.get(1)?.replace(",", "").orEmpty()
+            val comments = Regex("(\\d+)\\s*个评论").find(meta)?.groupValues?.get(1)
+                ?: dl.selectFirst("span[id^=replynum_]")?.text()?.trim().orEmpty()
+            out.add(ProfileBlog(id, title, href, date, summary, thumb, reads, comments))
+        }
+        return out
+    }
+
+    fun parseProfileAlbums(html: String): List<ProfileAlbum> {
+        val doc = Jsoup.parse(html, SITE)
+        val out = ArrayList<ProfileAlbum>()
+        val seen = HashSet<String>()
+        for (li in doc.select("#ct ul.mla li")) {
+            val a = li.selectFirst("a.xi2[href*=do=album], p.ptn a[href*=do=album], a[href*=do=album]")
+                ?: continue
+            val href = a.absUrl("href")
+            val id = Regex("[?&]id=(\\d+)").find(href)?.groupValues?.get(1) ?: continue
+            if (!seen.add(id)) continue
+            val title = a.text().trim().ifEmpty { li.selectFirst("img")?.attr("alt")?.trim().orEmpty() }
+            if (title.isEmpty()) continue
+            val cover = li.selectFirst("img")?.let { img ->
+                listOf("data-src", "src").map { img.absUrl(it) }
+                    .firstOrNull { it.startsWith("http") && !it.contains("nopublish") }
+            }.orEmpty()
+            val count = Regex("\\((\\d+)\\)").find(li.selectFirst("p.ptn")?.text().orEmpty())?.groupValues?.get(1).orEmpty()
+            out.add(ProfileAlbum(id, title, href, cover, count))
+        }
+        return out
+    }
+
+    fun parseProfileAlbumDetail(html: String): ProfileAlbumDetail {
+        val doc = Jsoup.parse(html, SITE)
+        val photos = ArrayList<String>()
+        for (img in doc.select("#ct ul.ptw li img, #ct ul.ptw img")) {
+            val u = listOf("data-src", "src").map { img.absUrl(it) }
+                .firstOrNull { it.startsWith("http") } ?: continue
+            val full = u.removeSuffix(".thumb.jpg")
+            if (full !in photos) photos.add(full)
+        }
+        val notice = if (photos.isEmpty()) {
+            doc.selectFirst("#messagetext, .alert_info, .alert_error")?.text()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: doc.selectFirst("#ct")?.text()?.trim()?.take(160).orEmpty()
+        } else ""
+        return ProfileAlbumDetail(photos, notice)
+    }
+
 }

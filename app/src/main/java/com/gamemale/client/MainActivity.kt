@@ -66,6 +66,24 @@ data class OverlayDeps(
     val appVersion: String
 )
 
+/** 个人主页与屏蔽用户状态/回调聚合，避免给 AppUi 调用增加过多参数。 */
+data class ProfileDeps(
+    val vm: ProfileViewModel? = null,
+    val blockedUsers: List<BlockedUser> = emptyList(),
+    val followed: Boolean = false,
+    val blocked: Boolean = false,
+    val onOpenProfile: (String, String) -> Unit = { _, _ -> },
+    val onEnsureMyProfile: () -> Unit = {},
+    val onShare: () -> Unit = {},
+    val onCopyLink: () -> Unit = {},
+    val onOpenBrowser: () -> Unit = {},
+    val onRefresh: () -> Unit = {},
+    val onToggleFollow: () -> Unit = {},
+    val onToggleBlock: () -> Unit = {},
+    val onAlbum: (ProfileAlbum) -> Unit = {},
+    val onCloseAlbum: () -> Unit = {}
+)
+
 class MainActivity : ComponentActivity() {
 
     private val main = Handler(Looper.getMainLooper())
@@ -89,6 +107,7 @@ class MainActivity : ComponentActivity() {
     private val settingsVm: SettingsViewModel by viewModels()
     private val attachVm: AttachmentViewModel by viewModels()
     private val accountVm: AccountViewModel by viewModels()
+    private val profileVm: ProfileViewModel by viewModels()
 
     private var homeTab: Int
         get() = homeVm.homeTab
@@ -328,6 +347,9 @@ class MainActivity : ComponentActivity() {
     private var watchWords: List<String>
         get() = settingsVm.watchWords
         set(value) { settingsVm.watchWords = value }
+    private var blockedUsers: List<BlockedUser>
+        get() = settingsVm.blockedUsers
+        set(value) { settingsVm.blockedUsers = value }
     private var contentPrefOpen: Boolean
         get() = settingsVm.contentPrefOpen
         set(value) { settingsVm.contentPrefOpen = value }
@@ -481,6 +503,7 @@ class MainActivity : ComponentActivity() {
         watchLater = WatchStore.load(this)
         blockedWords = ContentPrefs.loadBlocked(this)
         watchWords = ContentPrefs.loadWatch(this)
+        blockedUsers = BlockStore.load(this)
         readTids = ReadStore.load(this)
         cache = ThreadCache(this)
         cacheMb = cache.limitMb
@@ -877,6 +900,7 @@ class MainActivity : ComponentActivity() {
                     loggedIn = loggedIn,
                     onShare = { shareThread() },
                     onCopyLink = { copyThreadLink() },
+                    profile = profileDeps(),
                     animePage = animePage,
                     gamePage = gamePage,
                     animeUrl = animeUrl,
@@ -964,6 +988,28 @@ class MainActivity : ComponentActivity() {
      * 单独成方法构造：200+ 参数的 AppUi 组合调用已贴着 JVM 64KB 方法上限，
      * 把这块挪出去才能给组合 lambda 腾出字节码空间。
      */
+    private fun profileDeps(): ProfileDeps = ProfileDeps(
+        vm = profileVm,
+        blockedUsers = blockedUsers,
+        followed = profileVm.uid.isNotBlank() && follows.any {
+            it.kind == "user" && it.url == Site.profileThreadUrl(profileVm.uid)
+        },
+        blocked = profileVm.uid.isNotBlank() && BlockStore.isBlocked(
+            blockedUsers, profileVm.uid,
+            profileVm.overview?.username ?: profileVm.displayName
+        ),
+        onOpenProfile = { uid, name -> openProfile(uid, name) },
+        onEnsureMyProfile = { ensureMyProfile() },
+        onShare = { shareProfile() },
+        onCopyLink = { copyProfileLink() },
+        onOpenBrowser = { openProfileInBrowser() },
+        onRefresh = { refreshProfile() },
+        onToggleFollow = { toggleProfileFollow() },
+        onToggleBlock = { toggleProfileBlock() },
+        onAlbum = { album -> openProfileAlbum(album) },
+        onCloseAlbum = { profileVm.albumOpen = null }
+    )
+
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
         blockedWords = blockedWords,
         watchWords = watchWords,
@@ -1233,7 +1279,13 @@ class MainActivity : ComponentActivity() {
                     if (gen != aggGen) return@runOnUiThread
                     r.onSuccess { html ->
                         runCatching {
-                            val fp = Site.parseForumPage(html)
+                            val isUser = Site.isProfileThreadUrl(u)
+                            val fp = if (isUser) {
+                                Site.parseProfileThreads(
+                                    html, uidFromProfileUrl(u),
+                                    profileVm.overview?.takeIf { it.uid == uidFromProfileUrl(u) }?.username ?: e.name
+                                )
+                            } else Site.parseForumPage(html)
                             val page = fp.copy(
                                 title = e.name,
                                 cats = emptyList(),
@@ -1518,10 +1570,11 @@ class MainActivity : ComponentActivity() {
             FOLLOW_TAB -> openFollowBoard()
             EXPLORE_TAB -> openExplore()
             2 -> watchLater = WatchStore.load(this)
-            else -> {
+            3 -> {
                 history = HistoryStore.load(this)
                 logHistoryView()
             }
+            else -> ensureMyProfile()
         }
     }
 
@@ -1908,7 +1961,15 @@ class MainActivity : ComponentActivity() {
                                     return@onSuccess
                                 }
                                 editPage(url) { it.copy(needUpgrade = false) }
-                                var fp = Site.parseForumPage(html)
+                                val isUserThreads = Site.isProfileThreadUrl(url)
+                                var fp = if (isUserThreads) {
+                                    val puid = uidFromProfileUrl(url)
+                                    Site.parseProfileThreads(
+                                        html, puid,
+                                        profileVm.overview?.takeIf { it.uid == puid }?.username
+                                            ?: currentFollowTitle().ifBlank { "用户" }
+                                    )
+                                } else Site.parseForumPage(html)
                                 // 未登录时版块页是一条"游客无权查看"的短页（~46KB，没有任何帖子行），
                                 // 不依赖具体文案，直接按"没登录 + 列表为空"判定
                                 if (fp.threads.isEmpty() && !loggedIn && url.contains("mod=forumdisplay")) {
@@ -2220,10 +2281,15 @@ class MainActivity : ComponentActivity() {
         fun report(ok: Boolean) { onDone?.invoke(ok) }
         when (val n = routes.top) {
             AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep -> report(false)
+            is AppRoute.Profile -> {
+                loadProfile(n.uid, n.name, force = true)
+                report(false)
+            }
             AppRoute.Home -> {
                 when (homeTab) {
                     FOLLOW_TAB -> load(currentFollowUrl())
                     EXPLORE_TAB -> loadExplore(fresh = true)
+                    PROFILE_TAB -> ensureMyProfile(force = true)
                     else -> {}
                 }
                 report(false)
@@ -2695,6 +2761,7 @@ class MainActivity : ComponentActivity() {
         val content = ContentPrefs.load(this)
         blockedWords = content.first
         watchWords = content.second
+        blockedUsers = BlockStore.load(this)
         attachments = AttachmentStore.load(this)
         loadAutoTaskPrefs(prefs)
         val systemDark = (resources.configuration.uiMode and
@@ -2715,6 +2782,197 @@ class MainActivity : ComponentActivity() {
             .split("\n").filter { it.isNotBlank() }
         refreshCacheStats()
         applyStatusBar()
+    }
+
+    private fun uidFromProfileUrl(url: String): String =
+        Regex("[?&]uid=(\\d+)").find(url)?.groupValues?.get(1).orEmpty()
+
+    private fun openProfile(uid: String, name: String) {
+        if (!Accounts.isValidUid(uid)) {
+            toast("无法获取该用户的 UID")
+            return
+        }
+        if (routes.top !is AppRoute.Profile || (routes.top as? AppRoute.Profile)?.uid != uid) {
+            routes.push(AppRoute.Profile(uid, name))
+        }
+        loadProfile(uid, name, force = false)
+    }
+
+    private fun ensureMyProfile(force: Boolean = false) {
+        val uid = currentAccountId
+        if (!loggedIn || !Accounts.isValidUid(uid)) return
+        loadProfile(uid!!, loginName ?: "我", force)
+    }
+
+    private fun resetProfileData() {
+        profileVm.overview = null
+        profileVm.threads = null
+        profileVm.blogs = emptyList()
+        profileVm.albums = emptyList()
+        profileVm.albumOpen = null
+    }
+
+    /** 并行拉个人主页概览、主题、日志、相册；刷新时保留旧内容直到新数据回来。 */
+    private fun loadProfile(uid: String, name: String, force: Boolean = false) {
+        if (!Accounts.isValidUid(uid)) return
+        if (!force && profileVm.uid == uid && (profileVm.loading || profileVm.overview != null)) {
+            // 同一用户且已有数据，不重复请求；切到「我」时若已有旧数据也不重拉。
+            return
+        }
+        val gen = ++profileVm.gen
+        val switched = profileVm.uid != uid
+        profileVm.uid = uid
+        profileVm.displayName = name
+        if (switched) resetProfileData()
+        profileVm.loading = true
+        profileVm.error = null
+        Diag.log("profile", "load uid=" + uid + " force=" + force)
+        var remaining = 4
+        var failed = 0
+        fun finish(ok: Boolean) {
+            if (!ok) failed++
+            remaining--
+            if (remaining <= 0 && gen == profileVm.gen && profileVm.uid == uid) {
+                profileVm.loading = false
+                if (failed >= 4 && profileVm.overview == null && profileVm.threads == null) {
+                    profileVm.error = "个人主页加载失败，请检查网络后重试"
+                }
+            }
+        }
+        HttpFetch.get(Site.profileHomeUrl(uid)) { r ->
+            if (gen != profileVm.gen || profileVm.uid != uid) return@get
+            r.onSuccess { html ->
+                runCatching { Site.parseProfileOverview(html, uid) }.onSuccess { ov ->
+                    if (gen == profileVm.gen && profileVm.uid == uid) {
+                        profileVm.overview = ov
+                        if (ov.username.isNotBlank()) profileVm.displayName = ov.username
+                    }
+                    finish(true)
+                }.onFailure { finish(false) }
+            }.onFailure { finish(false) }
+        }
+        HttpFetch.get(Site.profileThreadUrl(uid)) { r ->
+            if (gen != profileVm.gen || profileVm.uid != uid) return@get
+            r.onSuccess { html ->
+                runCatching {
+                    val owner = profileVm.overview?.username?.takeIf { it.isNotBlank() }
+                        ?: profileVm.displayName.ifBlank { "用户" }
+                    Site.parseProfileThreads(html, uid, owner)
+                }.onSuccess { fp ->
+                    if (gen == profileVm.gen && profileVm.uid == uid) profileVm.threads = fp
+                    finish(true)
+                }.onFailure { finish(false) }
+            }.onFailure { finish(false) }
+        }
+        HttpFetch.get(Site.profileBlogUrl(uid)) { r ->
+            if (gen != profileVm.gen || profileVm.uid != uid) return@get
+            r.onSuccess { html ->
+                runCatching { Site.parseProfileBlogs(html) }.onSuccess { list ->
+                    if (gen == profileVm.gen && profileVm.uid == uid) profileVm.blogs = list
+                    finish(true)
+                }.onFailure { finish(false) }
+            }.onFailure { finish(false) }
+        }
+        HttpFetch.get(Site.profileAlbumUrl(uid)) { r ->
+            if (gen != profileVm.gen || profileVm.uid != uid) return@get
+            r.onSuccess { html ->
+                runCatching { Site.parseProfileAlbums(html) }.onSuccess { list ->
+                    if (gen == profileVm.gen && profileVm.uid == uid) profileVm.albums = list
+                    finish(true)
+                }.onFailure { finish(false) }
+            }.onFailure { finish(false) }
+        }
+    }
+
+    private fun openProfileAlbum(album: ProfileAlbum) {
+        val uid = profileVm.uid
+        val ag = ++profileVm.albumGen
+        profileVm.albumOpen = album
+        profileVm.albumPhotos = emptyList()
+        profileVm.albumNotice = ""
+        profileVm.albumLoading = true
+        HttpFetch.get(album.url) { r ->
+            if (ag != profileVm.albumGen || profileVm.uid != uid) return@get
+            profileVm.albumLoading = false
+            r.onSuccess { html ->
+                val detail = runCatching { Site.parseProfileAlbumDetail(html) }.getOrDefault(ProfileAlbumDetail())
+                if (ag == profileVm.albumGen) {
+                    profileVm.albumPhotos = detail.photos
+                    profileVm.albumNotice = detail.notice.ifBlank { "这个相册里还没有图片" }
+                }
+            }.onFailure {
+                profileVm.albumNotice = "相册加载失败：" + (it.message ?: "未知错误")
+            }
+        }
+    }
+
+    private fun profileLink(): String =
+        profileVm.uid.takeIf { Accounts.isValidUid(it) }?.let(Site::profilePublicUrl) ?: ""
+
+    private fun profileTitleName(): String =
+        profileVm.overview?.username?.takeIf { it.isNotBlank() }
+            ?: profileVm.displayName.ifBlank { "GameMale 用户" }
+
+    private fun shareProfile() {
+        val url = profileLink()
+        if (url.isBlank()) { toast("当前还没有主页地址"); return }
+        val title = profileTitleName()
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title + " 的个人主页")
+            putExtra(Intent.EXTRA_TEXT, title + " 的个人主页\n" + url)
+        }
+        runCatching { startActivity(Intent.createChooser(intent, "分享个人主页")) }
+            .onFailure { toast("没有可分享的应用") }
+    }
+
+    private fun copyProfileLink() {
+        val url = profileLink()
+        if (url.isBlank()) { toast("当前还没有主页地址"); return }
+        runCatching {
+            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("主页链接", url))
+            toast("主页链接已复制")
+        }.onFailure { toast("复制失败：" + (it.message ?: "")) }
+    }
+
+    private fun openProfileInBrowser() {
+        val url = profileLink()
+        if (url.isBlank()) { toast("当前还没有主页地址"); return }
+        openInBrowser(url)
+    }
+
+    private fun refreshProfile() {
+        val uid = profileVm.uid
+        if (!Accounts.isValidUid(uid)) { toast("个人主页还没加载好"); return }
+        loadProfile(uid, profileVm.displayName, force = true)
+    }
+
+    private fun toggleProfileFollow() {
+        val uid = profileVm.uid
+        if (!Accounts.isValidUid(uid)) { toast("个人主页还没加载好"); return }
+        val url = Site.profileThreadUrl(uid)
+        val exists = follows.any { it.kind == "user" && it.url == url }
+        if (exists) {
+            follows = FollowStore.remove(this, url)
+            followIndex = followIndex.coerceIn(0, (follows.size - 1).coerceAtLeast(0))
+            toast("已取消关注@" + profileTitleName())
+        } else {
+            follows = FollowStore.add(
+                this, profileTitleName(), url, kind = "user"
+            )
+            toast("已关注@" + profileTitleName() + "，主题会出现在关注页")
+        }
+    }
+
+    private fun toggleProfileBlock() {
+        val uid = profileVm.uid
+        if (!Accounts.isValidUid(uid)) { toast("个人主页还没加载好"); return }
+        val name = profileTitleName()
+        val cur = BlockStore.isBlocked(blockedUsers, uid, name)
+        blockedUsers = if (cur) BlockStore.remove(this, uid, name) else BlockStore.add(this, uid, name)
+        toast(if (cur) "已取消屏蔽 @" + name else "已屏蔽 @" + name + "，仅在搜索结果中保留")
     }
 
     private fun openSettings() {
@@ -3352,10 +3610,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
             AppRoute.Home -> {
-                if (animePage == null) {
-                    SnapshotStore.get(ANIME_URL)?.let { animePage = it.copy(title = "和谐动漫") }
-                    SnapshotStore.get(GAME_URL)?.let { gamePage = it.copy(title = "和谐游戏") }
-                    load(animeUrl)
+                // 从设置等页面返回首页时，原页面状态仍在，不再额外补发旧关注板块/动漫列表请求；
+                // 当前页缺数据时由各页自己的 LaunchedEffect 按需拉取。
+                if (homeTab == FOLLOW_TAB) {
+                    val cur = follows.getOrNull(followIndex)
+                    if (cur != null && cur.kind != FollowStore.KIND_ALL && currentFollowPage() == null) {
+                        load(currentFollowUrl())
+                    }
                 }
             }
             else -> {}

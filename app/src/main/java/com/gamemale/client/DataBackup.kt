@@ -33,7 +33,8 @@ object DataBackup {
         "history.json",
         "watch.json",
         "read_tids.json",
-        "content_prefs.json"
+        "content_prefs.json",
+        "blocked_users.json"
     )
 
     /** gm 偏好里属于用户数据/设置的键；账号态（wasLoggedIn/lastAvatar/账号表）、版本与安装标记不导出。 */
@@ -52,6 +53,7 @@ object DataBackup {
         "收藏",
         "已读帖子",
         "屏蔽词与特别关注词",
+        "屏蔽用户名单",
         "搜索历史",
         "外观与显示设置（主题、字体缩放、模糊材质、高对比度）",
         "存储上限设置",

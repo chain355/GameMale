@@ -263,6 +263,7 @@ class SettingsViewModel : ViewModel() {
     var cacheCount by mutableStateOf(0)
     var blockedWords by mutableStateOf<List<String>>(emptyList())
     var watchWords by mutableStateOf<List<String>>(emptyList())
+    var blockedUsers by mutableStateOf<List<BlockedUser>>(emptyList())
     var contentPrefOpen by mutableStateOf(false)
     var contentPrefKind by mutableStateOf(0)
     var changelogOpen by mutableStateOf(false)
@@ -308,4 +309,22 @@ class AccountViewModel : ViewModel() {
     var loginPrompted: Boolean = false
     var verifyPage by mutableStateOf(false)
     var verifyTarget: String? = null
+}
+
+/** 个人主页：概览、主题/日志/相册列表与相册详情，供「我」页和他人主页共用。 */
+class ProfileViewModel : ViewModel() {
+    var uid by mutableStateOf("")
+    var displayName by mutableStateOf("")
+    var overview by mutableStateOf<ProfileOverview?>(null)
+    var threads by mutableStateOf<ForumPage?>(null)
+    var blogs by mutableStateOf<List<ProfileBlog>>(emptyList())
+    var albums by mutableStateOf<List<ProfileAlbum>>(emptyList())
+    var loading by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var albumOpen by mutableStateOf<ProfileAlbum?>(null)
+    var albumPhotos by mutableStateOf<List<String>>(emptyList())
+    var albumNotice by mutableStateOf("")
+    var albumLoading by mutableStateOf(false)
+    var gen: Int = 0
+    var albumGen: Int = 0
 }
