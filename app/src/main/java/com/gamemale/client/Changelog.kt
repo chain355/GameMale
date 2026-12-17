@@ -19,6 +19,10 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.2.8",
+            fixes = listOf("帖子附件 txt 自动识别编码：支持 BOM（UTF-8/UTF-16/UTF-32）、无 BOM 的 UTF-16、UTF-8、GB18030/GBK/GB2312，修复非 UTF-8 文本附件乱码")
+        ),
+        Release(
             "7.2.7",
             changes = listOf(
                 "「全部关注」列表加载完成后长按导航胶囊可正常一键标记已读",

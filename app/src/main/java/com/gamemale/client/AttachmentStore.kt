@@ -189,18 +189,71 @@ object AttachmentStore {
         else -> "application/octet-stream"
     }
 
-    /** txt 读取：先按 UTF-8 严格解，失败再试 GBK（论坛里不少老附件是 GBK） */
-    fun readText(file: File): String {
-        val bytes = file.readBytes()
-        val utf8 = runCatching {
-            val dec = Charsets.UTF_8.newDecoder()
-            dec.onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-            dec.onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-            dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-        }.getOrNull()
-        if (utf8 != null) return utf8
-        return runCatching { String(bytes, charset("GBK")) }.getOrElse { String(bytes) }
+    /**
+     * txt 读取：论坛附件编码很杂，按以下顺序自动识别，避免乱码：
+     * 1) BOM：UTF-8 / UTF-16BE / UTF-16LE / UTF-32；
+     * 2) 无 BOM 时严格 UTF-8；
+     * 3) 无 BOM 的 UTF-16（字节分布呈奇偶位大量 0x00 的特征）；
+     * 4) 严格 GB18030（兼容 GBK / GB2312，老附件常见）；
+     * 5) 最后用 GB18030 容错解码兜底，并去掉控制字符之外的残留 BOM。
+     */
+    fun readText(file: File): String = decodeText(file.readBytes())
+
+    fun decodeText(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        fun cf(name: String) = java.nio.charset.Charset.forName(name)
+        // BOM 优先
+        if (bytes.size >= 4 && bytes[0] == 0x00.toByte() && bytes[1] == 0x00.toByte() &&
+            bytes[2] == 0xFE.toByte() && bytes[3] == 0xFF.toByte()) {
+            return String(bytes, 4, bytes.size - 4, cf("UTF-32BE"))
+        }
+        if (bytes.size >= 4 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() &&
+            bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()) {
+            return String(bytes, 4, bytes.size - 4, cf("UTF-32LE"))
+        }
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()) {
+            return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return String(bytes, 2, bytes.size - 2, cf("UTF-16BE"))
+        }
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return String(bytes, 2, bytes.size - 2, cf("UTF-16LE"))
+        }
+        // 严格 UTF-8
+        strictDecode(bytes, Charsets.UTF_8)?.let { return it }
+        // 无 BOM 的 UTF-16：UTF-16LE 的 0x00 多在奇数位，UTF-16BE 多在偶数位
+        if (bytes.size >= 4 && bytes.size % 2 == 0) {
+            var evenZero = 0
+            var oddZero = 0
+            for (i in bytes.indices) {
+                if (bytes[i] == 0.toByte()) {
+                    if (i % 2 == 0) evenZero++ else oddZero++
+                }
+            }
+            val half = bytes.size / 2
+            if (oddZero > half / 3 && evenZero < oddZero / 4) {
+                strictDecode(bytes, cf("UTF-16LE"))?.let { if (!it.contains('\u0000')) return it }
+            }
+            if (evenZero > half / 3 && oddZero < evenZero / 4) {
+                strictDecode(bytes, cf("UTF-16BE"))?.let { if (!it.contains('\u0000')) return it }
+            }
+        }
+        // 严格 GB18030（GBK / GB2312 的超集）
+        strictDecode(bytes, cf("GB18030"))?.let { return it }
+        // 兜底：GB18030 容错解码，坏字节替换为 ，但不至于整篇乱码
+        return runCatching { String(bytes, cf("GB18030")) }
+            .getOrElse { String(bytes, Charsets.UTF_8) }
+            .trimStart('\uFEFF')
     }
+
+    private fun strictDecode(bytes: ByteArray, cs: java.nio.charset.Charset): String? = runCatching {
+        val dec = cs.newDecoder()
+        dec.onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        dec.onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        dec.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+    }.getOrNull()
 
     fun sizeText(size: Long): String = when {
         size >= 1024L * 1024 -> "%.1f MB".format(size / 1024.0 / 1024.0)
