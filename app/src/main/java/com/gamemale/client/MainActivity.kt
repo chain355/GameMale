@@ -81,6 +81,7 @@ data class ProfileDeps(
     val onRefresh: () -> Unit = {},
     val onToggleFollow: () -> Unit = {},
     val onToggleBlock: () -> Unit = {},
+    val onUnblockUser: (String, String) -> Unit = { _, _ -> },
     val onAlbum: (ProfileAlbum) -> Unit = {},
     val onCloseAlbum: () -> Unit = {},
     val onOpenBlog: (ProfileBlog) -> Unit = {}
@@ -1090,6 +1091,7 @@ class MainActivity : ComponentActivity() {
         onRefresh = { refreshProfile() },
         onToggleFollow = { toggleProfileFollow() },
         onToggleBlock = { toggleProfileBlock() },
+        onUnblockUser = { uid, name -> unblockUser(uid, name) },
         onAlbum = { album -> openProfileAlbum(album) },
         onCloseAlbum = { profileVm.albumOpen = null },
         onOpenBlog = { blog -> openProfileBlog(blog) }
@@ -3209,6 +3211,11 @@ class MainActivity : ComponentActivity() {
         val cur = BlockStore.isBlocked(blockedUsers, uid, name)
         blockedUsers = if (cur) BlockStore.remove(this, uid, name) else BlockStore.add(this, uid, name)
         toast(if (cur) "已取消屏蔽 @" + name else "已屏蔽 @" + name + "，仅在搜索结果中保留")
+    }
+
+    private fun unblockUser(uid: String, name: String) {
+        blockedUsers = BlockStore.remove(this, uid, name)
+        toast("已取消屏蔽 @" + name.ifBlank { uid })
     }
 
     private fun openSettings() {

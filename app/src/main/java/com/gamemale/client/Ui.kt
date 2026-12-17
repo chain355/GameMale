@@ -2748,7 +2748,8 @@ fun AppUi(
                                                 onNeedAttachText = onNeedAttachText,
                                                 onOpenAttachment = onOpenAttachment,
                                                 onCopyText = onCopyText, onFreeCopyText = onFreeCopyText,
-                                                onOpenProfile = overlay.profile.onOpenProfile
+                                                onOpenProfile = overlay.profile.onOpenProfile,
+                                                blockedUsers = overlay.profile.blockedUsers
                                             )
                                         }
                                     }
@@ -2769,7 +2770,8 @@ fun AppUi(
                                         onOpenBrowser = onOpenBrowser,
                                         onExternal = onExternal,
                                         onImage = onImage,
-                                        onOpenProfile = overlay.profile.onOpenProfile
+                                        onOpenProfile = overlay.profile.onOpenProfile,
+                                        blockedUsers = overlay.profile.blockedUsers
                                     )
                                 }
                             }
@@ -2817,6 +2819,7 @@ fun AppUi(
                                 SettingsView(
                                     onAccounts = onOpenAccounts,
                                     blockedWords = blockedWords,
+                                    blockedUsers = overlay.profile.blockedUsers,
                                     watchWords = watchWords,
                                     onOpenContentPref = onOpenContentPref,
                                     onOpenChangelog = onOpenChangelog,
@@ -3086,8 +3089,10 @@ fun AppUi(
         if (contentPrefOpen) ContentPrefDialog(
             kind = contentPrefKind,
             items = contentPrefItems,
+            blockedUsers = overlay.profile.blockedUsers,
             onAdd = onAddContentPref,
             onDelete = onDeleteContentPref,
+            onUnblockUser = { uid, name -> overlay.profile.onUnblockUser(uid, name) },
             onClose = onCloseContentPref
         )
         if (titlePickOpen) TitlePickDialog(
@@ -7686,7 +7691,8 @@ private fun BlogDetailView(
     onOpenBrowser: () -> Unit,
     onExternal: (String) -> Unit,
     onImage: (String) -> Unit,
-    onOpenProfile: (String, String) -> Unit
+    onOpenProfile: (String, String) -> Unit,
+    blockedUsers: List<BlockedUser> = emptyList()
 ) {
     val page = vm?.blogPage?.takeIf { vm.blogUrl == url }
     val err = vm?.blogError
@@ -7714,7 +7720,8 @@ private fun BlogDetailView(
                 attachments = emptyList(), attachLoads = emptyMap(), attachTexts = emptyMap(),
                 attachFocus = null, onFocusConsumed = {}, onNeedAttachText = {},
                 onOpenAttachment = {}, onCopyText = {}, onFreeCopyText = { _, _ -> },
-                onOpenProfile = onOpenProfile
+                onOpenProfile = onOpenProfile,
+                blockedUsers = blockedUsers
             )
         }
     }
@@ -7742,7 +7749,8 @@ private fun ThreadView(
     onOpenAttachment: (AttachmentStore.Entry) -> Unit,
     onCopyText: (String) -> Unit,
     onFreeCopyText: (String, String) -> Unit,
-    onOpenProfile: (String, String) -> Unit = { _, _ -> }
+    onOpenProfile: (String, String) -> Unit = { _, _ -> },
+    blockedUsers: List<BlockedUser> = emptyList()
 ) {
     val colors = CouiTheme.colorScheme
     val attachOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
@@ -7838,8 +7846,68 @@ private fun ThreadView(
             }
         }
         itemsIndexed(p.posts, key = { i, _ -> i }) { idx, post ->
+            val blocked = idx > 0 &&
+                BlockStore.isBlocked(blockedUsers, post.authorUid, post.author)
+            var reveal by remember(post.pid, post.author, blocked) { mutableStateOf(false) }
+            if (blocked && !reveal) {
+                CardBox(onClick = { reveal = true }, boundsKey = null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.onSurfaceVariant.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Txt("已屏蔽", size = 11.sp, color = colors.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Txt(
+                            "${post.author} 的回复已折叠",
+                            modifier = Modifier.weight(1f),
+                            size = 12.sp,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (post.floor.isNotEmpty()) {
+                            Spacer(Modifier.width(8.dp))
+                            Txt(post.floor, size = 11.sp, color = colors.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Txt("展开", size = 12.sp, color = colors.accent)
+                    }
+                }
+            } else {
             CardBox {
                 Column {
+                    if (blocked) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Txt(
+                                "已屏蔽用户「${post.author}」的回复",
+                                modifier = Modifier.weight(1f),
+                                size = 11.sp,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Txt(
+                                "收起",
+                                size = 12.sp,
+                                color = colors.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { reveal = false }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
                     // 作者行
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val openAuthor: () -> Unit = {
@@ -8044,6 +8112,7 @@ private fun ThreadView(
                         }
                     }
                 }
+            }
             }
         }
         if (p.pageCount > 1) {
@@ -9501,6 +9570,7 @@ private fun SettingsView(
     onAccounts: () -> Unit = {},
     onExternal: (String) -> Unit,
     blockedWords: List<String> = emptyList(),
+    blockedUsers: List<BlockedUser> = emptyList(),
     watchWords: List<String> = emptyList(),
     onOpenContentPref: (Int) -> Unit = {},
     onOpenChangelog: () -> Unit = {},
@@ -9638,9 +9708,10 @@ private fun SettingsView(
                 ) {
                     IconNoEntry(20.dp)
                     Spacer(Modifier.width(12.dp))
-                    Txt("屏蔽词", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
+                    Txt("屏蔽词/用户", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
                     Txt(
-                        if (blockedWords.isEmpty()) "未设置" else "${blockedWords.size} 个",
+                        if (blockedWords.isEmpty() && blockedUsers.isEmpty()) "未设置"
+                        else "${blockedWords.size} 词 · ${blockedUsers.size} 用户",
                         size = 12.sp, color = colors.onSurfaceVariant
                     )
                     Spacer(Modifier.width(8.dp))
@@ -9667,7 +9738,7 @@ private fun SettingsView(
                 }
                 Spacer(Modifier.height(6.dp))
                 Txt(
-                    "支持正则匹配标题；屏蔽词会隐藏帖子和收藏，记录仍保留；关注词标题前加 ✨。",
+                    "支持正则匹配标题；屏蔽词会隐藏帖子和收藏，屏蔽用户会隐藏其主题并折叠回复；关注词标题前加 ✨。",
                     size = 11.sp,
                     color = colors.onSurfaceVariant,
                     lineHeight = 1.5f
@@ -11421,19 +11492,21 @@ private fun AccountDialog(
     }
 }
 
-/** 内容偏好：屏蔽词 / 特别关注。 */
+/** 内容偏好：屏蔽词/用户 / 特别关注。 */
 @Composable
 private fun ContentPrefDialog(
     kind: Int,
     items: List<String>,
+    blockedUsers: List<BlockedUser> = emptyList(),
     onAdd: (List<String>) -> Unit,
     onDelete: (String) -> Unit,
+    onUnblockUser: (String, String) -> Unit = { _, _ -> },
     onClose: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    val title = if (kind == 0) "屏蔽词" else "特别关注"
+    val title = if (kind == 0) "屏蔽词/用户" else "特别关注"
     val tip = if (kind == 0) {
-        "命中标题的帖子会从列表中隐藏；不区分大小写，支持正则"
+        "命中标题的帖子会从列表中隐藏；屏蔽用户会隐藏其主题并折叠回复；不区分大小写，支持正则"
     } else {
         "命中标题的帖子标题前会加 ✨；不区分大小写，支持正则"
     }
@@ -11527,6 +11600,60 @@ private fun ContentPrefDialog(
                                             .clickable { onDelete(w) },
                                         contentAlignment = Alignment.Center
                                     ) { IconTrash() }
+                                }
+                            }
+                        }
+                    }
+                    if (kind == 0) {
+                        Spacer(Modifier.height(8.dp))
+                        Txt(
+                            "已屏蔽用户",
+                            size = 12.sp,
+                            weight = FontWeight.SemiBold,
+                            color = colors.onSurfaceVariant
+                        )
+                        if (blockedUsers.isEmpty()) {
+                            Txt(
+                                "还没有屏蔽用户",
+                                modifier = Modifier.padding(horizontal = 0.dp, vertical = 6.dp),
+                                size = 13.sp,
+                                color = colors.onSurfaceVariant
+                            )
+                        } else {
+                            Column(Modifier.fillMaxWidth()) {
+                                blockedUsers.forEach { user ->
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 0.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Txt(
+                                                user.name.ifBlank { "用户 " + user.uid },
+                                                size = 14.sp,
+                                                color = colors.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (user.name.isNotBlank() && user.uid.isNotBlank()) {
+                                                Txt(
+                                                    "UID：" + user.uid,
+                                                    size = 11.sp,
+                                                    color = colors.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Box(
+                                            Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .clickable { onUnblockUser(user.uid, user.name) },
+                                            contentAlignment = Alignment.Center
+                                        ) { IconTrash() }
+                                    }
                                 }
                             }
                         }
