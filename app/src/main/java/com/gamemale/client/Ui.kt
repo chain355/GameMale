@@ -1540,7 +1540,8 @@ private fun ProfileSearchChrome(
     vm: ProfileViewModel?,
     backdrop: CouiBackdrop?,
     aboveBottomNav: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    showFab: Boolean = true
 ) {
     val colors = CouiTheme.colorScheme
     val searchOpen = vm?.searchOpen == true
@@ -1619,7 +1620,7 @@ private fun ProfileSearchChrome(
                 }
             }
             AnimatedVisibility(
-                visible = shown && !searchOpen,
+                visible = showFab && shown && !searchOpen,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .windowInsetsPadding(WindowInsets.systemBars)
@@ -2034,6 +2035,7 @@ fun AppUi(
         var navTapIndex by remember { mutableIntStateOf(-1) }
         var navTapAt by remember { mutableLongStateOf(0L) }
         val navRelay = remember { CouiHomeNavRelay() }
+        navRelay.searchAnchor = rememberCouiMenuAnchor()
         val navListState: (Int) -> androidx.compose.foundation.lazy.LazyListState = { idx ->
             when (idx) {
                 FOLLOW_TAB -> followListState
@@ -2102,6 +2104,7 @@ fun AppUi(
                 Box(
                     Modifier
                         .fillMaxWidth()
+                        .couiMenuAnchor(navRelay.searchAnchor!!)
                         .couiHomeNavObserver(
                             relay = navRelay,
                             currentPage = { rootPager.settledPage },
@@ -2119,8 +2122,12 @@ fun AppUi(
                             icon = CouiIcons.Outlined.Search,
                             contentDescription = "搜索",
                             onClick = {
-                                searchOpen = true
-                                onOpenSearch()
+                                if (rootPager.currentPage == PROFILE_TAB) {
+                                    navRelay.searchAnchor?.open { navRelay.searchMenuOpen.value = true }
+                                } else {
+                                    searchOpen = true
+                                    onOpenSearch()
+                                }
                             }
                         ),
                         onSelection = { idx ->
@@ -2194,9 +2201,14 @@ fun AppUi(
                             .size(56.dp)
                             .clip(CircleShape)
                             .then(navActionBackground(contentBackdrop, solidNav))
+                            .couiMenuAnchor(navRelay.searchAnchor!!)
                             .pressMorph {
-                                searchOpen = true
-                                onOpenSearch()
+                                if (rootPager.currentPage == PROFILE_TAB) {
+                                    navRelay.searchAnchor?.open { navRelay.searchMenuOpen.value = true }
+                                } else {
+                                    searchOpen = true
+                                    onOpenSearch()
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -2209,6 +2221,34 @@ fun AppUi(
                 }
             }
         }
+        CouiMenu(
+            expanded = navRelay.searchMenuOpen.value,
+            onDismissRequest = { navRelay.searchMenuOpen.value = false },
+            items = listOf(
+                CouiMenuItem(
+                    value = 0,
+                    text = "搜自己",
+                    icon = CouiIcons.Filled.UserCircle
+                ),
+                CouiMenuItem(
+                    value = 1,
+                    text = "搜全站",
+                    icon = CouiIcons.Outlined.Search
+                ),
+            ),
+            onItemClick = { picked ->
+                navRelay.searchMenuOpen.value = false
+                when (picked.value) {
+                    0 -> overlay.profile.vm?.openSearch()
+                    1 -> {
+                        searchOpen = true
+                        onOpenSearch()
+                    }
+                }
+            },
+            anchor = navRelay.searchAnchor,
+            offset = DpOffset(0.dp, 8.dp)
+        )
     }
 
             @Composable
@@ -2404,7 +2444,8 @@ fun AppUi(
                             vm = overlay.profile.vm,
                             backdrop = if (pageBlurOn) contentBackdrop else null,
                             aboveBottomNav = page == AppRoute.Home,
-                            enabled = page is AppRoute.Profile || loggedIn
+                            enabled = page is AppRoute.Profile || loggedIn,
+                            showFab = page is AppRoute.Profile
                         )
                     }
                 }
@@ -2555,7 +2596,9 @@ fun AppUi(
                                                     onCloseAlbum = overlay.profile.onCloseAlbum,
                                                     onOpenBlog = overlay.profile.onOpenBlog,
                                                     onThumbNeeded = onThumbNeeded,
-                                                    bottomPad = 110.dp
+                                                    bottomPad = 110.dp,
+                                                    showFollow = false,
+                                                    readTids = readTids
                                                 )
                                             }
                                         }
@@ -2746,7 +2789,8 @@ fun AppUi(
                                         onCloseAlbum = overlay.profile.onCloseAlbum,
                                         onOpenBlog = overlay.profile.onOpenBlog,
                                         onThumbNeeded = onThumbNeeded,
-                                        bottomPad = 32.dp
+                                        bottomPad = 32.dp,
+                                        readTids = readTids
                                     )
                                 }
                             }
@@ -3198,6 +3242,9 @@ private fun Modifier.widenCouiNavCapsule(itemCount: Int): Modifier {
 
 /** 跨父容器与 COUI 原生回调共享同一次按压，不再从坐标猜测胶囊索引。 */
 private class CouiHomeNavRelay {
+    /** 「我」页底栏搜索按钮的 COUI 菜单状态与锚点；挂在既有 relay 上，避免放大 AppUi 合成 lambda 参数槽位。 */
+    val searchMenuOpen = mutableStateOf(false)
+    var searchAnchor: com.itos.coui.menu.CouiMenuAnchor? = null
     var tracking = false
         private set
     var moved = false
@@ -10610,6 +10657,8 @@ private fun ProfileContent(
     onOpenBlog: (ProfileBlog) -> Unit,
     onThumbNeeded: (ThreadItem) -> Unit,
     bottomPad: Dp = 32.dp,
+    showFollow: Boolean = true,
+    readTids: Set<Long> = emptySet(),
 ) {
     val vm = pvm ?: return
     val colors = CouiTheme.colorScheme
@@ -10696,8 +10745,10 @@ private fun ProfileContent(
                     )
                 }
             }
-            Spacer(Modifier.width(10.dp))
-            FollowToggleButton(followed, onToggleFollow)
+            if (showFollow) {
+                Spacer(Modifier.width(10.dp))
+                FollowToggleButton(followed, onToggleFollow)
+            }
         }
         SegmentedControl(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -10735,7 +10786,8 @@ private fun ProfileContent(
                         listState = threadListState,
                         onOpenThread = onOpenThread,
                         onThumbNeeded = onThumbNeeded,
-                        onImage = onImage
+                        onImage = onImage,
+                        readTids = readTids
                     )
                     1 -> ProfileBlogsPane(
                         blogs = vm.blogs,
@@ -10814,7 +10866,8 @@ private fun ProfileThreadsPane(
     listState: androidx.compose.foundation.lazy.LazyListState,
     onOpenThread: (ThreadItem) -> Unit,
     onThumbNeeded: (ThreadItem) -> Unit,
-    onImage: (String) -> Unit
+    onImage: (String) -> Unit,
+    readTids: Set<Long> = emptySet()
 ) {
     val colors = CouiTheme.colorScheme
     val q = query.trim()
@@ -10847,7 +10900,12 @@ private fun ProfileThreadsPane(
             LaunchedEffect(t.tid, t.thumbs.size) {
                 if (t.thumbs.isEmpty()) onThumbNeeded(t)
             }
-            CardBox(onClick = { onOpenThread(t) }, boundsKey = threadBoundsKey(t.url)) {
+            val isRead = t.tid.toLongOrNull()?.let { it in readTids } == true
+            CardBox(
+                onClick = { onOpenThread(t) },
+                read = isRead,
+                boundsKey = threadBoundsKey(t.url)
+            ) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (t.board.isNotEmpty()) {
