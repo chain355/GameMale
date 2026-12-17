@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.10.1",
+            fixes = listOf(
+                "从自己的帖子详情进入自己的个人主页时隐藏关注按钮，避免出现关注自己的入口"
+            )
+        ),
+        Release(
             "7.10.0",
             features = listOf(
                 "「我」页导航胶囊支持单击回到个人主页当前分段列表顶部，300ms 内双击刷新个人主页"

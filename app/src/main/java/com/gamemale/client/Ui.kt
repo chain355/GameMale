@@ -2808,6 +2808,7 @@ fun AppUi(
                                         fallbackName = profile.name,
                                         followed = overlay.profile.followed,
                                         onToggleFollow = overlay.profile.onToggleFollow,
+                                        showFollow = profile.uid != currentAccountId,
                                         onOpenThread = onOpenThread,
                                         onExternal = onExternal,
                                         onImage = onImage,
