@@ -17,6 +17,8 @@ class HomeViewModel : ViewModel() {
     /** 需要把首页 Pager 滚到这一页时写入；界面只在序号变化时滚。 */
     var homeJump by mutableStateOf(-1)
     var homeJumpGen by mutableStateOf(0)
+    /** 导航胶囊单击「关注」时递增，通知当前关注子列表回到顶部。 */
+    var followTopSignal by mutableIntStateOf(0)
 
     var animePage by mutableStateOf<ForumPage?>(null)
     var gamePage by mutableStateOf<ForumPage?>(null)
@@ -343,6 +345,8 @@ class ProfileViewModel : ViewModel() {
     /** 个人主页顶栏搜索框的展开状态与关键词，由页面右下角搜索 FAB 打开。 */
     var searchOpen by mutableStateOf(false)
     var searchQuery by mutableStateOf("")
+    /** 导航胶囊单击「我」时递增，通知个人主页当前内容列表回到顶部。 */
+    var scrollTopSignal by mutableIntStateOf(0)
     var gen: Int = 0
     var albumGen: Int = 0
 

@@ -64,6 +64,8 @@ data class OverlayDeps(
     val firstRunNotice: Boolean,
     val onDismissFirstRunNotice: () -> Unit,
     val appVersion: String,
+    val followTopSignal: Int = 0,
+    val onFollowScrollTop: () -> Unit = {},
     val profile: ProfileDeps = ProfileDeps()
 )
 
@@ -79,6 +81,7 @@ data class ProfileDeps(
     val onCopyLink: () -> Unit = {},
     val onOpenBrowser: () -> Unit = {},
     val onRefresh: () -> Unit = {},
+    val onScrollTop: () -> Unit = {},
     val onToggleFollow: () -> Unit = {},
     val onToggleBlock: () -> Unit = {},
     val onUnblockUser: (String, String) -> Unit = { _, _ -> },
@@ -1089,6 +1092,7 @@ class MainActivity : ComponentActivity() {
         onCopyLink = { copyProfileLink() },
         onOpenBrowser = { openProfileInBrowser() },
         onRefresh = { refreshProfile() },
+        onScrollTop = { profileVm.scrollTopSignal++ },
         onToggleFollow = { toggleProfileFollow() },
         onToggleBlock = { toggleProfileBlock() },
         onUnblockUser = { uid, name -> unblockUser(uid, name) },
@@ -1140,6 +1144,8 @@ class MainActivity : ComponentActivity() {
         firstRunNotice = firstRunNotice,
         onDismissFirstRunNotice = { dismissFirstRunNotice() },
         appVersion = appVersionName,
+        followTopSignal = homeVm.followTopSignal,
+        onFollowScrollTop = { homeVm.followTopSignal++ },
         profile = profileDeps()
     )
 
@@ -1408,7 +1414,14 @@ class MainActivity : ComponentActivity() {
                                 threads = withCachedThumbs(fp.threads),
                             )
                         }.onFailure { Diag.log("follow", "全部关注 解析失败 name=" + e.name) }.getOrNull()
-                        if (page != null) staged[u] = page else failed = true
+                        if (page != null) {
+                            staged[u] = page
+                            // 「全部关注」已统一拉到这一项的最新列表；之后切到它时直接复用，
+                            // 不再额外联网刷新一次。
+                            followRefreshedOnce.add(u)
+                        } else {
+                            failed = true
+                        }
                     }.onFailure { Diag.log("follow", "全部关注 拉取失败 name=" + e.name); failed = true }
                     doneOne()
                 }
@@ -1859,8 +1872,15 @@ class MainActivity : ComponentActivity() {
     private fun selectFollow(index: Int) {
         if (index !in follows.indices) return
         if (index == followIndex) return
+        val fromAll = follows.getOrNull(followIndex)?.kind == FollowStore.KIND_ALL
         followIndex = index
         followPage = null
+        val next = follows.getOrNull(index)
+        if (fromAll && next != null && next.kind != FollowStore.KIND_ALL) {
+            // 从「全部关注」切入单个关注项：全部关注刷新时已经把各项最新列表合并过，
+            // 这里直接铺对应缓存，不再触发一次网络刷新。
+            followRefreshedOnce.add(followCacheKey(next))
+        }
         openFollowBoard()
     }
 

@@ -2050,7 +2050,18 @@ fun AppUi(
             if (idx != settled) {
                 navTapIndex = idx
                 navTapAt = now
-            } else if (idx <= EXPLORE_TAB) {
+            } else if (idx == FOLLOW_TAB) {
+                // 「关注」有多个子列表共用底栏，顶部滚动交给当前子页自己的 LazyListState；
+                // 仍然保留 300ms 内双击刷新。
+                if (navTapIndex == idx && now - navTapAt <= 300L) {
+                    navTapIndex = -1
+                    onRefresh()
+                } else {
+                    navTapIndex = idx
+                    navTapAt = now
+                    overlay.onFollowScrollTop()
+                }
+            } else if (idx == EXPLORE_TAB) {
                 val st = navListState(idx)
                 val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
                 if (navTapIndex == idx && now - navTapAt <= 300L) {
@@ -2061,6 +2072,11 @@ fun AppUi(
                     navTapAt = now
                     if (!atTop) scope.launch { st.animateScrollToItem(0) }
                 }
+            } else if (idx == 2) {
+                navTapIndex = -1
+                val st = watchListState
+                val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
+                if (!atTop) scope.launch { st.animateScrollToItem(0) }
             } else if (idx == 3) {
                 navTapIndex = -1
                 val st = historyListState
@@ -2068,8 +2084,16 @@ fun AppUi(
                 if (!atTop) scope.launch { st.animateScrollToItem(0) }
                 onOpenHistoryTab()
             } else {
-                navTapIndex = -1
-                overlay.profile.onEnsureMyProfile()
+                // 「我」：单击回到个人主页当前内容页顶部，300ms 内双击刷新个人主页。
+                if (navTapIndex == idx && now - navTapAt <= 300L) {
+                    navTapIndex = -1
+                    overlay.profile.onRefresh()
+                } else {
+                    navTapIndex = idx
+                    navTapAt = now
+                    overlay.profile.onScrollTop()
+                    overlay.profile.onEnsureMyProfile()
+                }
             }
         }
         val handleLongPress: (Int) -> Unit = { idx ->
@@ -2513,7 +2537,8 @@ fun AppUi(
                                                 readTids = readTids,
                                                 markBounds = rootPager.currentPage == 0,
                                                 allByReply = followAllByReply,
-                                                onSort = onFollowSort
+                                                onSort = onFollowSort,
+                                                topSignal = overlay.followTopSignal
                                             )
                                         }
                                         1 -> {
@@ -5598,6 +5623,7 @@ private fun FollowHomePage(
     markBounds: Boolean,
     allByReply: Boolean = false,
     onSort: (Boolean) -> Unit = {},
+    topSignal: Int = 0,
 ) {
     // 分段器自己的磨砂/轮廓光采样源：不用外层整页图层，避免与顶栏抢同一个 renderer。
     val segSource = rememberCouiBackdrop()
@@ -5661,6 +5687,19 @@ private fun FollowHomePage(
             val ui = statusOf(pageUrl)
             val pageListState = rememberLazyListState()
             val pageByReply = if (isAll) allByReply else pageUrl.contains("filter=reply")
+            // 导航胶囊单击「关注」：只滚动当前显示的这一页，邻页各自保留位置。
+            // 用 seen 值只响应信号增量，切页/重进页面时不误触回顶。
+            var seenTopSignal by remember { androidx.compose.runtime.mutableIntStateOf(topSignal) }
+            LaunchedEffect(topSignal) {
+                if (topSignal != seenTopSignal) {
+                    seenTopSignal = topSignal
+                    if (pager.settledPage == i) {
+                        val atTop = pageListState.firstVisibleItemIndex == 0 &&
+                            pageListState.firstVisibleItemScrollOffset == 0
+                        if (!atTop) pageListState.animateScrollToItem(0)
+                    }
+                }
+            }
             // 滑到的这一页还没有内容，补一次请求。
             LaunchedEffect(i, pageUrl, pageData == null) {
                 // 只给当前这一页补请求，邻页等真正滑过来再取。
@@ -10755,6 +10794,22 @@ private fun ProfileContent(
     val threadListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val blogListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val albumListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    // 导航胶囊单击「我」：按当前所在分段把对应内容列表滚回顶部。
+    // 同样只响应信号增量，避免切换主题/日志/相册分段时误触回顶。
+    var seenProfileTopSignal by remember { androidx.compose.runtime.mutableIntStateOf(vm.scrollTopSignal) }
+    LaunchedEffect(vm.scrollTopSignal) {
+        if (vm.scrollTopSignal != seenProfileTopSignal) {
+            seenProfileTopSignal = vm.scrollTopSignal
+            val st = when (pager.settledPage) {
+                0 -> threadListState
+                1 -> blogListState
+                else -> albumListState
+            }
+            if (st.firstVisibleItemIndex != 0 || st.firstVisibleItemScrollOffset != 0) {
+                st.animateScrollToItem(0)
+            }
+        }
+    }
     if (ov == null && vm.threads == null && vm.loading) {
         Box(
             Modifier.fillMaxSize().padding(top = LocalBarInset.current),
