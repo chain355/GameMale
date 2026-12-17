@@ -1311,6 +1311,7 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     is AppRoute.Blog -> blogBoundsKey(page.url)
     is AppRoute.Profile -> profileBoundsKey(page.uid)
     is AppRoute.Forum -> if (page.url.contains("search.php")) "search-result" else boardBoundsKey(page.url)
+    is AppRoute.ProfileSearch -> "search-result"
     AppRoute.Search -> "search"
     AppRoute.Settings -> "settings"
     AppRoute.Attachments -> "attachments"
@@ -1534,22 +1535,22 @@ private fun Modifier.motionFrom(
     }
 }
 
-/** 个人主页右下角搜索 FAB + 顶栏 COUI 原生搜索框覆盖层，底罩与入场/退场动画与帖子详情回复 FAB 对齐。 */
+/** 个人主页右下角搜索 FAB；点击后复用全站搜索的底部搜索框与历史胶囊，提交后进入本地搜索结果页。 */
 @Composable
 private fun ProfileSearchChrome(
     vm: ProfileViewModel?,
     backdrop: CouiBackdrop?,
     aboveBottomNav: Boolean = false,
     enabled: Boolean = true,
-    showFab: Boolean = true
+    showFab: Boolean = true,
+    searchHistory: List<String> = emptyList(),
+    onDeleteSearchHistory: (String) -> Unit = {},
+    onLocalSearch: (String) -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
     val searchOpen = vm?.searchOpen == true
     val available = enabled && vm != null && vm.uid.isNotBlank() &&
         (vm.overview != null || vm.threads != null)
-    val searchState = rememberCouiSearchBarState(searchOpen)
-    val solidBackdrop = rememberCouiBackdrop(drawSource = { drawRect(colors.background) })
-    val searchBackdrop = backdrop ?: solidBackdrop
     val navTransition = LocalNavAnimatedContentScope.current.transition
     val settled = navTransition.currentState == navTransition.targetState
     var shown by remember { mutableStateOf(false) }
@@ -1566,58 +1567,17 @@ private fun ProfileSearchChrome(
     }
     Box(Modifier.fillMaxSize().zIndex(8f)) {
         if (available) {
-            AnimatedVisibility(
-                visible = searchOpen,
-                enter = fadeIn(tween(180)),
-                exit = fadeOut(tween(180)),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.32f))
-                        .clickable(
-                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                            indication = null
-                        ) { vm?.closeSearch() }
+            if (searchOpen) {
+                SearchDialog(
+                    history = searchHistory,
+                    onDeleteHistory = onDeleteSearchHistory,
+                    onCancel = { vm?.closeSearch() },
+                    onSearch = { q ->
+                        vm?.closeSearch()
+                        onLocalSearch(q)
+                    },
+                    backdrop = backdrop
                 )
-            }
-            if (searchOpen || searchState.active) {
-                Box(
-                    Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .background(colors.background)
-                        .windowInsetsPadding(WindowInsets.statusBars)
-                        .height(CouiTopAppBarDefaults.height)
-                        .clipToBounds()
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AnimatedVisibility(
-                        visible = searchOpen,
-                        enter = slideInVertically(
-                            animationSpec = tween(240, easing = FastOutSlowInEasing),
-                            initialOffsetY = { -it / 2 }
-                        ) + fadeIn(tween(160)),
-                        exit = slideOutVertically(
-                            animationSpec = tween(180, easing = FastOutSlowInEasing),
-                            targetOffsetY = { -it / 2 }
-                        ) + fadeOut(tween(140))
-                    ) {
-                        CouiSearchBar(
-                            modifier = Modifier.fillMaxWidth(),
-                            state = searchState,
-                            query = vm?.searchQuery.orEmpty(),
-                            onQueryChange = { vm?.searchQuery = it },
-                            onExpandedChange = { expanded -> if (!expanded) vm?.closeSearch() },
-                            placeholder = "搜索该用户的主题、日志或相册",
-                            cancelText = "取消",
-                            clearDescription = "清空搜索内容",
-                            backdrop = searchBackdrop
-                        )
-                    }
-                }
             }
             AnimatedVisibility(
                 visible = showFab && shown && !searchOpen,
@@ -2359,6 +2319,7 @@ fun AppUi(
                     is AppRoute.Forum -> page.title.ifEmpty { "版块" }
                     is AppRoute.Profile -> overlay.profile.vm?.overview?.username?.takeIf { it.isNotBlank() }
                         ?: page.name.ifEmpty { "个人主页" }
+                    is AppRoute.ProfileSearch -> "搜索：" + page.query
                     is AppRoute.Thread -> threadOf(page.url)?.subject?.takeIf { it.isNotBlank() }
                         ?: page.title.ifEmpty { "帖子" }
                     is AppRoute.Blog -> overlay.profile.vm?.blogPage?.subject?.takeIf { it.isNotBlank() }
@@ -2451,7 +2412,12 @@ fun AppUi(
                             backdrop = if (pageBlurOn) contentBackdrop else null,
                             aboveBottomNav = page == AppRoute.Home,
                             enabled = page is AppRoute.Profile || loggedIn,
-                            showFab = page is AppRoute.Profile
+                            showFab = page is AppRoute.Profile,
+                            searchHistory = searchHistory,
+                            onDeleteSearchHistory = onDeleteSearchHistory,
+                            onLocalSearch = { q ->
+                                overlay.profile.onLocalSearch(q, page == AppRoute.Home)
+                            }
                         )
                     }
                 }
@@ -2598,6 +2564,53 @@ fun AppUi(
                                         }
                                     }
                                 }
+                                }
+                            }
+                            entry<AppRoute.ProfileSearch> { ps ->
+                                ScenePage(ps) {
+                                    val res = LocalSearchStore.get(ps.id)
+                                    val q = res?.query ?: ps.query
+                                    if (res == null || res.threads.isEmpty()) {
+                                        SearchEmptyView(
+                                            query = q,
+                                            onRetry = {
+                                                onBack()
+                                                overlay.profile.vm?.openSearch()
+                                            },
+                                            onBack = onBack
+                                        )
+                                    } else {
+                                        val localListState = rememberLazyListState()
+                                        val pageData = ForumPage(
+                                            title = "搜索：" + q,
+                                            cats = emptyList(),
+                                            threads = res.threads,
+                                            pages = emptyList(),
+                                            pageNo = 1,
+                                            pageCount = 1
+                                        )
+                                        ForumView(
+                                            page = pageData,
+                                            loading = false,
+                                            onThread = { t ->
+                                                val blog = res.blogs.firstOrNull { it.url == t.url }
+                                                if (blog != null) overlay.profile.onOpenBlog(blog)
+                                                else onOpenThread(t)
+                                            },
+                                            onLoad = { _, _ -> },
+                                            currentUrl = "local-search://" + ps.id,
+                                            onImage = onImage,
+                                            listState = localListState,
+                                            blocked = blockedWords,
+                                            blockedUsers = overlay.profile.blockedUsers,
+                                            applyUserBlock = false,
+                                            watch = watchWords,
+                                            readTids = readTids,
+                                            onThumbNeeded = onThumbNeeded,
+                                            markBounds = true,
+                                            topInset = LocalBarInset.current
+                                        )
+                                    }
                                 }
                             }
                             entry<AppRoute.Search> {
@@ -5328,6 +5341,20 @@ private fun CouiDeleteCapsule(
 
 // ---------------- 版块页：分类 + 主题列表 ----------------
 @Composable
+private fun HistoryNoteCard(text: String) {
+    val colors = CouiTheme.colorScheme
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.container)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Txt(text, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.5f)
+    }
+}
+
+@Composable
 private fun HistoryView(
     history: List<HistoryStore.Entry>,
     listState: LazyListState,
@@ -5349,7 +5376,9 @@ private fun HistoryView(
     markBounds: Boolean = true,
     topInset: Dp = LocalBarInset.current,
     bottomPad: Dp = 110.dp,
-    active: Boolean = true
+    active: Boolean = true,
+    showCount: Boolean = true,
+    headerNote: String? = null
 ) {
     val colors = CouiTheme.colorScheme
     val shown = if (applyBlocked) history.filter { e -> !ContentPrefs.hit(e.title, blocked) } else history
@@ -5393,11 +5422,20 @@ private fun HistoryView(
         }
     }
     if (shown.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Txt(
-                if (history.isEmpty()) emptyText else "屏蔽词把这里的帖子全隐藏了",
-                size = 14.sp, color = colors.onSurfaceVariant
-            )
+        Column(Modifier.fillMaxSize()) {
+            if (!headerNote.isNullOrBlank()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp + topInset)
+                ) { HistoryNoteCard(headerNote) }
+            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Txt(
+                    if (history.isEmpty()) emptyText else "屏蔽词把这里的帖子全隐藏了",
+                    size = 14.sp, color = colors.onSurfaceVariant
+                )
+            }
         }
         return
     }
@@ -5441,12 +5479,19 @@ private fun HistoryView(
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp + topInset, bottom = bottomPad),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            item {
+            if (!headerNote.isNullOrBlank()) {
+                item(key = "history-note") { HistoryNoteCard(headerNote) }
+            }
+            item(key = "history-toolbar") {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Txt("共 ${shown.size} 条", size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    if (showCount) {
+                        Txt("共 ${shown.size} 条", size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
                     // 始终保留同一枚「清空」占位：它在选择模式下隐藏，但内边距仍在，
                     // 否则整行会矮约 8dp，进入多选时下面整张列表会跟着上移。
                     Txt(
@@ -10782,7 +10827,8 @@ private fun ProfileContent(
         ?: vm.displayName.ifBlank { fallbackName }.ifBlank { "用户 $uid" }
     val avatar = ov?.avatar?.takeIf { it.isNotBlank() }
         ?: if (AccountUid.isValid(uid)) Site.avatarUrl(uid) else ""
-    val query = vm.searchQuery
+    // 搜索统一走全站同款搜索框并在提交后进入结果页，不再实时过滤当前分段列表。
+    val query = ""
     val displayLevel = UserLevelStore.get(uid).takeIf { it.isNotBlank() }
         ?: ov?.level?.takeIf { it.isNotBlank() }.orEmpty()
     val threadCount = ov?.threadsCount?.takeIf { it.isNotBlank() }
@@ -10984,7 +11030,9 @@ private fun ProfileContent(
                         blur = blurBg,
                         topInset = 0.dp,
                         bottomPad = bottomPad,
-                        active = pager.currentPage == tab
+                        active = pager.currentPage == tab,
+                        showCount = false,
+                        headerNote = "暂仅支持本地收藏，不支持上传/拉取云端收藏内容，以免请求太过频繁触发论坛奇奇怪怪的风控"
                     )
                     "history" -> HistoryView(
                         historyEntries,
@@ -11009,7 +11057,8 @@ private fun ProfileContent(
                         blur = blurBg,
                         topInset = 0.dp,
                         bottomPad = bottomPad,
-                        active = pager.currentPage == tab
+                        active = pager.currentPage == tab,
+                        showCount = false
                     )
                     "threads" -> ProfileThreadsPane(
                         threads = vm.threads?.threads.orEmpty(),

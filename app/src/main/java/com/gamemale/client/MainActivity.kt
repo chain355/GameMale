@@ -87,7 +87,8 @@ data class ProfileDeps(
     val onUnblockUser: (String, String) -> Unit = { _, _ -> },
     val onAlbum: (ProfileAlbum) -> Unit = {},
     val onCloseAlbum: () -> Unit = {},
-    val onOpenBlog: (ProfileBlog) -> Unit = {}
+    val onOpenBlog: (ProfileBlog) -> Unit = {},
+    val onLocalSearch: (String, Boolean) -> Unit = { _, _ -> }
 )
 
 class MainActivity : ComponentActivity() {
@@ -1105,7 +1106,8 @@ class MainActivity : ComponentActivity() {
         onUnblockUser = { uid, name -> unblockUser(uid, name) },
         onAlbum = { album -> openProfileAlbum(album) },
         onCloseAlbum = { profileVm.albumOpen = null },
-        onOpenBlog = { blog -> openProfileBlog(blog) }
+        onOpenBlog = { blog -> openProfileBlog(blog) },
+        onLocalSearch = { query, self -> openProfileSearch(query, self) }
     )
 
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
@@ -2423,7 +2425,8 @@ class MainActivity : ComponentActivity() {
     private fun reload(onDone: ((Boolean) -> Unit)? = null) {
         fun report(ok: Boolean) { onDone?.invoke(ok) }
         when (val n = routes.top) {
-            AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep -> report(false)
+            AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep,
+            is AppRoute.ProfileSearch -> report(false)
             is AppRoute.Profile -> {
                 loadProfile(n.uid, n.name, force = true)
                 report(false)
@@ -3169,6 +3172,119 @@ class MainActivity : ComponentActivity() {
         }
         routes.push(AppRoute.Blog(url, blog.title))
         loadBlog(url)
+    }
+
+    /**
+     * 个人主页 / 「我」页的本地搜索：范围覆盖当前页面所有可用内容，
+     * 生成快照后压入与全站搜索结果同样的列表结果页。
+     * self=true 时搜索收藏、浏览记录、主题、日志；他人主页搜索主题、日志。
+     */
+    private fun openProfileSearch(raw: String, self: Boolean) {
+        val q = raw.trim()
+        if (q.isBlank()) return
+        pushSearchHistory(q)
+        val uid = profileVm.uid
+        val name = profileVm.overview?.username?.takeIf { it.isNotBlank() }
+            ?: profileVm.displayName
+        val avatar = profileVm.overview?.avatar.orEmpty()
+        val found = LinkedHashMap<String, ThreadItem>()
+        val blogs = ArrayList<ProfileBlog>()
+
+        fun matches(vararg parts: String): Boolean =
+            parts.any { it.contains(q, ignoreCase = true) }
+
+        fun threadKey(tid: String, url: String): String {
+            val clean = tid.trim()
+            if (clean.isNotEmpty() && clean.all(Char::isDigit)) return "t:$clean"
+            val fromUrl = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
+            return if (fromUrl != null) "t:$fromUrl" else "u:$url"
+        }
+
+        fun addThread(item: ThreadItem, key: String) {
+            val old = found[key]
+            found[key] = if (old == null) item else old.copy(
+                title = old.title.ifBlank { item.title },
+                author = old.author.ifBlank { item.author },
+                date = old.date.ifBlank { item.date },
+                replies = old.replies.ifBlank { item.replies },
+                views = old.views.ifBlank { item.views },
+                typeName = old.typeName ?: item.typeName,
+                thumbs = if (old.thumbs.isNotEmpty()) old.thumbs else item.thumbs,
+                avatar = old.avatar.ifBlank { item.avatar },
+                authorUid = old.authorUid.ifBlank { item.authorUid }
+            )
+        }
+
+        fun addEntry(tid: Long, rawTitle: String, url: String, source: String) {
+            val title = rawTitle.takeIf { HistoryTitle.usable(it) } ?: "帖子 $tid"
+            if (!matches(title)) return
+            val thumbs: List<String> = ThumbStore.get(tid.toString()).take(3).map { url ->
+                ImageStore.local(url)?.let { Uri.fromFile(it).toString() } ?: url
+            }
+            addThread(
+                ThreadItem(
+                    tid = tid.toString(),
+                    title = title,
+                    url = url,
+                    typeName = null,
+                    author = "",
+                    date = "",
+                    replies = "",
+                    views = "",
+                    sticky = false,
+                    thumbs = thumbs,
+                    board = source
+                ),
+                threadKey(tid.toString(), url)
+            )
+        }
+
+        if (self) {
+            watchLater.forEach { addEntry(it.tid, it.title, it.url, "收藏") }
+            history.forEach { addEntry(it.tid, it.title, it.url, "浏览记录") }
+        }
+        profileVm.threads?.threads.orEmpty().forEach { t ->
+            val title = t.title.takeIf { it.isNotBlank() } ?: return@forEach
+            if (!matches(title, t.author, t.board, t.typeName.orEmpty())) return@forEach
+            addThread(
+                t.copy(board = t.board.ifBlank { "主题" }, avatar = t.avatar.ifBlank { avatar }),
+                threadKey(t.tid, t.url)
+            )
+        }
+        profileVm.blogs.filter { matches(it.title, it.summary) }.forEach { b ->
+            blogs.add(b)
+            val title = b.title.ifBlank { "日志" }
+            val thumb: String? = b.thumb.takeIf { it.isNotBlank() }?.let {
+                ImageStore.local(it)?.let { file -> Uri.fromFile(file).toString() } ?: it
+            }
+            addThread(
+                ThreadItem(
+                    tid = "blog-" + b.id.ifBlank { Math.abs(b.url.hashCode()).toString() },
+                    title = title,
+                    url = b.url,
+                    typeName = null,
+                    author = name,
+                    date = b.date,
+                    replies = b.comments,
+                    views = b.reads,
+                    sticky = false,
+                    thumbs = if (thumb != null) listOf(thumb) else emptyList(),
+                    avatar = avatar,
+                    board = "日志",
+                    authorUid = uid
+                ),
+                "b:" + b.url
+            )
+        }
+        val id = LocalSearchStore.put(
+            LocalSearchResult(
+                query = q,
+                uid = uid,
+                threads = found.values.toList(),
+                blogs = blogs
+            )
+        )
+        routes.push(AppRoute.ProfileSearch(id, q))
     }
 
     /** 日志详情走直连取页，解析成 ThreadPage 后复用帖子详情页渲染。 */

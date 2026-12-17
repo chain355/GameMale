@@ -37,6 +37,7 @@ sealed interface AppRoute : NavKey {
     @Serializable data class Blog(val url: String, val title: String = "") : AppRoute
     @Serializable data class Forum(val url: String, val title: String, val icon: String = "") : AppRoute
     @Serializable data class Profile(val uid: String, val name: String = "") : AppRoute
+    @Serializable data class ProfileSearch(val id: Int, val query: String) : AppRoute
     @Serializable data object Search : AppRoute
     @Serializable data object Settings : AppRoute
     @Serializable data object Attachments : AppRoute
