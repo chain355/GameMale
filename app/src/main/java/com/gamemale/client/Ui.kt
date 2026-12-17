@@ -7846,8 +7846,9 @@ private fun ThreadView(
             }
         }
         itemsIndexed(p.posts, key = { i, _ -> i }) { idx, post ->
-            val blocked = idx > 0 &&
-                BlockStore.isBlocked(blockedUsers, post.authorUid, post.author)
+            // 分页时只有第 1 页第一楼是楼主；第 2 页首楼仍是普通回复，不能漏折叠。
+            val isOpPost = idx == 0 && p.pageNo == 1
+            val blocked = BlockStore.isBlocked(blockedUsers, post.authorUid, post.author)
             var reveal by remember(post.pid, post.author, blocked) { mutableStateOf(false) }
             if (blocked && !reveal) {
                 CardBox(onClick = { reveal = true }, boundsKey = null) {
@@ -7865,7 +7866,7 @@ private fun ThreadView(
                         }
                         Spacer(Modifier.width(8.dp))
                         Txt(
-                            "${post.author} 的回复已折叠",
+                            if (isOpPost) "${post.author} 的帖子已折叠" else "${post.author} 的回复已折叠",
                             modifier = Modifier.weight(1f),
                             size = 12.sp,
                             color = colors.onSurfaceVariant,
@@ -7889,7 +7890,8 @@ private fun ThreadView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Txt(
-                                "已屏蔽用户「${post.author}」的回复",
+                                if (isOpPost) "已屏蔽用户「${post.author}」的帖子"
+                                else "已屏蔽用户「${post.author}」的回复",
                                 modifier = Modifier.weight(1f),
                                 size = 11.sp,
                                 color = colors.onSurfaceVariant,
