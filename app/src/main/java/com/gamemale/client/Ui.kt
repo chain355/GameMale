@@ -1640,7 +1640,6 @@ fun AppUi(
     accountsOpen: Boolean = false,
     accounts: List<Accounts.Acc> = emptyList(),
     currentAccountId: String? = null,
-    profile: ProfileDeps = ProfileDeps(),
     onOpenAccounts: () -> Unit = {},
     onSwitchAccount: (Accounts.Acc) -> Unit = {},
     onDeleteAccount: (Accounts.Acc) -> Unit = {},
@@ -1732,20 +1731,6 @@ fun AppUi(
     val route = nav.top
     val baseDensity = LocalDensity.current
     // 聚合参数拆回同名局部值，下方界面逻辑保持原样。
-    val profileVm = profile.vm
-    val blockedUsers = profile.blockedUsers
-    val profileFollowed = profile.followed
-    val profileBlocked = profile.blocked
-    val onOpenProfile = profile.onOpenProfile
-    val onEnsureMyProfile = profile.onEnsureMyProfile
-    val onProfileShare = profile.onShare
-    val onProfileCopyLink = profile.onCopyLink
-    val onProfileOpenBrowser = profile.onOpenBrowser
-    val onProfileRefresh = profile.onRefresh
-    val onProfileToggleFollow = profile.onToggleFollow
-    val onProfileToggleBlock = profile.onToggleBlock
-    val onProfileAlbum = profile.onAlbum
-    val onCloseProfileAlbum = profile.onCloseAlbum
     val blockedWords = overlay.blockedWords
     val watchWords = overlay.watchWords
     val readTids = overlay.readTids
@@ -1781,7 +1766,6 @@ fun AppUi(
     // 发现页现在有多条列表在横划切换，顶栏回顶要用当前停住的那条
     var exploreActiveList by remember { mutableStateOf(exploreListState) }
     val rootPager = rememberPagerState(initialPage = 0) { ROOT_TAB_COUNT }
-    var profileSearchSignal by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     // 滑到某一页并停稳后才对上那一页的数据；滑动过程中四页都还在
     LaunchedEffect(rootPager.settledPage, showBottomBar) {
@@ -1858,22 +1842,22 @@ fun AppUi(
     }
     // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
     val topBoardOrThread = route is AppRoute.Thread || route is AppRoute.Forum
-    val topProfile = route is AppRoute.Profile ||
-        (route == AppRoute.Home && rootPager.currentPage == PROFILE_TAB)
     val topMenuItems = buildList {
         if (!loggedIn) add(Triple("登录", 4) { onLogin() })
         if (topBoardOrThread) add(Triple("分享", 0) { onShare() })
         if (topBoardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
         if (topBoardOrThread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
         if (topBoardOrThread) add(Triple("刷新", 2) { onRefreshThread() })
-        if (topProfile) {
-            add(Triple("分享", 0) { onProfileShare() })
-            add(Triple("复制链接", 5) { onProfileCopyLink() })
-            add(Triple("用浏览器打开", 1) { onProfileOpenBrowser() })
-            add(Triple("刷新", 2) { onProfileRefresh() })
-            add(Triple(if (profileFollowed) "取消关注" else "关注", 11) { onProfileToggleFollow() })
-            add(Triple("搜索", 10) { profileSearchSignal += 1; Unit })
-            add(Triple(if (profileBlocked) "取消屏蔽" else "屏蔽", 12) { onProfileToggleBlock() })
+        if (route is AppRoute.Profile ||
+            (route == AppRoute.Home && rootPager.currentPage == PROFILE_TAB)
+        ) {
+            add(Triple("分享", 0) { overlay.profile.onShare() })
+            add(Triple("复制链接", 5) { overlay.profile.onCopyLink() })
+            add(Triple("用浏览器打开", 1) { overlay.profile.onOpenBrowser() })
+            add(Triple("刷新", 2) { overlay.profile.onRefresh() })
+            add(Triple(if (overlay.profile.followed) "取消关注" else "关注", 11) { overlay.profile.onToggleFollow() })
+            add(Triple("搜索", 10) { overlay.profile.vm?.bumpSearch(); Unit })
+            add(Triple(if (overlay.profile.blocked) "取消屏蔽" else "屏蔽", 12) { overlay.profile.onToggleBlock() })
         }
         if (route is AppRoute.Thread &&
             threadPage?.subject?.let(HistoryTitle::usable) == true
@@ -1951,7 +1935,7 @@ fun AppUi(
                 onOpenHistoryTab()
             } else {
                 navTapIndex = -1
-                onEnsureMyProfile()
+                overlay.profile.onEnsureMyProfile()
             }
         }
         val handleLongPress: (Int) -> Unit = { idx ->
@@ -2149,13 +2133,13 @@ fun AppUi(
                 val pageMenu = buildList {
                     if (!loggedIn) add(Triple("登录", 4) { onLogin() })
                     if (page is AppRoute.Profile) {
-                        add(Triple("分享", 0) { onProfileShare() })
-                        add(Triple("复制链接", 5) { onProfileCopyLink() })
-                        add(Triple("用浏览器打开", 1) { onProfileOpenBrowser() })
-                        add(Triple("刷新", 2) { onProfileRefresh() })
-                        add(Triple(if (profileFollowed) "取消关注" else "关注", 11) { onProfileToggleFollow() })
-                        add(Triple("搜索", 10) { profileSearchSignal += 1; Unit })
-                        add(Triple(if (profileBlocked) "取消屏蔽" else "屏蔽", 12) { onProfileToggleBlock() })
+                        add(Triple("分享", 0) { overlay.profile.onShare() })
+                        add(Triple("复制链接", 5) { overlay.profile.onCopyLink() })
+                        add(Triple("用浏览器打开", 1) { overlay.profile.onOpenBrowser() })
+                        add(Triple("刷新", 2) { overlay.profile.onRefresh() })
+                        add(Triple(if (overlay.profile.followed) "取消关注" else "关注", 11) { overlay.profile.onToggleFollow() })
+                        add(Triple("搜索", 10) { overlay.profile.vm?.bumpSearch(); Unit })
+                        add(Triple(if (overlay.profile.blocked) "取消屏蔽" else "屏蔽", 12) { overlay.profile.onToggleBlock() })
                     } else {
                         if (boardOrThread) add(Triple("分享", 0) { onShare() })
                         if (boardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
@@ -2197,7 +2181,7 @@ fun AppUi(
                     AppRoute.Search -> "搜索"
                     AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
                     is AppRoute.Forum -> page.title.ifEmpty { "版块" }
-                    is AppRoute.Profile -> profileVm?.overview?.username?.takeIf { it.isNotBlank() }
+                    is AppRoute.Profile -> overlay.profile.vm?.overview?.username?.takeIf { it.isNotBlank() }
                         ?: page.name.ifEmpty { "个人主页" }
                     is AppRoute.Thread -> threadOf(page.url)?.subject?.takeIf { it.isNotBlank() }
                         ?: page.title.ifEmpty { "帖子" }
@@ -2341,7 +2325,7 @@ fun AppUi(
                                                 onLogin = onLogin,
                                                 onOpenSite = onOpenSite,
                                                 blocked = blockedWords,
-                                                blockedUsers = blockedUsers,
+                                                blockedUsers = overlay.profile.blockedUsers,
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 markBounds = rootPager.currentPage == 0,
@@ -2368,7 +2352,7 @@ fun AppUi(
                                                 onDump = onDump,
                                                 onLogin = onLogin,
                                                 blocked = blockedWords,
-                                                blockedUsers = blockedUsers,
+                                                blockedUsers = overlay.profile.blockedUsers,
                                                 watch = watchWords,
                                                 readTids = readTids,
                                                 onActiveList = { exploreActiveList = it }
@@ -2413,19 +2397,18 @@ fun AppUi(
                                                 LoginPromptView(onLogin)
                                             } else {
                                                 LaunchedEffect(rootPager.currentPage, currentAccountId) {
-                                                    if (rootPager.currentPage == PROFILE_TAB) onEnsureMyProfile()
+                                                    if (rootPager.currentPage == PROFILE_TAB) overlay.profile.onEnsureMyProfile()
                                                 }
                                                 ProfileContent(
-                                                    pvm = profileVm,
+                                                    pvm = overlay.profile.vm,
                                                     fallbackUid = currentAccountId.orEmpty(),
                                                     fallbackName = loginName.orEmpty(),
-                                                    profileSearchSignal = profileSearchSignal,
                                                     onOpenThread = onOpenThread,
                                                     onExternal = onExternal,
                                                     onImage = onImage,
-                                                    onRetry = onProfileRefresh,
-                                                    onOpenAlbum = onProfileAlbum,
-                                                    onCloseAlbum = onCloseProfileAlbum,
+                                                    onRetry = overlay.profile.onRefresh,
+                                                    onOpenAlbum = overlay.profile.onAlbum,
+                                                    onCloseAlbum = overlay.profile.onCloseAlbum,
                                                     bottomPad = 110.dp
                                                 )
                                             }
@@ -2477,7 +2460,7 @@ fun AppUi(
                                         forum, forumPage, ui, onOpenThread, onLoad, currentUrl, onImage, forumListState,
                                         onRefresh, onThumbNeeded, blockedWords, watchWords, readTids,
                                         followedKeys, onToggleFollow, onFollowSort,
-                                        blockedUsers = blockedUsers
+                                        blockedUsers = overlay.profile.blockedUsers
                                     )
                                 }
                                 }
@@ -2576,7 +2559,7 @@ fun AppUi(
                                                 onNeedAttachText = onNeedAttachText,
                                                 onOpenAttachment = onOpenAttachment,
                                                 onCopyText = onCopyText, onFreeCopyText = onFreeCopyText,
-                                                onOpenProfile = onOpenProfile
+                                                onOpenProfile = overlay.profile.onOpenProfile
                                             )
                                         }
                                     }
@@ -2586,16 +2569,15 @@ fun AppUi(
                             entry<AppRoute.Profile> { profile ->
                                 ScenePage(profile) {
                                     ProfileContent(
-                                        pvm = profileVm,
+                                        pvm = overlay.profile.vm,
                                         fallbackUid = profile.uid,
                                         fallbackName = profile.name,
-                                        profileSearchSignal = profileSearchSignal,
                                         onOpenThread = onOpenThread,
                                         onExternal = onExternal,
                                         onImage = onImage,
-                                        onRetry = onProfileRefresh,
-                                        onOpenAlbum = onProfileAlbum,
-                                        onCloseAlbum = onCloseProfileAlbum,
+                                        onRetry = overlay.profile.onRefresh,
+                                        onOpenAlbum = overlay.profile.onAlbum,
+                                        onCloseAlbum = overlay.profile.onCloseAlbum,
                                         bottomPad = 32.dp
                                     )
                                 }
@@ -10389,7 +10371,6 @@ private fun ProfileContent(
     pvm: ProfileViewModel?,
     fallbackUid: String,
     fallbackName: String,
-    profileSearchSignal: Int,
     onOpenThread: (ThreadItem) -> Unit,
     onExternal: (String) -> Unit,
     onImage: (String) -> Unit,
@@ -10408,8 +10389,8 @@ private fun ProfileContent(
         ?: if (AccountUid.isValid(uid)) Site.avatarUrl(uid) else ""
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    LaunchedEffect(profileSearchSignal) {
-        if (profileSearchSignal > 0) searching = true
+    LaunchedEffect(vm.searchSignal) {
+        if (vm.searchSignal > 0) searching = true
     }
     val segSource = rememberCouiBackdrop()
     val pager = rememberPagerState(pageCount = { 3 })

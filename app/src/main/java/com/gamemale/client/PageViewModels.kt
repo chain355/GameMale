@@ -325,6 +325,10 @@ class ProfileViewModel : ViewModel() {
     var albumPhotos by mutableStateOf<List<String>>(emptyList())
     var albumNotice by mutableStateOf("")
     var albumLoading by mutableStateOf(false)
+    /** 顶栏菜单「搜索」递增此值，个人主页据此展开搜索栏。 */
+    var searchSignal by mutableIntStateOf(0)
     var gen: Int = 0
     var albumGen: Int = 0
+
+    fun bumpSearch() { searchSignal++ }
 }

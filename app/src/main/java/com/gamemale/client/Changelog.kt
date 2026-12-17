@@ -19,6 +19,10 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.4.1",
+            fixes = listOf("修复 7.4.0 冷启动闪退：收敛 AppUi 的捕获变量数量，避免 DEX 方法超过 255 个寄存器导致 VerifyError")
+        ),
+        Release(
             "7.4.0",
             features = listOf(
                 "底栏导航新增第五个板块「我」，展示当前登录账号的个人主页",

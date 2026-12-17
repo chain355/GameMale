@@ -63,7 +63,8 @@ data class OverlayDeps(
     val onDismissUpgradeLog: () -> Unit,
     val firstRunNotice: Boolean,
     val onDismissFirstRunNotice: () -> Unit,
-    val appVersion: String
+    val appVersion: String,
+    val profile: ProfileDeps = ProfileDeps()
 )
 
 /** 个人主页与屏蔽用户状态/回调聚合，避免给 AppUi 调用增加过多参数。 */
@@ -900,7 +901,6 @@ class MainActivity : ComponentActivity() {
                     loggedIn = loggedIn,
                     onShare = { shareThread() },
                     onCopyLink = { copyThreadLink() },
-                    profile = profileDeps(),
                     animePage = animePage,
                     gamePage = gamePage,
                     animeUrl = animeUrl,
@@ -1052,7 +1052,8 @@ class MainActivity : ComponentActivity() {
         onDismissUpgradeLog = { markUpgradeLogShown() },
         firstRunNotice = firstRunNotice,
         onDismissFirstRunNotice = { dismissFirstRunNotice() },
-        appVersion = appVersionName
+        appVersion = appVersionName,
+        profile = profileDeps()
     )
 
     /** 文本里的本站帖子链接。其他网站即使路径里有 thread- 也不接管。 */
@@ -2810,6 +2811,7 @@ class MainActivity : ComponentActivity() {
         profileVm.blogs = emptyList()
         profileVm.albums = emptyList()
         profileVm.albumOpen = null
+        profileVm.searchSignal = 0
     }
 
     /** 并行拉个人主页概览、主题、日志、相册；刷新时保留旧内容直到新数据回来。 */
