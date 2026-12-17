@@ -288,6 +288,7 @@ class MainActivity : ComponentActivity() {
                     if (profileVm.uid == uid && profileVm.overview?.level.isNullOrBlank()) {
                         profileVm.overview = profileVm.overview?.copy(level = lv)
                         patchProfileBlogLevel(uid, lv)
+                        saveProfileSnapshot(uid)
                     }
                 }
             }.onFailure {
@@ -560,6 +561,7 @@ class MainActivity : ComponentActivity() {
         ThumbStore.init(this)
         UserLevelStore.init(this)
         SnapshotStore.init(this)
+        ProfileSnapshotStore.init(this)
         if (homeVm.followAllPage == null) {
             homeVm.followAllPage = SnapshotStore.get(FollowStore.ALL_URL)
         }
@@ -735,6 +737,7 @@ class MainActivity : ComponentActivity() {
                         threadCache.clear()
                         forumCache.clear()
                         SnapshotStore.clear()
+                        ProfileSnapshotStore.clear()
                         homeVm.followAllPage = null
                         ThumbStore.clear()
                         // 附件也是缓存的一部分：一并删掉，用户已在确认弹窗里二次确认
@@ -2937,6 +2940,44 @@ class MainActivity : ComponentActivity() {
         profileVm.blogError = null
     }
 
+    private fun saveProfileSnapshot(uid: String = profileVm.uid) {
+        if (!Accounts.isValidUid(uid) || profileVm.uid != uid) return
+        if (profileVm.overview == null && profileVm.threads == null &&
+            profileVm.blogs.isEmpty() && profileVm.albums.isEmpty()
+        ) return
+        ProfileSnapshotStore.put(
+            uid,
+            ProfileSnapshotStore.Snapshot(
+                uid = uid,
+                displayName = profileVm.displayName,
+                overview = profileVm.overview,
+                threads = profileVm.threads,
+                blogs = profileVm.blogs,
+                albums = profileVm.albums
+            )
+        )
+    }
+
+    private fun applyProfileSnapshot(uid: String): Boolean {
+        val snap = ProfileSnapshotStore.get(uid) ?: return false
+        profileVm.overview = snap.overview?.let { ov ->
+            if (ov.level.isNotBlank()) ov
+            else {
+                val lv = UserLevelStore.get(uid)
+                if (lv.isNotBlank()) {
+                    UserLevelStore.put(uid, lv)
+                    ov.copy(level = lv)
+                } else ov
+            }
+        }
+        profileVm.threads = snap.threads
+        profileVm.blogs = snap.blogs
+        profileVm.albums = snap.albums
+        if (snap.displayName.isNotBlank()) profileVm.displayName = snap.displayName
+        Diag.log("profile", "snapshot uid=" + uid + " threads=" + (snap.threads?.threads?.size ?: 0))
+        return true
+    }
+
     /** 并行拉个人主页概览、主题、日志、相册；刷新时保留旧内容直到新数据回来。 */
     private fun loadProfile(uid: String, name: String, force: Boolean = false) {
         if (!Accounts.isValidUid(uid)) return
@@ -2946,12 +2987,18 @@ class MainActivity : ComponentActivity() {
         }
         val gen = ++profileVm.gen
         val switched = profileVm.uid != uid
+        if (switched && profileVm.uid.isNotBlank()) saveProfileSnapshot(profileVm.uid)
         profileVm.uid = uid
         profileVm.displayName = name
         if (switched) resetProfileData()
+        if (profileVm.overview == null && profileVm.threads == null &&
+            profileVm.blogs.isEmpty() && profileVm.albums.isEmpty()
+        ) {
+            applyProfileSnapshot(uid)
+        }
         val hasContent = profileVm.overview != null || profileVm.threads != null ||
             profileVm.blogs.isNotEmpty() || profileVm.albums.isNotEmpty()
-        profileVm.refreshing = force && hasContent
+        profileVm.refreshing = hasContent
         profileVm.loading = true
         profileVm.error = null
         Diag.log("profile", "load uid=" + uid + " force=" + force)
@@ -2966,6 +3013,7 @@ class MainActivity : ComponentActivity() {
                 if (failed >= 4 && profileVm.overview == null && profileVm.threads == null) {
                     profileVm.error = "个人主页加载失败，请检查网络后重试"
                 }
+                saveProfileSnapshot(uid)
             }
         }
         HttpFetch.get(Site.profileHomeUrl(uid)) { r ->
@@ -4639,6 +4687,7 @@ class MainActivity : ComponentActivity() {
             profileVm.threads = pv.copy(threads = pv.threads.map { item ->
                 if (item.tid == t.tid) item.copy(thumbs = imgs) else item
             })
+            saveProfileSnapshot()
         }
         val home = exploreHome
         if (home != null) {
