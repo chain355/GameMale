@@ -10209,39 +10209,34 @@ private fun SelectableLinkText(text: String, size: androidx.compose.ui.unit.Text
     )
 }
 
-/** 文本展示窗口：支持链接跳转、长按自由选择复制 */
+/** 文本展示半屏 Sheet：支持链接跳转、长按自由选择任意文本复制 */
 @Composable
 private fun FileTextDialog(title: String, text: String, onOpen: (String) -> Unit, onClose: () -> Unit) {
     val colors = CouiTheme.colorScheme
-    AppDialog(onDismissRequest = onClose) {
+    CouiSheet(
+        title = title.ifBlank { "附件正文" },
+        onDismiss = onClose,
+        // 正文自身负责滚动与文本选择，避免 Sheet 与选区拖拽抢手势
+        scrollableContent = false
+    ) {
         Column(
             Modifier
                 .fillMaxWidth()
-                .dialogPlate()
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
+                .heightIn(max = 440.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(end = 4.dp)
         ) {
-            // 统一规范：窗口左上角返回箭头（不再用右上角叉）
-            DialogHead(title.ifBlank { "附件正文" }, onClose)
-            Spacer(Modifier.height(8.dp))
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(end = 4.dp)
-            ) {
-                SelectionContainer {
-                    SelectableLinkText(text, 14.sp, colors.onSurface, onOpen)
-                }
-                Spacer(Modifier.height(12.dp))
+            SelectionContainer {
+                SelectableLinkText(text, 14.sp, colors.onSurface, onOpen)
             }
-            Spacer(Modifier.height(6.dp))
-            Txt(
-                "长按可自由选择并复制文本",
-                size = 11.sp,
-                color = colors.onSurfaceVariant
-            )
+            Spacer(Modifier.height(12.dp))
         }
+        Spacer(Modifier.height(6.dp))
+        Txt(
+            "长按可自由选择并复制文本",
+            size = 11.sp,
+            color = colors.onSurfaceVariant
+        )
     }
 }
 
