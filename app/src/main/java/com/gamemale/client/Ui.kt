@@ -1958,19 +1958,16 @@ fun AppUi(
         { m: SettingsMenuState -> settingsMenuHost.state = m }
     }
     val homePage = rootPager.settledPage
-    val inHistorySelection = (route == AppRoute.Home && homePage == 3 && historySelecting) ||
-        (route == AppRoute.Home && homePage == 2 && watchSelecting) ||
+    val inHistorySelection = (route == AppRoute.Home && homePage == PROFILE_TAB && (watchSelecting || historySelecting)) ||
         (route == AppRoute.Attachments && attachSelecting)
     // 全选按钮的「已全选」态：按当前页可见条目（屏蔽词过滤后）算
     val selectionAllSelected = when {
-        route == AppRoute.Home && homePage == 2 && watchSelecting ->
+        route == AppRoute.Home && homePage == PROFILE_TAB && watchSelecting ->
             watchSelectionCount > 0 && watchSelectionCount >= watchLater.count {
                 !ContentPrefs.hit(it.title, blockedWords)
             }
-        route == AppRoute.Home && homePage == 3 && historySelecting ->
-            historySelectionCount > 0 && historySelectionCount >= history.count {
-                !ContentPrefs.hit(it.title, blockedWords)
-            }
+        route == AppRoute.Home && homePage == PROFILE_TAB && historySelecting ->
+            historySelectionCount > 0 && historySelectionCount >= history.size
         route == AppRoute.Attachments && attachSelecting ->
             attachSelectionCount > 0 && attachSelectionCount >= attachments.size
         else -> false
@@ -2039,9 +2036,7 @@ fun AppUi(
         val navListState: (Int) -> androidx.compose.foundation.lazy.LazyListState = { idx ->
             when (idx) {
                 FOLLOW_TAB -> followListState
-                EXPLORE_TAB -> exploreActiveList
-                2 -> watchListState
-                else -> historyListState
+                else -> exploreActiveList
             }
         }
         val handleTap: (Int) -> Unit = { idx ->
@@ -2072,17 +2067,6 @@ fun AppUi(
                     navTapAt = now
                     if (!atTop) scope.launch { st.animateScrollToItem(0) }
                 }
-            } else if (idx == 2) {
-                navTapIndex = -1
-                val st = watchListState
-                val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
-                if (!atTop) scope.launch { st.animateScrollToItem(0) }
-            } else if (idx == 3) {
-                navTapIndex = -1
-                val st = historyListState
-                val atTop = st.firstVisibleItemIndex == 0 && st.firstVisibleItemScrollOffset == 0
-                if (!atTop) scope.launch { st.animateScrollToItem(0) }
-                onOpenHistoryTab()
             } else {
                 // 「我」：单击回到个人主页当前内容页顶部，300ms 内双击刷新个人主页。
                 if (navTapIndex == idx && now - navTapAt <= 300L) {
@@ -2119,8 +2103,6 @@ fun AppUi(
                 val items = listOf(
                     CouiNavigationItem("关注", CouiIcons.Outlined.Favorite, CouiIcons.Filled.Favorite),
                     CouiNavigationItem("发现", HomeVector, HomeVector),
-                    CouiNavigationItem("收藏", StarVector, StarVector),
-                    CouiNavigationItem("记录", HistoryVector, HistoryVector),
                     CouiNavigationItem("我", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
                 )
                 // 手势观察层必须包住原生导航条：6.3.3 恢复单栏时漏掉这层，
@@ -2177,8 +2159,6 @@ fun AppUi(
                 val navItems = listOf(
                     Triple("关注", CouiIcons.Outlined.Favorite, CouiIcons.Filled.Favorite),
                     Triple("发现", HomeVector, HomeVector),
-                    Triple("收藏", StarVector, StarVector),
-                    Triple("记录", HistoryVector, HistoryVector),
                     Triple("我", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
                 )
                 Row(
@@ -2320,7 +2300,7 @@ fun AppUi(
             @Composable
             fun ScenePage(page: AppRoute, content: @Composable () -> Unit) {
                 val selecting = when (page) {
-                    AppRoute.Home -> watchSelecting || historySelecting
+                    AppRoute.Home -> rootPager.currentPage == PROFILE_TAB && (watchSelecting || historySelecting)
                     AppRoute.Attachments -> attachSelecting
                     else -> false
                 }
@@ -2367,9 +2347,11 @@ fun AppUi(
                     AppRoute.Home -> when (rootPager.currentPage) {
                         FOLLOW_TAB -> "关注"
                         EXPLORE_TAB -> "发现"
-                        2 -> if (watchSelecting) "已选择 " + watchSelectionCount + " 项" else "收藏"
-                        3 -> if (historySelecting) "已选择 " + historySelectionCount + " 项" else "浏览记录"
-                        else -> "我"
+                        else -> when {
+                            watchSelecting -> "已选择 " + watchSelectionCount + " 项"
+                            historySelecting -> "已选择 " + historySelectionCount + " 项"
+                            else -> "我"
+                        }
                     }
                     AppRoute.Settings -> "设置"
                     AppRoute.Search -> "搜索"
@@ -2566,40 +2548,6 @@ fun AppUi(
                                                 onActiveList = { exploreActiveList = it }
                                             )
                                         }
-                                        2 -> HistoryView(
-                                            watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts) },
-                                            watchListState, onOpenWatch, onClearWatch,
-                                            blocked = blockedWords,
-                                            watch = watchWords,
-                                            exitSignal = historyExitSignal,
-                                            selectAllSignal = selectAllSignal,
-                                            clearSelectionSignal = clearSelectionSignal,
-                                            onSelectionCount = onWatchSelectionCount,
-                                            onSelectionMode = onWatchSelecting,
-                                            onDeleteSelected = onDeleteWatch,
-                                            emptyText = "还没有收藏",
-                                            deleteText = "移除",
-                                            markBounds = rootPager.currentPage == 2,
-                                            backdrop = null,
-                                            blur = blurBg
-                                        )
-                                        3 -> HistoryView(
-                                            history, historyListState, onOpenHistory, onClearHistory,
-                                            blocked = blockedWords,
-                                            watch = watchWords,
-                                            // 浏览记录是「看过什么」的账本，不再被屏蔽词隐藏；
-                                            // 否则刚打开过的帖子会静默消失，看起来像没记录。
-                                            applyBlocked = false,
-                                            exitSignal = historyExitSignal,
-                                            selectAllSignal = selectAllSignal,
-                                            clearSelectionSignal = clearSelectionSignal,
-                                            onSelectionCount = onHistorySelectionCount,
-                                            onSelectionMode = onHistorySelecting,
-                                            onDeleteSelected = onDeleteHistory,
-                                            markBounds = rootPager.currentPage == 3,
-                                            backdrop = null,
-                                            blur = blurBg
-                                        )
                                         else -> {
                                             if (!loggedIn) {
                                                 LoginPromptView(onLogin)
@@ -2623,7 +2571,28 @@ fun AppUi(
                                                     onThumbNeeded = onThumbNeeded,
                                                     bottomPad = 110.dp,
                                                     showFollow = false,
-                                                    readTids = readTids
+                                                    readTids = readTids,
+                                                    isMyPage = true,
+                                                    watchEntries = watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts) },
+                                                    historyEntries = history,
+                                                    watchListState = watchListState,
+                                                    historyListState = historyListState,
+                                                    onOpenWatch = onOpenWatch,
+                                                    onClearWatch = onClearWatch,
+                                                    onDeleteWatch = onDeleteWatch,
+                                                    onWatchSelectionCount = onWatchSelectionCount,
+                                                    onWatchSelecting = onWatchSelecting,
+                                                    onOpenHistory = onOpenHistory,
+                                                    onClearHistory = onClearHistory,
+                                                    onDeleteHistory = onDeleteHistory,
+                                                    onHistorySelectionCount = onHistorySelectionCount,
+                                                    onHistorySelecting = onHistorySelecting,
+                                                    exitSignal = historyExitSignal,
+                                                    selectAllSignal = selectAllSignal,
+                                                    clearSelectionSignal = clearSelectionSignal,
+                                                    blockedWords = blockedWords,
+                                                    watchWords = watchWords,
+                                                    blurBg = blurBg
                                                 )
                                             }
                                         }
@@ -5377,7 +5346,10 @@ private fun HistoryView(
     applyBlocked: Boolean = true,
     emptyText: String = "还没有浏览记录",
     deleteText: String = "删除",
-    markBounds: Boolean = true
+    markBounds: Boolean = true,
+    topInset: Dp = LocalBarInset.current,
+    bottomPad: Dp = 110.dp,
+    active: Boolean = true
 ) {
     val colors = CouiTheme.colorScheme
     val shown = if (applyBlocked) history.filter { e -> !ContentPrefs.hit(e.title, blocked) } else history
@@ -5390,6 +5362,14 @@ private fun HistoryView(
     }
     LaunchedEffect(exitSignal) {
         if (exitSignal > 0) {
+            selecting = false
+            selected = emptySet()
+        }
+    }
+    // 嵌入「我」页 ChipTab 时，离开收藏/浏览记录分页就退出该列表的多选态，
+    // 避免切到主题/日志后顶栏还停留在“已选择 N 项”。
+    LaunchedEffect(active) {
+        if (!active) {
             selecting = false
             selected = emptySet()
         }
@@ -5458,7 +5438,7 @@ private fun HistoryView(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().background(colors.background),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp + LocalBarInset.current, bottom = 110.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp + topInset, bottom = bottomPad),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
@@ -10772,6 +10752,27 @@ private fun ProfileContent(
     bottomPad: Dp = 32.dp,
     showFollow: Boolean = true,
     readTids: Set<Long> = emptySet(),
+    isMyPage: Boolean = false,
+    watchEntries: List<HistoryStore.Entry> = emptyList(),
+    historyEntries: List<HistoryStore.Entry> = emptyList(),
+    watchListState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    historyListState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    onOpenWatch: (String, String) -> Unit = { _, _ -> },
+    onClearWatch: () -> Unit = {},
+    onDeleteWatch: (List<Long>) -> Unit = {},
+    onWatchSelectionCount: (Int) -> Unit = {},
+    onWatchSelecting: (Boolean) -> Unit = {},
+    onOpenHistory: (String, String) -> Unit = { _, _ -> },
+    onClearHistory: () -> Unit = {},
+    onDeleteHistory: (List<Long>) -> Unit = {},
+    onHistorySelectionCount: (Int) -> Unit = {},
+    onHistorySelecting: (Boolean) -> Unit = {},
+    exitSignal: Int = 0,
+    selectAllSignal: Int = 0,
+    clearSelectionSignal: Int = 0,
+    blockedWords: List<String> = emptyList(),
+    watchWords: List<String> = emptyList(),
+    blurBg: Boolean = false,
 ) {
     val vm = pvm ?: return
     val colors = CouiTheme.colorScheme
@@ -10782,26 +10783,54 @@ private fun ProfileContent(
     val avatar = ov?.avatar?.takeIf { it.isNotBlank() }
         ?: if (AccountUid.isValid(uid)) Site.avatarUrl(uid) else ""
     val query = vm.searchQuery
-    val displayLevel = ov?.level?.takeIf { it.isNotBlank() } ?: UserLevelStore.get(uid)
+    val displayLevel = UserLevelStore.get(uid).takeIf { it.isNotBlank() }
+        ?: ov?.level?.takeIf { it.isNotBlank() }.orEmpty()
     val threadCount = ov?.threadsCount?.takeIf { it.isNotBlank() }
         ?: vm.threads?.threads?.size?.toString() ?: "—"
     val blogCount = ov?.blogsCount?.takeIf { it.isNotBlank() }
         ?: if (vm.blogs.isNotEmpty() || !vm.loading) vm.blogs.size.toString() else "—"
     val albumCount = ov?.albumsCount?.takeIf { it.isNotBlank() }
         ?: if (vm.albums.isNotEmpty() || !vm.loading) vm.albums.size.toString() else "—"
+    val own = isMyPage
+    val tabKeys = remember(own) {
+        if (own) listOf("watch", "history", "threads", "blogs", "albums")
+        else listOf("threads", "blogs", "albums")
+    }
+    val watchShown = remember(watchEntries, blockedWords) {
+        if (own) watchEntries.filter { !ContentPrefs.hit(it.title, blockedWords) } else emptyList()
+    }
     val segSource = rememberCouiBackdrop()
-    val pager = rememberPagerState(pageCount = { 3 })
+    val pager = rememberPagerState(
+        initialPage = if (own) vm.selfTab.coerceIn(0, 4) else 0,
+        pageCount = { tabKeys.size }
+    )
     val scope = rememberCoroutineScope()
     val threadListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val blogListState = androidx.compose.foundation.lazy.rememberLazyListState()
     val albumListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(vm.selfTab) {
+        if (own && vm.selfTab in tabKeys.indices && pager.currentPage != vm.selfTab) {
+            pager.animateScrollToPage(vm.selfTab)
+        }
+    }
+    LaunchedEffect(pager.settledPage) {
+        if (own && pager.settledPage in tabKeys.indices && vm.selfTab != pager.settledPage) {
+            vm.selfTab = pager.settledPage
+        }
+    }
     // 导航胶囊单击「我」：按当前所在分段把对应内容列表滚回顶部。
-    // 同样只响应信号增量，避免切换主题/日志/相册分段时误触回顶。
+    // 同样只响应信号增量，避免切换分段时误触回顶。
     var seenProfileTopSignal by remember { androidx.compose.runtime.mutableIntStateOf(vm.scrollTopSignal) }
     LaunchedEffect(vm.scrollTopSignal) {
         if (vm.scrollTopSignal != seenProfileTopSignal) {
             seenProfileTopSignal = vm.scrollTopSignal
-            val st = when (pager.settledPage) {
+            val st = if (own) when (pager.settledPage) {
+                0 -> watchListState
+                1 -> historyListState
+                2 -> threadListState
+                3 -> blogListState
+                else -> albumListState
+            } else when (pager.settledPage) {
                 0 -> threadListState
                 1 -> blogListState
                 else -> albumListState
@@ -10879,35 +10908,110 @@ private fun ProfileContent(
                 FollowToggleButton(followed, onToggleFollow)
             }
         }
-        SegmentedControl(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            labels = listOf("主题 $threadCount", "日志 $blogCount", "相册 $albumCount"),
-            selectedIndex = pager.currentPage,
-            backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
-            onSelected = { tab ->
-                scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 2)) }
-            },
-            dark = CouiTheme.isDark
-        )
+        if (own) {
+            val chipTabs = listOf(
+                0 to "收藏 ${watchShown.size}",
+                1 to "浏览记录 ${historyEntries.size}",
+                2 to "主题 $threadCount",
+                3 to "日志 $blogCount",
+                4 to "照片 $albumCount",
+            )
+            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                DiscoverSubTabs(
+                    tabs = chipTabs,
+                    base = 0,
+                    selected = pager.currentPage,
+                    backdrop = segSource,
+                    onSelect = { tab ->
+                        scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 4)) }
+                    }
+                )
+            }
+        } else {
+            SegmentedControl(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                labels = listOf("主题 $threadCount", "日志 $blogCount", "相册 $albumCount"),
+                selectedIndex = pager.currentPage,
+                backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
+                onSelected = { tab ->
+                    scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 2)) }
+                },
+                dark = CouiTheme.isDark
+            )
+        }
         DiscoverPull(
             refreshing = vm.refreshing,
             onRefresh = onRetry,
             atTop = {
-                when (pager.currentPage) {
-                    0 -> !threadListState.canScrollBackward
-                    1 -> !blogListState.canScrollBackward
-                    else -> !albumListState.canScrollBackward
+                val st = if (own) when (pager.currentPage) {
+                    0 -> watchListState
+                    1 -> historyListState
+                    2 -> threadListState
+                    3 -> blogListState
+                    else -> albumListState
+                } else when (pager.currentPage) {
+                    0 -> threadListState
+                    1 -> blogListState
+                    else -> albumListState
                 }
+                !st.canScrollBackward
             },
             modifier = Modifier.fillMaxWidth().weight(1f)
         ) {
             HorizontalPager(
                 state = pager,
                 modifier = Modifier.fillMaxSize(),
-                key = { it }
+                key = { tabKeys[it] }
             ) { tab ->
-                when (tab) {
-                    0 -> ProfileThreadsPane(
+                when (tabKeys.getOrNull(tab)) {
+                    "watch" -> HistoryView(
+                        watchEntries,
+                        watchListState,
+                        onOpenWatch,
+                        onClearWatch,
+                        blocked = blockedWords,
+                        watch = watchWords,
+                        exitSignal = exitSignal,
+                        selectAllSignal = selectAllSignal,
+                        clearSelectionSignal = clearSelectionSignal,
+                        onSelectionCount = onWatchSelectionCount,
+                        onSelectionMode = onWatchSelecting,
+                        onDeleteSelected = onDeleteWatch,
+                        emptyText = "还没有收藏",
+                        deleteText = "移除",
+                        markBounds = true,
+                        backdrop = null,
+                        blur = blurBg,
+                        topInset = 0.dp,
+                        bottomPad = bottomPad,
+                        active = pager.currentPage == tab
+                    )
+                    "history" -> HistoryView(
+                        historyEntries,
+                        historyListState,
+                        onOpenHistory,
+                        onClearHistory,
+                        blocked = blockedWords,
+                        watch = watchWords,
+                        // 浏览记录是「看过什么」的账本，不再被屏蔽词隐藏；
+                        // 否则刚打开过的帖子会静默消失，看起来像没记录。
+                        applyBlocked = false,
+                        exitSignal = exitSignal,
+                        selectAllSignal = selectAllSignal,
+                        clearSelectionSignal = clearSelectionSignal,
+                        onSelectionCount = onHistorySelectionCount,
+                        onSelectionMode = onHistorySelecting,
+                        onDeleteSelected = onDeleteHistory,
+                        emptyText = "还没有浏览记录",
+                        deleteText = "删除",
+                        markBounds = true,
+                        backdrop = null,
+                        blur = blurBg,
+                        topInset = 0.dp,
+                        bottomPad = bottomPad,
+                        active = pager.currentPage == tab
+                    )
+                    "threads" -> ProfileThreadsPane(
                         threads = vm.threads?.threads.orEmpty(),
                         loading = vm.loading && vm.threads == null,
                         query = query,
@@ -10918,7 +11022,7 @@ private fun ProfileContent(
                         onImage = onImage,
                         readTids = readTids
                     )
-                    1 -> ProfileBlogsPane(
+                    "blogs" -> ProfileBlogsPane(
                         blogs = vm.blogs,
                         loading = vm.loading && vm.blogs.isEmpty(),
                         query = query,

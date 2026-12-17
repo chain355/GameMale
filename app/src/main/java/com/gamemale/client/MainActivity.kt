@@ -251,22 +251,29 @@ class MainActivity : ComponentActivity() {
 
     /** 缓存帖子详情里解析到的作者等级，并按 UID 回填个人主页与已加载日志。 */
     private fun rememberUserLevels(page: ThreadPage) {
+        var profileChanged = false
         for (p in page.posts) {
             val lv = p.authorLevel.trim()
             if (p.authorUid.isBlank() || lv.isBlank()) continue
             UserLevelStore.put(p.authorUid, lv)
             if (p.authorUid == profileVm.uid) {
                 val cur = profileVm.overview
-                if (cur != null && cur.level.isBlank()) profileVm.overview = cur.copy(level = lv)
+                if (cur != null && cur.level != lv) {
+                    profileVm.overview = cur.copy(level = lv)
+                    profileChanged = true
+                }
+                patchProfileBlogLevel(p.authorUid, lv)
             }
         }
         val uid = profileVm.uid
-        val lv = profileVm.overview?.level?.takeIf { it.isNotBlank() }
-            ?: UserLevelStore.get(uid)
+        val lv = UserLevelStore.get(uid).ifBlank {
+            profileVm.overview?.level.orEmpty()
+        }
         if (uid.isNotBlank() && lv.isNotBlank()) {
             UserLevelStore.put(uid, lv)
             patchProfileBlogLevel(uid, lv)
         }
+        if (profileChanged) saveProfileSnapshot(uid)
     }
 
     private val profileLevelProbes = HashSet<String>()
@@ -304,9 +311,9 @@ class MainActivity : ComponentActivity() {
     private fun patchProfileBlogLevel(uid: String, level: String) {
         if (uid.isBlank() || level.isBlank()) return
         val blog = profileVm.blogPage ?: return
-        if (!blog.posts.any { it.authorUid == uid && it.authorLevel.isBlank() }) return
+        if (!blog.posts.any { it.authorUid == uid && it.authorLevel != level }) return
         profileVm.blogPage = blog.copy(posts = blog.posts.map { p ->
-            if (p.authorUid == uid && p.authorLevel.isBlank()) p.copy(authorLevel = level) else p
+            if (p.authorUid == uid) p.copy(authorLevel = level) else p
         })
     }
 
@@ -1699,12 +1706,11 @@ class MainActivity : ComponentActivity() {
         when (index) {
             FOLLOW_TAB -> openFollowBoard()
             EXPLORE_TAB -> openExplore()
-            2 -> watchLater = WatchStore.load(this)
-            3 -> {
+            else -> {
+                watchLater = WatchStore.load(this)
                 history = HistoryStore.load(this)
-                logHistoryView()
+                ensureMyProfile()
             }
-            else -> ensureMyProfile()
         }
     }
 
@@ -2509,13 +2515,15 @@ class MainActivity : ComponentActivity() {
     private fun openHistory() {
         history = HistoryStore.load(this)
         logHistoryView()
-        if (routes.top == AppRoute.Home) requestHomeTab(3)
+        profileVm.selfTab = 1
+        if (routes.top == AppRoute.Home) requestHomeTab(PROFILE_TAB)
         threadPage = null
     }
 
     private fun openWatch() {
         watchLater = WatchStore.load(this)
-        if (routes.top == AppRoute.Home) requestHomeTab(2)
+        profileVm.selfTab = 0
+        if (routes.top == AppRoute.Home) requestHomeTab(PROFILE_TAB)
         threadPage = null
     }
 
@@ -2983,14 +2991,11 @@ class MainActivity : ComponentActivity() {
     private fun applyProfileSnapshot(uid: String): Boolean {
         val snap = ProfileSnapshotStore.get(uid) ?: return false
         profileVm.overview = snap.overview?.let { ov ->
-            if (ov.level.isNotBlank()) ov
-            else {
-                val lv = UserLevelStore.get(uid)
-                if (lv.isNotBlank()) {
-                    UserLevelStore.put(uid, lv)
-                    ov.copy(level = lv)
-                } else ov
-            }
+            val lv = UserLevelStore.get(uid).ifBlank { ov.level }
+            if (lv.isNotBlank()) {
+                UserLevelStore.put(uid, lv)
+                ov.copy(level = lv)
+            } else ov
         }
         profileVm.threads = snap.threads
         profileVm.blogs = snap.blogs
@@ -3255,9 +3260,17 @@ class MainActivity : ComponentActivity() {
                         val fresh = parsed.getOrNull() ?: return@bgParse
                         if (fresh.posts.isEmpty()) return@bgParse
                         val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
+                        val freshLevels = fresh.posts.mapNotNull { p ->
+                            p.authorUid.takeIf { it.isNotBlank() }?.let { it to p.authorLevel.trim() }
+                        }.filter { it.second.isNotBlank() }.toMap()
+                        val levelChanged = freshLevels.any { (uid, lv) -> UserLevelStore.get(uid) != lv } ||
+                            old.posts.any { p ->
+                                freshLevels[p.authorUid]?.let { it != p.authorLevel.trim() } == true
+                            }
                         if (fresh.subject != old.subject ||
                             fresh.lastEdit != old.lastEdit ||
-                            fresh.posts.size != old.posts.size
+                            fresh.posts.size != old.posts.size ||
+                            levelChanged
                         ) {
                             keepShown(url, fresh)
                             rememberUserLevels(fresh)

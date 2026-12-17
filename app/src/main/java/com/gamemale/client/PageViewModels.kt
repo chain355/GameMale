@@ -347,6 +347,8 @@ class ProfileViewModel : ViewModel() {
     var searchQuery by mutableStateOf("")
     /** 导航胶囊单击「我」时递增，通知个人主页当前内容列表回到顶部。 */
     var scrollTopSignal by mutableIntStateOf(0)
+    /** 「我」页当前 ChipTab：0 收藏、1 浏览记录、2 主题、3 日志、4 照片。 */
+    var selfTab by mutableIntStateOf(0)
     var gen: Int = 0
     var albumGen: Int = 0
 

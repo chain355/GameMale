@@ -15,7 +15,7 @@ import java.util.zip.ZipOutputStream
  * 包内结构：
  * - manifest.json        备份标识、时间、版本、条目说明
  * - data/prefs.json      白名单内的设置项与任务/回帖账本（gm SharedPreferences）
- * - data/follow.json     关注列表与顺序
+ * - data/follow.json     关注列表（含用户关注）与顺序
  * - data/history.json    浏览记录
  * - data/watch.json      收藏
  * - data/read_tids.json  已读帖子
@@ -48,7 +48,7 @@ object DataBackup {
 
     /** 给用户看的数据清单（日志与提示里用）。 */
     val EXPORT_SUMMARY = listOf(
-        "关注列表及排序",
+        "关注列表（板块与用户）及排序",
         "浏览记录",
         "收藏",
         "已读帖子",
