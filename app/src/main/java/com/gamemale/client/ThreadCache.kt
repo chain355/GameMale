@@ -308,7 +308,9 @@ object SnapshotStore {
                         views = t.optString("views"),
                         sticky = t.optBoolean("sticky"),
                         thumbs = thumbs,
-                        avatar = t.optString("avatar")
+                        avatar = t.optString("avatar"),
+                        board = t.optString("board"),
+                        authorUid = t.optString("authorUid")
                     )
                 )
             }
@@ -330,7 +332,7 @@ object SnapshotStore {
         val f = fileOf(url) ?: return
         runCatching {
             val arr = org.json.JSONArray()
-            for (t in page.threads.take(60)) {
+            for (t in page.threads.take(200)) {
                 arr.put(
                     JSONObject()
                         .put("tid", t.tid).put("title", t.title).put("url", t.url)
@@ -339,6 +341,8 @@ object SnapshotStore {
                         .put("sticky", t.sticky)
                         .put("thumbs", org.json.JSONArray(t.thumbs))
                         .put("avatar", t.avatar)
+                        .put("board", t.board)
+                        .put("authorUid", t.authorUid)
                 )
             }
             val json = JSONObject().put("url", url).put("title", page.title)
@@ -354,6 +358,11 @@ object SnapshotStore {
             // 最多留 8 个列表快照
             dir?.listFiles()?.sortedByDescending { it.lastModified() }?.drop(8)?.forEach { it.delete() }
         }
+    }
+
+    fun remove(url: String) {
+        mem.remove(url)
+        fileOf(url)?.delete()
     }
 
     fun clear() {

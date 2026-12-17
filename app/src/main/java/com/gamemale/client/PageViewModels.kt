@@ -35,6 +35,9 @@ class HomeViewModel : ViewModel() {
     /** 「全部关注」合并列表的排序规则：false 最新发布 / true 回复最多。 */
     var followAllByReply by mutableStateOf(false)
 
+    /** 「全部关注」最近一次完整刷新后的合并列表；刷新期间保持不变，所有板块完成后再整体替换并落盘。 */
+    var followAllPage by mutableStateOf<ForumPage?>(null)
+
     /** 冷启动后还没进过「和谐游戏」：第一次切过去要联网刷新。 */
     var gameFirstSwitchPending: Boolean = true
 
@@ -100,6 +103,9 @@ class HomeViewModel : ViewModel() {
     }
 
     fun boardOf(url: String): ForumPage? = when {
+        // 细分标签必须使用标签自己的列表；以前按 fid 误命中基础板块，会把整个板块
+        // 的帖子标成标签来源，冷启动刷新时表现为标题、来源、预览图对不上。
+        url.contains("typeid=") -> if (url == followUrl) followPage else null
         url.contains("fid=150") -> animePage
         url.contains("fid=152") -> gamePage
         url == followUrl -> followPage

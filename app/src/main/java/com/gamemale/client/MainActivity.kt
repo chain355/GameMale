@@ -560,6 +560,9 @@ class MainActivity : ComponentActivity() {
         ThumbStore.init(this)
         UserLevelStore.init(this)
         SnapshotStore.init(this)
+        if (homeVm.followAllPage == null) {
+            homeVm.followAllPage = SnapshotStore.get(FollowStore.ALL_URL)
+        }
         // 冷启动先沿用上次的登录态：头像/昵称直接显示，别再闪一下默认人头。
         loggedIn = prefs.getBoolean("wasLoggedIn", false)
         val startupAcc = currentAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
@@ -732,6 +735,7 @@ class MainActivity : ComponentActivity() {
                         threadCache.clear()
                         forumCache.clear()
                         SnapshotStore.clear()
+                        homeVm.followAllPage = null
                         ThumbStore.clear()
                         // 附件也是缓存的一部分：一并删掉，用户已在确认弹窗里二次确认
                         AttachmentStore.clear(this)
@@ -996,15 +1000,10 @@ class MainActivity : ComponentActivity() {
                     followAllByReply = homeVm.followAllByReply,
                     followPageList = follows.map { e ->
                         if (e.kind == FollowStore.KIND_ALL) {
-                            buildAllFollowPage()
+                            homeVm.followAllPage?.let { sortAllFollow(it) } ?: buildAllFollowPage()
                         } else {
                             val u = followCacheKey(e)
-                            homeVm.followPages[u] ?: when {
-                                u.contains("fid=150") -> animePage
-                                u.contains("fid=152") -> gamePage
-                                pageKey(u) == pageKey(followUrl) -> followPage
-                                else -> null
-                            }
+                            homeVm.followPages[u] ?: homeVm.boardOf(u)
                         }
                     },
                     followTabActive = homeTab == 0 && routes.top == AppRoute.Home,
@@ -1335,26 +1334,54 @@ class MainActivity : ComponentActivity() {
             .onFailure { toast("无法打开文件夹选择器：" + (it.message ?: "未知错误")) }
     }
 
-    /** 关注页「全部关注」：逐个用手机模板拉已关注项的列表，再在界面层合并排序。 */
+    /** 关注页「全部关注」：逐个用手机模板拉已关注项的列表，全部完成后一次性合并替换并落盘快照。 */
     private fun loadAllFollow(force: Boolean = true) {
         val entries = follows.filter { it.kind != FollowStore.KIND_ALL }
         val gen = ++aggGen
         if (entries.isEmpty()) {
+            homeVm.followAllPage = ForumPage("全部关注", emptyList(), emptyList(), emptyList(), 1, 1)
+            SnapshotStore.remove(FollowStore.ALL_URL)
             editPage(FollowStore.ALL_URL) { PageUi() }
             return
         }
+        // 没有内存快照时先读本地快照铺底；刷新过程中不动它，直到所有关注项都回来。
+        if (homeVm.followAllPage == null) {
+            homeVm.followAllPage = SnapshotStore.get(FollowStore.ALL_URL)
+        }
+        val oldSnapshot = homeVm.followAllPage
         editPage(FollowStore.ALL_URL) { it.copy(refreshing = true, error = null) }
         var remaining = entries.size
+        var failed = false
+        var finished = false
+        val staged = HashMap<String, ForumPage>()
+        fun finishAll() {
+            if (finished || gen != aggGen) return
+            finished = true
+            if (staged.isNotEmpty()) {
+                homeVm.followPages = homeVm.followPages + staged
+            }
+            if (failed && oldSnapshot != null) {
+                // 有旧快照但本轮有板块失败：保留整份旧快照，不拿半成品拼出不对应的列表。
+                Diag.log("follow", "全部关注 刷新未全部成功，保留旧快照")
+            } else {
+                val merged = buildAllFollowPage()
+                if (merged != null) {
+                    homeVm.followAllPage = merged
+                    if (merged.threads.isEmpty()) SnapshotStore.remove(FollowStore.ALL_URL)
+                    else SnapshotStore.put(FollowStore.ALL_URL, merged)
+                }
+            }
+            editPage(FollowStore.ALL_URL) { it.copy(refreshing = false) }
+        }
         fun doneOne() {
             remaining--
-            if (remaining <= 0 && gen == aggGen) {
-                editPage(FollowStore.ALL_URL) { it.copy(refreshing = false) }
-            }
+            if (remaining <= 0) finishAll()
         }
         for (e in entries) {
             val u = followCacheKey(e)
             val cached = homeVm.followPages[u]
             if (!force && cached != null && cached.threads.isNotEmpty()) {
+                staged[u] = cached
                 doneOne()
                 continue
             }
@@ -1362,7 +1389,7 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (gen != aggGen) return@runOnUiThread
                     r.onSuccess { html ->
-                        runCatching {
+                        val page = runCatching {
                             val isUser = Site.isProfileThreadUrl(u)
                             val fp = if (isUser) {
                                 Site.parseProfileThreads(
@@ -1370,14 +1397,14 @@ class MainActivity : ComponentActivity() {
                                     profileVm.overview?.takeIf { it.uid == uidFromProfileUrl(u) }?.username ?: e.name
                                 )
                             } else Site.parseForumPage(html)
-                            val page = fp.copy(
+                            fp.copy(
                                 title = e.name,
                                 cats = emptyList(),
                                 threads = withCachedThumbs(fp.threads),
                             )
-                            homeVm.followPages = homeVm.followPages + (u to page)
-                        }
-                    }.onFailure { Diag.log("follow", "全部关注 拉取失败 name=" + e.name) }
+                        }.onFailure { Diag.log("follow", "全部关注 解析失败 name=" + e.name) }.getOrNull()
+                        if (page != null) staged[u] = page else failed = true
+                    }.onFailure { Diag.log("follow", "全部关注 拉取失败 name=" + e.name); failed = true }
                     doneOne()
                 }
             }
@@ -1392,25 +1419,26 @@ class MainActivity : ComponentActivity() {
         val seen = HashSet<String>()
         for (e in entries) {
             val u = followCacheKey(e)
-            val page = homeVm.followPages[u] ?: when {
-                pageKey(u) == pageKey(followUrl) -> followPage
-                else -> boardOf(u)
-            } ?: continue
+            val page = homeVm.followPages[u] ?: homeVm.boardOf(u) ?: continue
             val label = e.name
             for (t in page.threads) {
                 if (!seen.add(t.tid)) continue
                 merged.add(t.copy(board = label))
             }
         }
+        return sortAllFollow(ForumPage("全部关注", emptyList(), merged, emptyList(), 1, 1))
+    }
+
+    private fun sortAllFollow(page: ForumPage): ForumPage {
         val sorted = if (homeVm.followAllByReply) {
-            merged.sortedWith(
+            page.threads.sortedWith(
                 compareByDescending<ThreadItem> { it.replies.toIntOrNull() ?: -1 }
                     .thenByDescending { it.tid.toLongOrNull() ?: 0L }
             )
         } else {
-            merged.sortedByDescending { it.tid.toLongOrNull() ?: 0L }
+            page.threads.sortedByDescending { it.tid.toLongOrNull() ?: 0L }
         }
-        return ForumPage("全部关注", emptyList(), sorted, emptyList(), 1, 1)
+        return page.copy(threads = sorted)
     }
 
     private fun currentFollowUrl(): String {
@@ -1769,7 +1797,7 @@ class MainActivity : ComponentActivity() {
         val ids = when (tab) {
             FOLLOW_TAB -> {
                 val page = if (follows.getOrNull(followIndex)?.kind == FollowStore.KIND_ALL) {
-                    buildAllFollowPage()
+                    homeVm.followAllPage?.let { sortAllFollow(it) } ?: buildAllFollowPage()
                 } else currentFollowPage()
                 page?.threads
                     ?.filter { !ContentPrefs.hit(it.title, blockedWords) }
@@ -2843,6 +2871,7 @@ class MainActivity : ComponentActivity() {
         follows = FollowStore.withAll(FollowStore.load(this))
         followIndex = followIndex.coerceIn(0, (follows.size - 1).coerceAtLeast(0))
         allFollowLoaded = false
+        homeVm.followAllPage = null
         history = HistoryStore.load(this)
         watchLater = WatchStore.load(this)
         readTids = ReadStore.load(this)
@@ -4623,6 +4652,29 @@ class MainActivity : ComponentActivity() {
                 })
             }
             if (hit) exploreHome = home.copy(feeds = feeds)
+        }
+        var fpChanged = false
+        val nextFp = homeVm.followPages.mapValues { (_, page) ->
+            var pageChanged = false
+            val ts = page.threads.map { item ->
+                if (item.tid == t.tid && item.thumbs != imgs) {
+                    pageChanged = true
+                    item.copy(thumbs = imgs)
+                } else item
+            }
+            if (pageChanged) {
+                fpChanged = true
+                page.copy(threads = ts)
+            } else page
+        }
+        if (fpChanged) homeVm.followPages = nextFp
+        val allPage = homeVm.followAllPage
+        if (allPage != null && allPage.threads.any { it.tid == t.tid && it.thumbs != imgs }) {
+            val updatedAll = allPage.copy(threads = allPage.threads.map { item ->
+                if (item.tid == t.tid && item.thumbs != imgs) item.copy(thumbs = imgs) else item
+            })
+            homeVm.followAllPage = updatedAll
+            SnapshotStore.put(FollowStore.ALL_URL, updatedAll)
         }
         val cur = forumPage ?: return
         val updated = cur.copy(threads = cur.threads.map { item ->
