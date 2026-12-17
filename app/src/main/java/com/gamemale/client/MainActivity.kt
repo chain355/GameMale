@@ -3653,8 +3653,8 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(bgColor)
         }
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val top = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()).top
-            v.setPadding(dp(20f), top + dp(18f), dp(20f), dp(16f))
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            v.setPadding(dp(20f), bars.top + dp(18f), dp(20f), bars.bottom + dp(16f))
             insets
         }
 
@@ -3675,31 +3675,45 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(6f), 0, dp(14f))
         })
 
-        root.addView(android.widget.TextView(this).apply {
+        // 摘要和完整日志放进同一个可滚动区域并占满剩余高度；
+        // 摘要里的异常行可能非常长，绝不能再把按钮挤出屏幕。
+        val scroll = android.widget.ScrollView(this).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            background = rounded(cardColor, 16f, null)
+            isFillViewport = false
+        }
+        val content = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        content.addView(android.widget.TextView(this).apply {
             setText(crashSummary(text))
             textSize = 12.5f
             setTextColor(textColor)
             setLineSpacing(dp(3f).toFloat(), 1f)
             setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
-            background = rounded(cardColor, 16f, null)
+            setTextIsSelectable(true)
         })
-
-        val scroll = android.widget.ScrollView(this).apply {
-            setPadding(0, dp(12f), 0, dp(12f))
+        content.addView(android.view.View(this).apply {
+            setBackgroundColor(if (night) 0xFF2A2D31.toInt() else 0xFFE6E8EB.toInt())
             layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1f)
             )
-            background = rounded(cardColor, 16f, null)
-        }
-        scroll.addView(android.widget.TextView(this).apply {
-            setText(text)
+        })
+        val shownText = if (text.length > 60000) {
+            text.take(60000) + "\n\n…（日志过长，界面仅显示前 60000 字符；完整内容可通过分享、保存到下载或复制全文获取）"
+        } else text
+        content.addView(android.widget.TextView(this).apply {
+            setText(shownText)
             textSize = 11.5f
             typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(textColor)
+            setTextColor(subColor)
             setTextIsSelectable(true)
             setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
             setLineSpacing(dp(2f).toFloat(), 1f)
         })
+        scroll.addView(content)
         root.addView(scroll)
 
         val row1 = android.widget.LinearLayout(this).apply {
@@ -3739,7 +3753,10 @@ class MainActivity : ComponentActivity() {
             pick("time: ")?.let { append("时间　").append(it).append('\n') }
             pick("version: ")?.let { append("版本　").append(it).append('\n') }
             pick("device: ")?.let { append("设备　").append(it).append('\n') }
-            pick("exception: ")?.let { append("异常　").append(it).append('\n') }
+            pick("exception: ")?.let { ex ->
+                val brief = if (ex.length > 360) ex.take(360) + "…" else ex
+                append("异常　").append(brief).append('\n')
+            }
             val firstFrame = lines.firstOrNull { it.trim().startsWith("at ") }
             if (firstFrame != null) append("位置　").append(firstFrame.trim())
         }.ifBlank { "（日志内容不完整）" }

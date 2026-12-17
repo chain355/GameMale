@@ -19,6 +19,10 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.4.2",
+            fixes = listOf("修复闪退日志面板中异常摘要过长把底部按钮挤出屏幕的问题：摘要与日志统一滚动、按钮固定可见，超长摘要与日志做展示截断")
+        ),
+        Release(
             "7.4.1",
             fixes = listOf("修复 7.4.0 冷启动闪退：收敛 AppUi 的捕获变量数量，避免 DEX 方法超过 255 个寄存器导致 VerifyError")
         ),

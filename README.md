@@ -12,7 +12,7 @@
 - **豆包** — 功能代码编写。
 - **[@orz12](https://github.com/orz12)** — 导航与底层阅读体验重构：首页 tab pager、独立页面叠层、4.11.0 迁移 Navigation 3 与页面转场、5.0.0 页面层级与背景模糊调整，以及移动端列表分页、搜索/帖子原地翻页等改进。特别感谢。
 
-当前版本：`7.4.1`（versionCode 202；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
+当前版本：`7.4.2`（versionCode 203；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
 
 ## 它是什么
 
@@ -154,6 +154,9 @@ apksigner sign --ks your.keystore --out Gamemale.apk aligned.apk
 ## 更新日志
 
 只记录对使用有感知的改动，细节见提交记录。
+
+**7.4.2（vc203）**
+- 修复闪退日志面板长日志挤出底部按钮的问题：摘要与完整日志放入滚动区，分享/保存/复制/继续使用按钮固定在底部
 
 **7.4.1（vc202）**
 - 修复 7.4.0 冷启动 VerifyError 闪退（收敛 AppUi 捕获变量，避免 DEX 寄存器超限）
