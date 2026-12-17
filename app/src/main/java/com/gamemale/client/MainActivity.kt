@@ -240,8 +240,86 @@ class MainActivity : ComponentActivity() {
 
     private fun showThread(url: String, page: ThreadPage) {
         keepShown(url, page)
+        rememberUserLevels(page)
         threadPage = page
         loadedThreadUrl = url
+    }
+
+    /** 缓存帖子详情里解析到的作者等级，并按 UID 回填个人主页与已加载日志。 */
+    private fun rememberUserLevels(page: ThreadPage) {
+        for (p in page.posts) {
+            val lv = p.authorLevel.trim()
+            if (p.authorUid.isBlank() || lv.isBlank()) continue
+            UserLevelStore.put(p.authorUid, lv)
+            if (p.authorUid == profileVm.uid) {
+                val cur = profileVm.overview
+                if (cur != null && cur.level.isBlank()) profileVm.overview = cur.copy(level = lv)
+            }
+        }
+        val uid = profileVm.uid
+        val lv = profileVm.overview?.level?.takeIf { it.isNotBlank() }
+            ?: UserLevelStore.get(uid)
+        if (uid.isNotBlank() && lv.isNotBlank()) {
+            UserLevelStore.put(uid, lv)
+            patchProfileBlogLevel(uid, lv)
+        }
+    }
+
+    private val profileLevelProbes = HashSet<String>()
+
+    /** 个人主页源码不提供等级时，借该用户第一篇主题的帖子详情解析等级并缓存。 */
+    private fun maybeProbeProfileLevel(uid: String) {
+        if (uid.isBlank() || profileVm.uid != uid) return
+        if (!profileVm.overview?.level.isNullOrBlank() || UserLevelStore.get(uid).isNotBlank()) return
+        val first = profileVm.threads?.threads?.firstOrNull() ?: return
+        val tid = first.tid.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: tidOf(first.url) ?: return
+        if (profileLevelProbes.size > 120) profileLevelProbes.clear()
+        if (!profileLevelProbes.add(uid)) return
+        val pageUrl = "https://www.gamemale.com/thread-$tid-1-1.html"
+        Diag.log("profile", "level probe uid=$uid tid=$tid")
+        HttpFetch.get(pageUrl) { r ->
+            r.onSuccess { html ->
+                bgParse({ Site.parseThread(html) }) { pr ->
+                    val lv = pr.getOrNull()?.posts
+                        ?.firstOrNull { it.authorUid == uid && it.authorLevel.isNotBlank() }
+                        ?.authorLevel.orEmpty()
+                    if (lv.isBlank()) return@bgParse
+                    UserLevelStore.put(uid, lv)
+                    if (profileVm.uid == uid && profileVm.overview?.level.isNullOrBlank()) {
+                        profileVm.overview = profileVm.overview?.copy(level = lv)
+                        patchProfileBlogLevel(uid, lv)
+                    }
+                }
+            }.onFailure {
+                profileLevelProbes.remove(uid)
+            }
+        }
+    }
+
+    private fun patchProfileBlogLevel(uid: String, level: String) {
+        if (uid.isBlank() || level.isBlank()) return
+        val blog = profileVm.blogPage ?: return
+        if (!blog.posts.any { it.authorUid == uid && it.authorLevel.isBlank() }) return
+        profileVm.blogPage = blog.copy(posts = blog.posts.map { p ->
+            if (p.authorUid == uid && p.authorLevel.isBlank()) p.copy(authorLevel = level) else p
+        })
+    }
+
+    private fun fillKnownLevels(page: ThreadPage): ThreadPage {
+        return page.copy(posts = page.posts.map { p ->
+            if (p.authorLevel.isNotBlank()) {
+                UserLevelStore.put(p.authorUid, p.authorLevel)
+                p
+            } else {
+                val lv = UserLevelStore.get(p.authorUid).ifBlank {
+                    profileVm.overview?.takeIf { it.uid == p.authorUid }?.level.orEmpty()
+                }
+                if (lv.isNotBlank()) {
+                    UserLevelStore.put(p.authorUid, lv)
+                    p.copy(authorLevel = lv)
+                } else p
+            }
+        })
     }
 
     private fun threadFor(url: String): ThreadPage? = threadVm.shownThreads[pageKey(url)]
@@ -480,6 +558,7 @@ class MainActivity : ComponentActivity() {
         fontScale = prefs.getFloat("fontScale", 1f)
         ImageStore.init(this)
         ThumbStore.init(this)
+        UserLevelStore.init(this)
         SnapshotStore.init(this)
         // 冷启动先沿用上次的登录态：头像/昵称直接显示，别再闪一下默认人头。
         loggedIn = prefs.getBoolean("wasLoggedIn", false)
@@ -2819,7 +2898,7 @@ class MainActivity : ComponentActivity() {
         profileVm.blogs = emptyList()
         profileVm.albums = emptyList()
         profileVm.albumOpen = null
-        profileVm.searchSignal = 0
+        profileVm.closeSearch()
         profileVm.refreshing = false
         profileVm.blogGen++
         profileVm.blogUrl = ""
@@ -2864,9 +2943,14 @@ class MainActivity : ComponentActivity() {
             if (gen != profileVm.gen || profileVm.uid != uid) return@get
             r.onSuccess { html ->
                 runCatching { Site.parseProfileOverview(html, uid) }.onSuccess { ov ->
+                    val level = ov.level.ifBlank { UserLevelStore.get(uid) }
+                    val merged = if (level.isBlank()) ov else ov.copy(level = level)
+                    if (level.isNotBlank()) UserLevelStore.put(uid, level)
                     if (gen == profileVm.gen && profileVm.uid == uid) {
-                        profileVm.overview = ov
-                        if (ov.username.isNotBlank()) profileVm.displayName = ov.username
+                        profileVm.overview = merged
+                        if (merged.username.isNotBlank()) profileVm.displayName = merged.username
+                        if (level.isNotBlank()) patchProfileBlogLevel(uid, level)
+                        maybeProbeProfileLevel(uid)
                     }
                     finish(true)
                 }.onFailure { finish(false) }
@@ -2880,7 +2964,10 @@ class MainActivity : ComponentActivity() {
                         ?: profileVm.displayName.ifBlank { "用户" }
                     Site.parseProfileThreads(html, uid, owner)
                 }.onSuccess { fp ->
-                    if (gen == profileVm.gen && profileVm.uid == uid) profileVm.threads = fp
+                    if (gen == profileVm.gen && profileVm.uid == uid) {
+                        profileVm.threads = fp
+                        maybeProbeProfileLevel(uid)
+                    }
                     finish(true)
                 }.onFailure { finish(false) }
             }.onFailure { finish(false) }
@@ -2999,7 +3086,7 @@ class MainActivity : ComponentActivity() {
             profileVm.blogLoading = false
             profileVm.blogRefreshing = false
             r.onSuccess { html ->
-                runCatching { Site.parseBlog(html, url) }.onSuccess { page ->
+                runCatching { fillKnownLevels(Site.parseBlog(html, url)) }.onSuccess { page ->
                     if (gen == profileVm.blogGen && profileVm.blogUrl == url) {
                         profileVm.blogPage = page
                         profileVm.blogError = null
@@ -3069,6 +3156,7 @@ class MainActivity : ComponentActivity() {
                             fresh.posts.size != old.posts.size
                         ) {
                             keepShown(url, fresh)
+                            rememberUserLevels(fresh)
                             if (showingThread(url)) {
                                 threadPage = fresh
                                 loadedThreadUrl = url
@@ -4482,10 +4570,30 @@ class MainActivity : ComponentActivity() {
                         drainThumbs()
                         return@onSuccess
                     }
-                    bgParse({ Site.parseFirstImages(html, 3) }) { pr ->
-                        pr.getOrNull()?.takeIf { it.isNotEmpty() }?.let { imgs ->
+                    val needProfileLevel = t.authorUid.isNotBlank() &&
+                        t.authorUid == profileVm.uid &&
+                        profileVm.overview?.level.isNullOrBlank() &&
+                        UserLevelStore.get(t.authorUid).isBlank()
+                    bgParse({
+                        val pair = Site.parseFirstImages(html, 3)
+                        val lv = if (needProfileLevel) {
+                            Site.parseThread(html).posts
+                                .firstOrNull { it.authorUid == t.authorUid && it.authorLevel.isNotBlank() }
+                                ?.authorLevel.orEmpty()
+                        } else ""
+                        pair to lv
+                    }) { pr ->
+                        val result = pr.getOrNull()
+                        result?.first?.takeIf { it.isNotEmpty() }?.let { imgs ->
                             rememberThreadHtml(tid, html)
                             applyThumb(t, imgs)
+                        }
+                        result?.second?.takeIf { it.isNotBlank() }?.let { lv ->
+                            UserLevelStore.put(t.authorUid, lv)
+                            if (profileVm.uid == t.authorUid && profileVm.overview?.level.isNullOrBlank()) {
+                                profileVm.overview = profileVm.overview?.copy(level = lv)
+                                patchProfileBlogLevel(t.authorUid, lv)
+                            }
                         }
                         drainThumbs()
                     }

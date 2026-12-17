@@ -1296,6 +1296,8 @@ private fun blogBoundsKey(url: String): String {
     return "blog:" + (id ?: url)
 }
 
+private fun profileBoundsKey(uid: String): String = "profile:$uid"
+
 private fun boardBoundsKey(url: String): String? {
     val fid = Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
         ?: Regex("forum-(\\d+)-\\d+").find(url)?.groupValues?.get(1)
@@ -1307,6 +1309,7 @@ private fun boardBoundsKey(url: String): String? {
 private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     is AppRoute.Thread -> threadBoundsKey(page.url)
     is AppRoute.Blog -> blogBoundsKey(page.url)
+    is AppRoute.Profile -> profileBoundsKey(page.uid)
     is AppRoute.Forum -> if (page.url.contains("search.php")) "search-result" else boardBoundsKey(page.url)
     AppRoute.Search -> "search"
     AppRoute.Settings -> "settings"
@@ -1358,6 +1361,19 @@ private fun Modifier.markSpot(key: String?): Modifier {
         val b = coords.boundsInRoot()
         if (openSpots[key] != b) openSpots[key] = b
     }
+}
+
+/** 点击时再登记当前元素的屏幕位置；同一用户出现在多个楼层时也能从真正点中的头像展开。 */
+@Composable
+private fun Modifier.tapSpot(key: String?, onClick: () -> Unit): Modifier {
+    if (key == null) return this.clickable(onClick = onClick)
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    return this
+        .onGloballyPositioned { coords -> bounds = coords.boundsInRoot() }
+        .clickable {
+            if (bounds.width > 1f && bounds.height > 1f) openSpots[key] = bounds
+            onClick()
+        }
 }
 
 /**
@@ -1515,6 +1531,117 @@ private fun Modifier.motionFrom(
         translationX = cx - w / 2f
         translationY = cy - h / 2f
         alpha = p
+    }
+}
+
+/** 个人主页右下角搜索 FAB + 顶栏 COUI 原生搜索框覆盖层，底罩与入场/退场动画与帖子详情回复 FAB 对齐。 */
+@Composable
+private fun ProfileSearchChrome(
+    vm: ProfileViewModel?,
+    backdrop: CouiBackdrop?,
+    aboveBottomNav: Boolean = false,
+    enabled: Boolean = true
+) {
+    val colors = CouiTheme.colorScheme
+    val searchOpen = vm?.searchOpen == true
+    val available = enabled && vm != null && vm.uid.isNotBlank() &&
+        (vm.overview != null || vm.threads != null)
+    val searchState = rememberCouiSearchBarState(searchOpen)
+    val solidBackdrop = rememberCouiBackdrop(drawSource = { drawRect(colors.background) })
+    val searchBackdrop = backdrop ?: solidBackdrop
+    val navTransition = LocalNavAnimatedContentScope.current.transition
+    val settled = navTransition.currentState == navTransition.targetState
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(settled) {
+        if (settled) {
+            delay(90)
+            shown = true
+        } else {
+            shown = false
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = available && searchOpen) {
+        vm?.closeSearch()
+    }
+    Box(Modifier.fillMaxSize().zIndex(8f)) {
+        if (available) {
+            AnimatedVisibility(
+                visible = searchOpen,
+                enter = fadeIn(tween(180)),
+                exit = fadeOut(tween(180)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.32f))
+                        .clickable(
+                            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                            indication = null
+                        ) { vm?.closeSearch() }
+                )
+            }
+            if (searchOpen || searchState.active) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(colors.background)
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .height(CouiTopAppBarDefaults.height)
+                        .clipToBounds()
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedVisibility(
+                        visible = searchOpen,
+                        enter = slideInVertically(
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            initialOffsetY = { -it / 2 }
+                        ) + fadeIn(tween(160)),
+                        exit = slideOutVertically(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            targetOffsetY = { -it / 2 }
+                        ) + fadeOut(tween(140))
+                    ) {
+                        CouiSearchBar(
+                            modifier = Modifier.fillMaxWidth(),
+                            state = searchState,
+                            query = vm?.searchQuery.orEmpty(),
+                            onQueryChange = { vm?.searchQuery = it },
+                            onExpandedChange = { expanded -> if (!expanded) vm?.closeSearch() },
+                            placeholder = "搜索该用户的主题、日志或相册",
+                            cancelText = "取消",
+                            clearDescription = "清空搜索内容",
+                            backdrop = searchBackdrop
+                        )
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = shown && !searchOpen,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.systemBars)
+                    .padding(end = 16.dp, bottom = if (aboveBottomNav) 100.dp else 16.dp),
+                enter = slideInVertically(
+                    animationSpec = tween(280, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it }
+                ) + fadeIn(tween(180, delayMillis = 40)),
+                exit = slideOutVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it }
+                ) + fadeOut(tween(160))
+            ) {
+                CouiActionFab(
+                    onClick = { vm?.openSearch() },
+                    backdrop = backdrop,
+                    contentDescription = "搜索"
+                ) {
+                    IconImg(CouiIcons.Outlined.Search, 24.dp, colors.onAccent)
+                }
+            }
+        }
     }
 }
 
@@ -1862,8 +1989,6 @@ fun AppUi(
             add(Triple("复制链接", 5) { overlay.profile.onCopyLink() })
             add(Triple("用浏览器打开", 1) { overlay.profile.onOpenBrowser() })
             add(Triple("刷新", 2) { overlay.profile.onRefresh() })
-            add(Triple(if (overlay.profile.followed) "取消关注" else "关注", 11) { overlay.profile.onToggleFollow() })
-            add(Triple("搜索", 10) { overlay.profile.vm?.bumpSearch(); Unit })
             add(Triple(if (overlay.profile.blocked) "取消屏蔽" else "屏蔽", 12) { overlay.profile.onToggleBlock() })
         }
         if (route is AppRoute.Thread &&
@@ -2144,8 +2269,6 @@ fun AppUi(
                         add(Triple("复制链接", 5) { overlay.profile.onCopyLink() })
                         add(Triple("用浏览器打开", 1) { overlay.profile.onOpenBrowser() })
                         add(Triple("刷新", 2) { overlay.profile.onRefresh() })
-                        add(Triple(if (overlay.profile.followed) "取消关注" else "关注", 11) { overlay.profile.onToggleFollow() })
-                        add(Triple("搜索", 10) { overlay.profile.vm?.bumpSearch(); Unit })
                         add(Triple(if (overlay.profile.blocked) "取消屏蔽" else "屏蔽", 12) { overlay.profile.onToggleBlock() })
                     } else {
                         if (boardOrThread) add(Triple("分享", 0) { onShare() })
@@ -2273,6 +2396,16 @@ fun AppUi(
                         AppRoute.Home -> HomeChrome(pageBlur, if (pageBlurOn) contentBackdrop else null, solidNav = !pageBlurOn)
                         is AppRoute.Thread -> if (!replyOpen) ReplyChrome(pageBlur, if (blurBg) contentBackdrop else null)
                         else -> Unit
+                    }
+                    if (page is AppRoute.Profile ||
+                        (page == AppRoute.Home && rootPager.currentPage == PROFILE_TAB)
+                    ) {
+                        ProfileSearchChrome(
+                            vm = overlay.profile.vm,
+                            backdrop = if (pageBlurOn) contentBackdrop else null,
+                            aboveBottomNav = page == AppRoute.Home,
+                            enabled = page is AppRoute.Profile || loggedIn
+                        )
                     }
                 }
             }
@@ -2412,6 +2545,8 @@ fun AppUi(
                                                     pvm = overlay.profile.vm,
                                                     fallbackUid = currentAccountId.orEmpty(),
                                                     fallbackName = loginName.orEmpty(),
+                                                    followed = overlay.profile.followed,
+                                                    onToggleFollow = overlay.profile.onToggleFollow,
                                                     onOpenThread = onOpenThread,
                                                     onExternal = onExternal,
                                                     onImage = onImage,
@@ -2601,6 +2736,8 @@ fun AppUi(
                                         pvm = overlay.profile.vm,
                                         fallbackUid = profile.uid,
                                         fallbackName = profile.name,
+                                        followed = overlay.profile.followed,
+                                        onToggleFollow = overlay.profile.onToggleFollow,
                                         onOpenThread = onOpenThread,
                                         onExternal = onExternal,
                                         onImage = onImage,
@@ -7666,7 +7803,9 @@ private fun ThreadView(
                                 model = post.avatar,
                                 contentDescription = null,
                                 modifier = Modifier.size(36.dp).clip(CircleShape).then(
-                                    if (post.authorUid.isNotBlank()) Modifier.clickable { openAuthor() } else Modifier
+                                    if (post.authorUid.isNotBlank())
+                                        Modifier.tapSpot(profileBoundsKey(post.authorUid)) { openAuthor() }
+                                    else Modifier
                                 )
                             )
                             Spacer(Modifier.width(10.dp))
@@ -7676,7 +7815,10 @@ private fun ThreadView(
                                 Txt(
                                     post.author, size = 14.sp, weight = FontWeight.SemiBold, color = colors.onSurface,
                                     maxLines = 1,
-                                    modifier = if (post.authorUid.isNotBlank()) Modifier.weight(1f, fill = false).clip(RoundedCornerShape(6.dp)).clickable { openAuthor() } else Modifier
+                                    modifier = if (post.authorUid.isNotBlank())
+                                        Modifier.weight(1f, fill = false).clip(RoundedCornerShape(6.dp))
+                                            .tapSpot(profileBoundsKey(post.authorUid)) { openAuthor() }
+                                    else Modifier
                                 )
                                 if (post.authorLevel.isNotBlank()) {
                                     Spacer(Modifier.width(6.dp))
@@ -9665,7 +9807,7 @@ private fun SettingsView(
                 Spacer(Modifier.height(12.dp))
                 SettingsChoiceRow(
                     title = "导出诊断日志",
-                    value = "",
+                    value = if (logExportDirName.isNotBlank()) "导出到" + logExportDirName else "选择导出目标",
                     open = false
                 ) { anchor, couiAnchor ->
                     val hasDir = logExportDirName.isNotBlank()
@@ -10457,6 +10599,8 @@ private fun ProfileContent(
     pvm: ProfileViewModel?,
     fallbackUid: String,
     fallbackName: String,
+    followed: Boolean,
+    onToggleFollow: () -> Unit,
     onOpenThread: (ThreadItem) -> Unit,
     onExternal: (String) -> Unit,
     onImage: (String) -> Unit,
@@ -10475,11 +10619,14 @@ private fun ProfileContent(
         ?: vm.displayName.ifBlank { fallbackName }.ifBlank { "用户 $uid" }
     val avatar = ov?.avatar?.takeIf { it.isNotBlank() }
         ?: if (AccountUid.isValid(uid)) Site.avatarUrl(uid) else ""
-    var searching by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(vm.searchSignal) {
-        if (vm.searchSignal > 0) searching = true
-    }
+    val query = vm.searchQuery
+    val displayLevel = ov?.level?.takeIf { it.isNotBlank() } ?: UserLevelStore.get(uid)
+    val threadCount = ov?.threadsCount?.takeIf { it.isNotBlank() }
+        ?: vm.threads?.threads?.size?.toString() ?: "—"
+    val blogCount = ov?.blogsCount?.takeIf { it.isNotBlank() }
+        ?: if (vm.blogs.isNotEmpty() || !vm.loading) vm.blogs.size.toString() else "—"
+    val albumCount = ov?.albumsCount?.takeIf { it.isNotBlank() }
+        ?: if (vm.albums.isNotEmpty() || !vm.loading) vm.albums.size.toString() else "—"
     val segSource = rememberCouiBackdrop()
     val pager = rememberPagerState(pageCount = { 3 })
     val scope = rememberCoroutineScope()
@@ -10529,63 +10676,32 @@ private fun ProfileContent(
                     name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-                if (!ov?.level.isNullOrBlank()) {
+                if (displayLevel.isNotBlank()) {
                     Txt(
-                        ov.level, size = 12.sp, color = colors.accent,
+                        displayLevel, size = 12.sp, color = colors.accent,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
-                val threadCount = ov?.threadsCount?.takeIf { it.isNotBlank() }
-                    ?: vm.threads?.threads?.size?.toString() ?: "—"
-                val blogCount = ov?.blogsCount?.takeIf { it.isNotBlank() }
-                    ?: if (vm.blogs.isNotEmpty() || !vm.loading) vm.blogs.size.toString() else "—"
-                val albumCount = ov?.albumsCount?.takeIf { it.isNotBlank() }
-                    ?: if (vm.albums.isNotEmpty() || !vm.loading) vm.albums.size.toString() else "—"
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Txt(
-                    "主题 $threadCount · 日志 $blogCount · 相册 $albumCount",
-                    size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1
+                    "UID：" + uid, size = 12.sp, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
-                if (!ov?.bio.isNullOrBlank()) {
-                    Txt(ov!!.bio, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val bio = ov?.bio.orEmpty()
+                if (bio.isNotBlank()) {
+                    Spacer(Modifier.height(1.dp))
+                    Txt(
+                        bio, size = 12.sp, color = colors.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
-        }
-        if (searching) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(14.dp)).background(colors.container)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconImg(CouiIcons.Outlined.Search, 17.dp, colors.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
-                BasicTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
-                    cursorBrush = SolidColor(colors.accent),
-                    modifier = Modifier.weight(1f),
-                    decorationBox = { inner ->
-                        Box {
-                            if (query.isEmpty()) {
-                                Txt("搜索该用户的主题或日志", size = 13.sp, color = colors.onSurfaceVariant)
-                            }
-                            inner()
-                        }
-                    }
-                )
-                Txt(
-                    "取消", size = 12.sp, color = colors.accent,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                        .clickable { searching = false; query = "" }.padding(6.dp)
-                )
-            }
+            Spacer(Modifier.width(10.dp))
+            FollowToggleButton(followed, onToggleFollow)
         }
         SegmentedControl(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-            labels = listOf("主题", "日志", "相册"),
+            labels = listOf("主题 $threadCount", "日志 $blogCount", "相册 $albumCount"),
             selectedIndex = pager.currentPage,
             backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
             onSelected = { tab ->
@@ -10733,27 +10849,39 @@ private fun ProfileThreadsPane(
             }
             CardBox(onClick = { onOpenThread(t) }, boundsKey = threadBoundsKey(t.url)) {
                 Column {
-                    if (t.board.isNotEmpty() || !t.typeName.isNullOrEmpty()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (t.board.isNotEmpty()) {
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(8.dp))
-                                        .background(colors.accent.copy(alpha = 0.14f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) { Txt(t.board, size = 11.sp, color = colors.accent, maxLines = 1) }
-                                Spacer(Modifier.width(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (t.board.isNotEmpty()) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Txt(t.board, size = 11.sp, color = colors.accent, maxLines = 1)
                             }
-                            if (!t.typeName.isNullOrEmpty()) {
-                                Box(
-                                    Modifier.clip(RoundedCornerShape(8.dp))
-                                        .background(colors.accent.copy(alpha = 0.14f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) { Txt(t.typeName, size = 11.sp, color = colors.accent, maxLines = 1) }
-                            }
+                            Spacer(Modifier.width(6.dp))
                         }
-                        Spacer(Modifier.height(6.dp))
+                        if (!t.typeName.isNullOrEmpty()) {
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Txt(t.typeName, size = 11.sp, color = colors.accent, maxLines = 1)
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Txt(
+                            t.title,
+                            modifier = Modifier.weight(1f),
+                            size = 15.sp,
+                            weight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Txt(t.title, size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 1.35f)
                     Spacer(Modifier.height(6.dp))
                     val meta = listOf(
                         t.date, "回复 ${t.replies}", "查看 ${t.views}"

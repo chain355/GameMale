@@ -90,6 +90,45 @@ object ThumbStore {
     }
 }
 
+/** 用户等级缓存：uid -> 等级文本（如 Lvl. 5 · I）。个人主页/日志页本身常取不到等级，统一沿用帖子详情里解析到的结果。 */
+object UserLevelStore {
+    private val map = LinkedHashMap<String, String>()
+    private var file: File? = null
+
+    fun init(ctx: Context) {
+        val f = File(ctx.applicationContext.filesDir, "userlevels.json")
+        file = f
+        runCatching {
+            if (!f.exists()) return
+            val root = JSONObject(f.readText())
+            val obj = root.optJSONObject("levels") ?: return
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val uid = keys.next()
+                val lv = obj.optString(uid).trim()
+                if (uid.isNotBlank() && lv.startsWith("Lvl.", ignoreCase = true)) map[uid] = lv
+            }
+        }
+    }
+
+    fun get(uid: String): String = if (uid.isBlank()) "" else map[uid].orEmpty()
+
+    fun put(uid: String, level: String) {
+        if (uid.isBlank() || level.isBlank()) return
+        val lv = level.trim()
+        if (!lv.startsWith("Lvl.", ignoreCase = true)) return
+        if (map[uid] == lv) return
+        map[uid] = lv
+        if (map.size > 600) map.remove(map.keys.first())
+        val f = file ?: return
+        runCatching {
+            val obj = JSONObject()
+            map.forEach { (k, v) -> obj.put(k, v) }
+            f.writeText(JSONObject().put("levels", obj).toString())
+        }
+    }
+}
+
 class ThreadCache(ctx: Context) {
 
     data class Entry(val tid: String, var title: String, var edited: String, var bytes: Long, var ts: Long)

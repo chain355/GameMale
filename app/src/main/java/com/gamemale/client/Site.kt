@@ -1677,9 +1677,13 @@ object Site {
         fun num(label: String): String =
             Regex(label + "\\s*[:：]\\s*([0-9,]+)").find(text)?.groupValues?.get(1)?.replace(",", "").orEmpty()
         val visits = Regex("已有\\s*([0-9,]+)\\s*人访问").find(text)?.groupValues?.get(1)?.replace(",", "").orEmpty()
-        val level = Regex("Lvl\\.\\s*[^<\\s·]+(?:\\s*·\\s*[IVX]+)?").find(
-            doc.select("#g_upmine, #ct").text() + " " + doc.selectFirst("a[href*=usergroup]")?.text().orEmpty()
-        )?.value?.trim().orEmpty()
+        // 只在个人主页自己的资料区找等级，避免把页面侧栏里当前登录用户的用户组当成主页主人。
+        val profileBlock = doc.selectFirst("#profile")
+        val level = profileBlock?.let { block ->
+            Regex("Lvl\\.\\s*[^<\\s·]+(?:\\s*·\\s*[IVX]+)?").find(block.text())?.value?.trim()
+                ?: block.selectFirst("a[href*=usergroup]")?.text()?.trim()
+                    ?.takeIf { it.startsWith("Lvl.", ignoreCase = true) }
+        }.orEmpty()
         return ProfileOverview(
             uid = uid, username = username, avatar = avatar, title = title, bio = bio,
             level = level, visits = visits,
