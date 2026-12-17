@@ -82,7 +82,8 @@ data class ProfileDeps(
     val onToggleFollow: () -> Unit = {},
     val onToggleBlock: () -> Unit = {},
     val onAlbum: (ProfileAlbum) -> Unit = {},
-    val onCloseAlbum: () -> Unit = {}
+    val onCloseAlbum: () -> Unit = {},
+    val onOpenBlog: (ProfileBlog) -> Unit = {}
 )
 
 class MainActivity : ComponentActivity() {
@@ -632,6 +633,7 @@ class MainActivity : ComponentActivity() {
                     onRefreshThread = {
                         when (val top = navigation.top) {
                             is AppRoute.Thread -> reloadThread(top.url)
+                            is AppRoute.Blog -> loadBlog(top.url, force = true)
                             is AppRoute.Forum -> load(top.url, fresh = true)
                             else -> Unit
                         }
@@ -639,6 +641,7 @@ class MainActivity : ComponentActivity() {
                     onOpenBrowser = {
                         when (val top = navigation.top) {
                             is AppRoute.Thread -> openInBrowser(top.url)
+                            is AppRoute.Blog -> openInBrowser(top.url)
                             is AppRoute.Forum -> openInBrowser(top.url)
                             else -> Unit
                         }
@@ -1007,7 +1010,8 @@ class MainActivity : ComponentActivity() {
         onToggleFollow = { toggleProfileFollow() },
         onToggleBlock = { toggleProfileBlock() },
         onAlbum = { album -> openProfileAlbum(album) },
-        onCloseAlbum = { profileVm.albumOpen = null }
+        onCloseAlbum = { profileVm.albumOpen = null },
+        onOpenBlog = { blog -> openProfileBlog(blog) }
     )
 
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
@@ -2286,6 +2290,10 @@ class MainActivity : ComponentActivity() {
                 loadProfile(n.uid, n.name, force = true)
                 report(false)
             }
+            is AppRoute.Blog -> {
+                loadBlog(n.url, force = true)
+                report(false)
+            }
             AppRoute.Home -> {
                 when (homeTab) {
                     FOLLOW_TAB -> load(currentFollowUrl())
@@ -2812,6 +2820,13 @@ class MainActivity : ComponentActivity() {
         profileVm.albums = emptyList()
         profileVm.albumOpen = null
         profileVm.searchSignal = 0
+        profileVm.refreshing = false
+        profileVm.blogGen++
+        profileVm.blogUrl = ""
+        profileVm.blogPage = null
+        profileVm.blogLoading = false
+        profileVm.blogRefreshing = false
+        profileVm.blogError = null
     }
 
     /** 并行拉个人主页概览、主题、日志、相册；刷新时保留旧内容直到新数据回来。 */
@@ -2826,6 +2841,9 @@ class MainActivity : ComponentActivity() {
         profileVm.uid = uid
         profileVm.displayName = name
         if (switched) resetProfileData()
+        val hasContent = profileVm.overview != null || profileVm.threads != null ||
+            profileVm.blogs.isNotEmpty() || profileVm.albums.isNotEmpty()
+        profileVm.refreshing = force && hasContent
         profileVm.loading = true
         profileVm.error = null
         Diag.log("profile", "load uid=" + uid + " force=" + force)
@@ -2836,6 +2854,7 @@ class MainActivity : ComponentActivity() {
             remaining--
             if (remaining <= 0 && gen == profileVm.gen && profileVm.uid == uid) {
                 profileVm.loading = false
+                profileVm.refreshing = false
                 if (failed >= 4 && profileVm.overview == null && profileVm.threads == null) {
                     profileVm.error = "个人主页加载失败，请检查网络后重试"
                 }
@@ -2949,6 +2968,57 @@ class MainActivity : ComponentActivity() {
         val uid = profileVm.uid
         if (!Accounts.isValidUid(uid)) { toast("个人主页还没加载好"); return }
         loadProfile(uid, profileVm.displayName, force = true)
+    }
+
+    private fun openProfileBlog(blog: ProfileBlog) {
+        val url = blog.url
+        if (url.isBlank()) {
+            toast("这条日志没有有效链接")
+            return
+        }
+        routes.push(AppRoute.Blog(url, blog.title))
+        loadBlog(url)
+    }
+
+    /** 日志详情走直连取页，解析成 ThreadPage 后复用帖子详情页渲染。 */
+    private fun loadBlog(url: String, force: Boolean = false) {
+        if (url.isBlank()) return
+        if (!force && profileVm.blogUrl == url &&
+            (profileVm.blogLoading || profileVm.blogPage != null)
+        ) return
+        val gen = ++profileVm.blogGen
+        val keep = profileVm.blogPage?.takeIf { profileVm.blogUrl == url }
+        profileVm.blogUrl = url
+        profileVm.blogPage = keep
+        profileVm.blogError = null
+        profileVm.blogLoading = true
+        profileVm.blogRefreshing = keep != null
+        Diag.log("blog", "load url=" + url + " force=" + force)
+        HttpFetch.get(url) { r ->
+            if (gen != profileVm.blogGen || profileVm.blogUrl != url) return@get
+            profileVm.blogLoading = false
+            profileVm.blogRefreshing = false
+            r.onSuccess { html ->
+                runCatching { Site.parseBlog(html, url) }.onSuccess { page ->
+                    if (gen == profileVm.blogGen && profileVm.blogUrl == url) {
+                        profileVm.blogPage = page
+                        profileVm.blogError = null
+                    }
+                }.onFailure { e ->
+                    val msg = e.message ?: e.javaClass.simpleName
+                    if (gen == profileVm.blogGen && profileVm.blogUrl == url) {
+                        if (profileVm.blogPage != null) toast("刷新日志失败：$msg")
+                        else profileVm.blogError = "日志解析失败：$msg"
+                    }
+                }
+            }.onFailure { e ->
+                val msg = e.message ?: "网络错误"
+                if (gen == profileVm.blogGen && profileVm.blogUrl == url) {
+                    if (profileVm.blogPage != null) toast("刷新日志失败：$msg")
+                    else profileVm.blogError = "日志加载失败：$msg"
+                }
+            }
+        }
     }
 
     private fun toggleProfileFollow() {
@@ -4427,6 +4497,12 @@ class MainActivity : ComponentActivity() {
     private fun applyThumb(t: ThreadItem, imgs: List<String>) {
         if (imgs.isEmpty()) return
         ThumbStore.put(t.tid, imgs)
+        val pv = profileVm.threads
+        if (pv != null && pv.threads.any { it.tid == t.tid && it.thumbs != imgs }) {
+            profileVm.threads = pv.copy(threads = pv.threads.map { item ->
+                if (item.tid == t.tid) item.copy(thumbs = imgs) else item
+            })
+        }
         val home = exploreHome
         if (home != null) {
             var hit = false
@@ -4546,7 +4622,11 @@ class MainActivity : ComponentActivity() {
 
     /** 只复制帖子链接本身，不带标题 */
     private fun copyThreadLink() {
-        val url = (routes.top as? AppRoute.Thread)?.url ?: navUrl()
+        val url = when (val top = routes.top) {
+            is AppRoute.Thread -> top.url
+            is AppRoute.Blog -> top.url
+            else -> navUrl()
+        }
         if (url.isBlank()) { toast("当前页面没有可复制的链接"); return }
         runCatching {
             val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
@@ -4557,8 +4637,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shareThread() {
-        val url = (routes.top as? AppRoute.Thread)?.url ?: navUrl()
-        val title = (routes.top as? AppRoute.Thread)?.title ?: "GameMale 帖子"
+        val top = routes.top
+        val url = when (top) {
+            is AppRoute.Thread -> top.url
+            is AppRoute.Blog -> top.url
+            else -> navUrl()
+        }
+        val title = when (top) {
+            is AppRoute.Thread -> top.title
+            is AppRoute.Blog -> profileVm.blogPage?.subject?.takeIf { it.isNotBlank() } ?: top.title
+            else -> "GameMale 帖子"
+        }
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, title)
@@ -5252,6 +5341,7 @@ class MainActivity : ComponentActivity() {
         }
         is AppRoute.Forum -> n.url
         is AppRoute.Thread -> n.url
+        is AppRoute.Blog -> n.url
         AppRoute.Search -> SITE + "search.php?mod=forum"
         else -> ""
     }
@@ -6587,6 +6677,7 @@ class MainActivity : ComponentActivity() {
             }
             is AppRoute.Forum -> load((routes.top as AppRoute.Forum).url, fresh = true)
             is AppRoute.Thread -> reload()
+            is AppRoute.Blog -> loadBlog((routes.top as AppRoute.Blog).url, force = true)
             else -> load(animeUrl, fresh = true)
         }
         probeLoginProfile(force = true)
@@ -6618,6 +6709,7 @@ class MainActivity : ComponentActivity() {
             toast("已切换账号：" + acc.name)
             when (routes.top) {
                 is AppRoute.Thread, is AppRoute.Forum -> reload()
+                is AppRoute.Blog -> loadBlog((routes.top as AppRoute.Blog).url, force = true)
                 AppRoute.Home -> {
                     if (homeTab <= 1) load(homeBoardUrl(), fresh = true)
                     else fetchForumForRefresh(animeUrl, attempt = 0)

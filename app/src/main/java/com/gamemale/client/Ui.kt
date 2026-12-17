@@ -1290,6 +1290,12 @@ private fun threadBoundsKey(url: String): String {
 }
 
 /** 板块卡片的锚点键：带标签的用 fid+typeid，普通板块只用 fid。 */
+private fun blogBoundsKey(url: String): String {
+    val id = Regex("blog-(\\d+)-(\\d+)").find(url)?.let { it.groupValues[1] + "-" + it.groupValues[2] }
+        ?: Regex("[?&]id=(\\d+)").find(url)?.groupValues?.get(1)
+    return "blog:" + (id ?: url)
+}
+
 private fun boardBoundsKey(url: String): String? {
     val fid = Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
         ?: Regex("forum-(\\d+)-\\d+").find(url)?.groupValues?.get(1)
@@ -1300,6 +1306,7 @@ private fun boardBoundsKey(url: String): String? {
 
 private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     is AppRoute.Thread -> threadBoundsKey(page.url)
+    is AppRoute.Blog -> blogBoundsKey(page.url)
     is AppRoute.Forum -> if (page.url.contains("search.php")) "search-result" else boardBoundsKey(page.url)
     AppRoute.Search -> "search"
     AppRoute.Settings -> "settings"
@@ -1841,7 +1848,7 @@ fun AppUi(
         else -> false
     }
     // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
-    val topBoardOrThread = route is AppRoute.Thread || route is AppRoute.Forum
+    val topBoardOrThread = route is AppRoute.Thread || route is AppRoute.Blog || route is AppRoute.Forum
     val topMenuItems = buildList {
         if (!loggedIn) add(Triple("登录", 4) { onLogin() })
         if (topBoardOrThread) add(Triple("分享", 0) { onShare() })
@@ -2129,7 +2136,7 @@ fun AppUi(
                     else -> false
                 }
                 // 板块详情页也要有分享/复制链接/浏览器/刷新/设置这一组。
-                val boardOrThread = page is AppRoute.Thread || page is AppRoute.Forum
+                val boardOrThread = page is AppRoute.Thread || page is AppRoute.Blog || page is AppRoute.Forum
                 val pageMenu = buildList {
                     if (!loggedIn) add(Triple("登录", 4) { onLogin() })
                     if (page is AppRoute.Profile) {
@@ -2185,6 +2192,8 @@ fun AppUi(
                         ?: page.name.ifEmpty { "个人主页" }
                     is AppRoute.Thread -> threadOf(page.url)?.subject?.takeIf { it.isNotBlank() }
                         ?: page.title.ifEmpty { "帖子" }
+                    is AppRoute.Blog -> overlay.profile.vm?.blogPage?.subject?.takeIf { it.isNotBlank() }
+                        ?: page.title.ifEmpty { "日志" }
                     AppRoute.Deep -> "帖子"
                 }
                 // 背景、顶栏、内容和本页按钮在同一层里，返回时才是整页一起动。
@@ -2409,6 +2418,8 @@ fun AppUi(
                                                     onRetry = overlay.profile.onRefresh,
                                                     onOpenAlbum = overlay.profile.onAlbum,
                                                     onCloseAlbum = overlay.profile.onCloseAlbum,
+                                                    onOpenBlog = overlay.profile.onOpenBlog,
+                                                    onThumbNeeded = onThumbNeeded,
                                                     bottomPad = 110.dp
                                                 )
                                             }
@@ -2566,6 +2577,24 @@ fun AppUi(
                                 }
                                 }
                             }
+                            entry<AppRoute.Blog> { blog ->
+                                ScenePage(blog) {
+                                    BlogDetailView(
+                                        vm = overlay.profile.vm,
+                                        url = blog.url,
+                                        onRetry = onRetry,
+                                        onDump = onDump,
+                                        onLogin = onLogin,
+                                        onBack = if (canGoBack) onBack else null,
+                                        onOpenSite = onOpenSite,
+                                        onOpenAccounts = onOpenAccounts,
+                                        onOpenBrowser = onOpenBrowser,
+                                        onExternal = onExternal,
+                                        onImage = onImage,
+                                        onOpenProfile = overlay.profile.onOpenProfile
+                                    )
+                                }
+                            }
                             entry<AppRoute.Profile> { profile ->
                                 ScenePage(profile) {
                                     ProfileContent(
@@ -2578,6 +2607,8 @@ fun AppUi(
                                         onRetry = overlay.profile.onRefresh,
                                         onOpenAlbum = overlay.profile.onAlbum,
                                         onCloseAlbum = overlay.profile.onCloseAlbum,
+                                        onOpenBlog = overlay.profile.onOpenBlog,
+                                        onThumbNeeded = onThumbNeeded,
                                         bottomPad = 32.dp
                                     )
                                 }
@@ -7457,6 +7488,54 @@ private fun formatPercent(p: Float): String {
     return if (rounded == rounded.toInt().toFloat()) rounded.toInt().toString() + "%" else rounded.toString() + "%"
 }
 
+/** 日志详情：把日志解析成 ThreadPage 后直接复用帖子详情页的骨架、正文卡片和评论列表。 */
+@Composable
+private fun BlogDetailView(
+    vm: ProfileViewModel?,
+    url: String,
+    onRetry: () -> Unit,
+    onDump: () -> Unit,
+    onLogin: () -> Unit,
+    onBack: (() -> Unit)?,
+    onOpenSite: () -> Unit,
+    onOpenAccounts: () -> Unit,
+    onOpenBrowser: () -> Unit,
+    onExternal: (String) -> Unit,
+    onImage: (String) -> Unit,
+    onOpenProfile: (String, String) -> Unit
+) {
+    val page = vm?.blogPage?.takeIf { vm.blogUrl == url }
+    val err = vm?.blogError
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    if (page == null && err != null) {
+        ErrorView(
+            err, onRetry, onDump, onLogin,
+            onBack = onBack, onOpenSite = onOpenSite,
+            onOpenAccounts = onOpenAccounts, onOpenBrowser = onOpenBrowser
+        )
+        return
+    }
+    Crossfade(
+        targetState = page != null,
+        animationSpec = tween(190, easing = pageMotionEasing),
+        label = "blog-body"
+    ) { ready ->
+        if (!ready || page == null) {
+            ThreadPageSkeleton()
+        } else {
+            ThreadView(
+                page = page, loading = false, onLoad = { _, _ -> }, onExternal = onExternal,
+                onReply = {}, onRate = {}, onVote = { _, _, _ -> }, onAttach = {},
+                onImage = onImage, listState = listState, threadTid = null,
+                attachments = emptyList(), attachLoads = emptyMap(), attachTexts = emptyMap(),
+                attachFocus = null, onFocusConsumed = {}, onNeedAttachText = {},
+                onOpenAttachment = {}, onCopyText = {}, onFreeCopyText = { _, _ -> },
+                onOpenProfile = onOpenProfile
+            )
+        }
+    }
+}
+
 @Composable
 private fun ThreadView(
     page: ThreadPage?,
@@ -7593,13 +7672,20 @@ private fun ThreadView(
                             Spacer(Modifier.width(10.dp))
                         }
                         Column(Modifier.weight(1f)) {
-                            Txt(
-                                post.author, size = 14.sp, weight = FontWeight.SemiBold, color = colors.onSurface,
-                                modifier = if (post.authorUid.isNotBlank()) Modifier.clip(RoundedCornerShape(6.dp)).clickable { openAuthor() } else Modifier
-                            )
-                            val subtitle = listOf(post.time, post.authorLevel)
-                                .filter { it.isNotBlank() }.joinToString(" · ")
-                            Txt(subtitle, size = 11.sp, color = colors.onSurfaceVariant)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Txt(
+                                    post.author, size = 14.sp, weight = FontWeight.SemiBold, color = colors.onSurface,
+                                    maxLines = 1,
+                                    modifier = if (post.authorUid.isNotBlank()) Modifier.weight(1f, fill = false).clip(RoundedCornerShape(6.dp)).clickable { openAuthor() } else Modifier
+                                )
+                                if (post.authorLevel.isNotBlank()) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Txt(post.authorLevel, size = 10.sp, color = colors.accent, maxLines = 1)
+                                }
+                            }
+                            if (post.time.isNotBlank()) {
+                                Txt(post.time, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                            }
                         }
                         if (post.pid.isNotEmpty()) {
                             Box(
@@ -10377,6 +10463,8 @@ private fun ProfileContent(
     onRetry: () -> Unit,
     onOpenAlbum: (ProfileAlbum) -> Unit,
     onCloseAlbum: () -> Unit,
+    onOpenBlog: (ProfileBlog) -> Unit,
+    onThumbNeeded: (ThreadItem) -> Unit,
     bottomPad: Dp = 32.dp,
 ) {
     val vm = pvm ?: return
@@ -10395,6 +10483,9 @@ private fun ProfileContent(
     val segSource = rememberCouiBackdrop()
     val pager = rememberPagerState(pageCount = { 3 })
     val scope = rememberCoroutineScope()
+    val threadListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val blogListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val albumListState = androidx.compose.foundation.lazy.rememberLazyListState()
     if (ov == null && vm.threads == null && vm.loading) {
         Box(
             Modifier.fillMaxSize().padding(top = LocalBarInset.current),
@@ -10434,23 +10525,13 @@ private fun ProfileContent(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(
+                    name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (!ov?.level.isNullOrBlank()) {
                     Txt(
-                        name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (!ov?.level.isNullOrBlank()) {
-                        Spacer(Modifier.width(6.dp))
-                        Box(
-                            Modifier.clip(RoundedCornerShape(8.dp))
-                                .background(colors.accent.copy(alpha = 0.14f))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Txt(ov.level, size = 10.sp, color = colors.accent, maxLines = 1) }
-                    }
-                }
-                if (!ov?.title.isNullOrBlank()) {
-                    Txt(
-                        ov.title, size = 12.sp, color = colors.onSurfaceVariant,
+                        ov.level, size = 12.sp, color = colors.accent,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -10512,33 +10593,51 @@ private fun ProfileContent(
             },
             dark = CouiTheme.isDark
         )
-        HorizontalPager(
-            state = pager,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            key = { it }
-        ) { tab ->
-            when (tab) {
-                0 -> ProfileThreadsPane(
-                    threads = vm.threads?.threads.orEmpty(),
-                    loading = vm.loading && vm.threads == null,
-                    query = query,
-                    bottomPad = bottomPad,
-                    onOpenThread = onOpenThread
-                )
-                1 -> ProfileBlogsPane(
-                    blogs = vm.blogs,
-                    loading = vm.loading && vm.blogs.isEmpty(),
-                    query = query,
-                    bottomPad = bottomPad,
-                    onOpen = onExternal
-                )
-                else -> ProfileAlbumsPane(
-                    albums = vm.albums,
-                    loading = vm.loading && vm.albums.isEmpty(),
-                    query = query,
-                    bottomPad = bottomPad,
-                    onOpenAlbum = onOpenAlbum
-                )
+        DiscoverPull(
+            refreshing = vm.refreshing,
+            onRefresh = onRetry,
+            atTop = {
+                when (pager.currentPage) {
+                    0 -> !threadListState.canScrollBackward
+                    1 -> !blogListState.canScrollBackward
+                    else -> !albumListState.canScrollBackward
+                }
+            },
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) {
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.fillMaxSize(),
+                key = { it }
+            ) { tab ->
+                when (tab) {
+                    0 -> ProfileThreadsPane(
+                        threads = vm.threads?.threads.orEmpty(),
+                        loading = vm.loading && vm.threads == null,
+                        query = query,
+                        bottomPad = bottomPad,
+                        listState = threadListState,
+                        onOpenThread = onOpenThread,
+                        onThumbNeeded = onThumbNeeded,
+                        onImage = onImage
+                    )
+                    1 -> ProfileBlogsPane(
+                        blogs = vm.blogs,
+                        loading = vm.loading && vm.blogs.isEmpty(),
+                        query = query,
+                        bottomPad = bottomPad,
+                        listState = blogListState,
+                        onOpen = onOpenBlog
+                    )
+                    else -> ProfileAlbumsPane(
+                        albums = vm.albums,
+                        loading = vm.loading && vm.albums.isEmpty(),
+                        query = query,
+                        bottomPad = bottomPad,
+                        listState = albumListState,
+                        onOpenAlbum = onOpenAlbum
+                    )
+                }
             }
         }
     }
@@ -10596,35 +10695,43 @@ private fun ProfileThreadsPane(
     loading: Boolean,
     query: String,
     bottomPad: Dp,
-    onOpenThread: (ThreadItem) -> Unit
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onOpenThread: (ThreadItem) -> Unit,
+    onThumbNeeded: (ThreadItem) -> Unit,
+    onImage: (String) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
     val q = query.trim()
     val shown = if (q.isEmpty()) threads else threads.filter {
         it.title.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true)
     }
-    if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Txt("加载主题中…", size = 13.sp, color = colors.onSurfaceVariant)
-        }
-        return
-    }
-    if (shown.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Txt(
-                if (q.isNotEmpty()) "没有找到包含「$q」的主题" else "还没有发布过主题",
-                size = 13.sp, color = colors.onSurfaceVariant
-            )
-        }
-        return
-    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+      if (loading) {
+        item(key = "profile-thread-loading") {
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                Txt("加载主题中…", size = 13.sp, color = colors.onSurfaceVariant)
+            }
+        }
+      } else if (shown.isEmpty()) {
+        item(key = "profile-thread-empty") {
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                Txt(
+                    if (q.isNotEmpty()) "没有找到包含「$q」的主题" else "还没有发布过主题",
+                    size = 13.sp, color = colors.onSurfaceVariant
+                )
+            }
+        }
+      } else {
         items(shown, key = { it.tid }) { t ->
-            CardBox(onClick = { onOpenThread(t) }) {
+            LaunchedEffect(t.tid, t.thumbs.size) {
+                if (t.thumbs.isEmpty()) onThumbNeeded(t)
+            }
+            CardBox(onClick = { onOpenThread(t) }, boundsKey = threadBoundsKey(t.url)) {
                 Column {
                     if (t.board.isNotEmpty() || !t.typeName.isNullOrEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -10651,10 +10758,18 @@ private fun ProfileThreadsPane(
                     val meta = listOf(
                         t.date, "回复 ${t.replies}", "查看 ${t.views}"
                     ).filter { it.isNotBlank() && !it.endsWith(" ") }.joinToString(" · ")
-                    Txt(meta, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                    if (meta.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Txt(meta, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                    }
+                    if (t.thumbs.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        ThumbsGrid(t.thumbs, onImage)
+                    }
                 }
             }
         }
+      }
     }
 }
 
@@ -10664,35 +10779,38 @@ private fun ProfileBlogsPane(
     loading: Boolean,
     query: String,
     bottomPad: Dp,
-    onOpen: (String) -> Unit
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onOpen: (ProfileBlog) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
     val q = query.trim()
     val shown = if (q.isEmpty()) blogs else blogs.filter {
         it.title.contains(q, ignoreCase = true) || it.summary.contains(q, ignoreCase = true)
     }
-    if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Txt("加载日志中…", size = 13.sp, color = colors.onSurfaceVariant)
-        }
-        return
-    }
-    if (shown.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Txt(
-                if (q.isNotEmpty()) "没有找到包含「$q」的日志" else "还没有发布过日志",
-                size = 13.sp, color = colors.onSurfaceVariant
-            )
-        }
-        return
-    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+      if (loading) {
+        item(key = "profile-blog-loading") {
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                Txt("加载日志中…", size = 13.sp, color = colors.onSurfaceVariant)
+            }
+        }
+      } else if (shown.isEmpty()) {
+        item(key = "profile-blog-empty") {
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                Txt(
+                    if (q.isNotEmpty()) "没有找到包含「$q」的日志" else "还没有发布过日志",
+                    size = 13.sp, color = colors.onSurfaceVariant
+                )
+            }
+        }
+      } else {
         items(shown, key = { it.id }) { b ->
-            CardBox(onClick = { onOpen(b.url) }) {
+            CardBox(onClick = { onOpen(b) }, boundsKey = blogBoundsKey(b.url)) {
                 Column {
                     if (b.thumb.isNotBlank()) {
                         Box(Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp)).background(colors.container)) {
@@ -10715,6 +10833,7 @@ private fun ProfileBlogsPane(
                 }
             }
         }
+      }
     }
 }
 
@@ -10724,31 +10843,34 @@ private fun ProfileAlbumsPane(
     loading: Boolean,
     query: String,
     bottomPad: Dp,
+    listState: androidx.compose.foundation.lazy.LazyListState,
     onOpenAlbum: (ProfileAlbum) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
     val q = query.trim()
     val shown = if (q.isEmpty()) albums else albums.filter { it.title.contains(q, ignoreCase = true) }
-    if (loading) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Txt("加载相册中…", size = 13.sp, color = colors.onSurfaceVariant)
-        }
-        return
-    }
-    if (shown.isEmpty()) {
-        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Txt(
-                if (q.isNotEmpty()) "没有找到包含「$q」的相册" else "还没有创建相册",
-                size = 13.sp, color = colors.onSurfaceVariant
-            )
-        }
-        return
-    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+      if (loading) {
+        item(key = "profile-album-loading") {
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                Txt("加载相册中…", size = 13.sp, color = colors.onSurfaceVariant)
+            }
+        }
+      } else if (shown.isEmpty()) {
+        item(key = "profile-album-empty") {
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                Txt(
+                    if (q.isNotEmpty()) "没有找到包含「$q」的相册" else "还没有创建相册",
+                    size = 13.sp, color = colors.onSurfaceVariant
+                )
+            }
+        }
+      } else {
         items(shown, key = { it.id }) { al ->
             CardBox(onClick = { onOpenAlbum(al) }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -10770,6 +10892,7 @@ private fun ProfileAlbumsPane(
                 }
             }
         }
+      }
     }
 }
 

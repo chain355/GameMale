@@ -34,6 +34,7 @@ sealed interface AppRoute : NavKey {
     /** 只作为深链栈的标识，不会显示成页面 */
     @Serializable data object Deep : AppRoute
     @Serializable data class Thread(val url: String, val title: String) : AppRoute
+    @Serializable data class Blog(val url: String, val title: String = "") : AppRoute
     @Serializable data class Forum(val url: String, val title: String, val icon: String = "") : AppRoute
     @Serializable data class Profile(val uid: String, val name: String = "") : AppRoute
     @Serializable data object Search : AppRoute

@@ -1786,4 +1786,68 @@ object Site {
         return ProfileAlbumDetail(photos, notice)
     }
 
+    /** 日志详情：转换成帖子详情的 ThreadPage 模型，界面直接复用 ThreadView。 */
+    fun parseBlog(html: String, url: String): ThreadPage {
+        val doc = Jsoup.parse(html, SITE)
+        val subject = doc.selectFirst("#ct .vw .h h1.ph")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: doc.selectFirst("h1.ph, .vw .h h1, #blogtitle")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: doc.title().substringBefore("-").trim().ifEmpty { "日志" }
+        val headerText = doc.selectFirst("#ct .vw .h p.xg2, #ct .vw .h .xg2")?.text().orEmpty()
+        val date = Regex("\\d{4}-\\d{1,2}-\\d{1,2}\\s+\\d{1,2}:\\d{2}")
+            .find(headerText)?.value.orEmpty()
+        val reads = Regex("([0-9,]+)\\s*次阅读").find(headerText)
+            ?.groupValues?.get(1)?.replace(",", "").orEmpty()
+        val time = listOf(date, if (reads.isNotBlank()) "$reads 次阅读" else "")
+            .filter { it.isNotBlank() }.joinToString(" · ")
+        val authorEl = doc.selectFirst("#pcd .hm h2 a, #pcd .xw1, .sd .hm h2 a, .hm h2 a")
+        val author = authorEl?.text()?.trim()?.takeIf { it.isNotEmpty() } ?: "用户"
+        val authorHref = authorEl?.absUrl("href").orEmpty()
+        val authorUid = Regex("space-uid-(\\d+)").find(authorHref)?.groupValues?.get(1)
+            ?: Regex("[?&]uid=(\\d+)").find(url)?.groupValues?.get(1).orEmpty()
+        val avatar = doc.selectFirst("#pcd .hm img, .sd .hm img, .hm img")?.let { img ->
+            listOf("data-src", "src").map { img.absUrl(it) }
+                .firstOrNull { it.startsWith("http") }.orEmpty()
+        }.orEmpty().ifBlank { if (authorUid.isNotBlank()) avatarUrl(authorUid) else "" }
+        val content = doc.selectFirst("#blog_article")
+            ?: doc.selectFirst("#ct .vw .d.cl, #ct .vw .d, .vw .d")
+        val blocks = ArrayList<Block>()
+        if (content != null) collectBlocks(content, blocks)
+        val posts = ArrayList<PostItem>()
+        posts.add(
+            PostItem(
+                pid = "", author = author, avatar = avatar, time = time, floor = "",
+                blocks = linkifyBlocks(blocks), attachments = emptyList(), rating = null,
+                isOp = true, authorUid = authorUid, authorLevel = ""
+            )
+        )
+        for (dl in doc.select("#comment_ul dl.bbda")) {
+            val nameEl = dl.selectFirst("dt a[id^=author_]")
+                ?: dl.selectFirst("dt a[href*=space-uid-]")
+            val commentAuthor = nameEl?.text()?.trim().orEmpty().ifBlank { "用户" }
+            val href = nameEl?.absUrl("href").orEmpty()
+            val commentUid = Regex("space-uid-(\\d+)").find(href)?.groupValues?.get(1).orEmpty()
+            val commentAvatar = dl.selectFirst("dd.m img, dd.avt img")?.let { img ->
+                listOf("data-src", "src").map { img.absUrl(it) }
+                    .firstOrNull { it.startsWith("http") }.orEmpty()
+            }.orEmpty().ifBlank { if (commentUid.isNotBlank()) avatarUrl(commentUid) else "" }
+            val commentTime = dl.selectFirst("dt span.xg1")?.text()?.trim().orEmpty()
+            val body = dl.selectFirst("dd[id^=comment_]")
+            val commentBlocks = ArrayList<Block>()
+            if (body != null) collectBlocks(body, commentBlocks)
+            posts.add(
+                PostItem(
+                    pid = "", author = commentAuthor, avatar = commentAvatar,
+                    time = commentTime, floor = "评论",
+                    blocks = linkifyBlocks(commentBlocks), attachments = emptyList(), rating = null,
+                    isOp = false, authorUid = commentUid, authorLevel = ""
+                )
+            )
+        }
+        return ThreadPage(
+            subject = subject, typeName = "日志", posts = posts,
+            pages = emptyList(), pageNo = 1, pageCount = 1,
+            forumUrl = null, lastEdit = "", poll = null
+        )
+    }
+
 }

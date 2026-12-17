@@ -320,7 +320,16 @@ class ProfileViewModel : ViewModel() {
     var blogs by mutableStateOf<List<ProfileBlog>>(emptyList())
     var albums by mutableStateOf<List<ProfileAlbum>>(emptyList())
     var loading by mutableStateOf(false)
+    /** 已有个人主页内容时的下拉刷新状态，和首次加载区分开。 */
+    var refreshing by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    // 日志详情：复用帖子详情的 ThreadPage 数据结构与渲染。
+    var blogUrl by mutableStateOf("")
+    var blogPage by mutableStateOf<ThreadPage?>(null)
+    var blogLoading by mutableStateOf(false)
+    var blogError by mutableStateOf<String?>(null)
+    var blogGen: Int = 0
+    var blogRefreshing by mutableStateOf(false)
     var albumOpen by mutableStateOf<ProfileAlbum?>(null)
     var albumPhotos by mutableStateOf<List<String>>(emptyList())
     var albumNotice by mutableStateOf("")
