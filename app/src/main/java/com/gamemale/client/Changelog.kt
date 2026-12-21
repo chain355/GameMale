@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.11.2",
+            fixes = listOf(
+                "自动签到改为提交 qiandao 请求，并按回包判定：空 CDATA 为本次成功，「今日已签」为今天已完成；不再把签到页上的「今日签到之星」当成已签到"
+            )
+        ),
+        Release(
             "7.11.1",
             changes = listOf(
                 "个人主页与「我」页搜索统一复用全站搜索框、搜索历史与交互逻辑，提交后跳转到复用全站列表布局的搜索结果页",

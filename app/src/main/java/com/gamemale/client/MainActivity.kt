@@ -5086,7 +5086,7 @@ class MainActivity : ComponentActivity() {
     /**
      * 每日任务结果判定。
      *
-     * 签到接口（k_misign）返回的是带提示文字的文本/HTML；
+     * 签到成败改由 DailySign 读取 qiandao 回包，这里只继续服务抽卡。
      * 抽卡接口（it618_award:ajax&ac=getaward）返回的是 JSON：{"tipname":"ok", "yes":奖品, ...}，
      * 里面既没有「成功」也没有「恭喜」，按中文关键词判定必然误判为失败。
      *
@@ -5484,27 +5484,6 @@ class MainActivity : ComponentActivity() {
             step()
         }
 
-        fun signPageChallenge(html: String): Boolean =
-            listOf("Just a moment", "challenge-platform", "cf-chl", "站点安全验证")
-                .any { html.contains(it, ignoreCase = true) }
-
-        /** 已签到的页面会露出「签到排名 / 今日签到之星」，未签到页面才有「您今天还没有签到」。 */
-        fun signPageSigned(html: String): Boolean =
-            !signPageChallenge(html) &&
-                (html.contains("您的签到排名") || html.contains("今日签到之星"))
-
-        /** 提交结果不明确时回签到页核对真实状态，避免把成功或断签提示误判成失败。 */
-        fun confirmSign() {
-            signText = "正在确认签到状态…"
-            render()
-            fetchText(signUrl) { page ->
-                val ok = page != null && signPageSigned(page)
-                Diag.log("daily", "sign confirm ok=" + ok + " page=" + (page?.length ?: -1))
-                if (ok) DailyReward.sign(page)?.let { signReward = it }
-                markSign(ok)
-            }
-        }
-
         fun startSign() {
             signPhase = DailyPhase.Running
             signText = "正在签到…"
@@ -5514,42 +5493,34 @@ class MainActivity : ComponentActivity() {
                     markSign(false)
                     return@fetchText
                 }
-                signReward = DailyReward.sign(html)
-                val fh = Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
+                val fh = DailySign.formHash(html)
                 Diag.log(
                     "daily",
-                    "sign signed=" + signPageSigned(html) + " challenge=" + signPageChallenge(html) +
-                        " formhash=" + (fh != null) + " reward=" + (signReward ?: "-")
+                    "sign page challenge=" + DailySign.challenge(html) +
+                        " formhash=" + (fh != null) + " len=" + html.length
                 )
-                if (signPageChallenge(html)) {
-                    markSign(false)
-                    return@fetchText
-                }
-                // 只有未签到的页面才会出现这句；已签到页面直接按成功处理。
-                if (signPageSigned(html)) {
-                    markSign(true)
-                    return@fetchText
-                }
-                if (fh == null) {
+                if (DailySign.challenge(html) || fh == null) {
                     markSign(false)
                     return@fetchText
                 }
                 signText = "正在提交签到…"
                 render()
-                fetchText(SITE + "plugin.php?id=k_misign:sign&operation=qiandao&formhash=$fh&format=empty") { r ->
-                    when {
-                        r == null -> markSign(false)
-                        // Discuz 的 format=empty 在成功时不输出任何正文，空响应不能判成失败。
-                        r.isBlank() -> {
-                            Diag.log("daily", "sign post empty -> confirm")
-                            confirmSign()
-                        }
-                        judgeDaily(r, 0) -> markSign(true)
-                        // 站点文案偶尔会换，关键词判不出来时以签到页的真实状态为准。
-                        else -> {
-                            Diag.log("daily", "sign post unknown -> confirm")
-                            confirmSign()
-                        }
+                fetchText(DailySign.qiandaoUrl(fh), signUrl) { r ->
+                    val ok = DailySign.succeeded(r)
+                    Diag.log(
+                        "daily",
+                        "sign qiandao ok=" + ok + " payload=" +
+                            (r?.let { DailySign.payload(it).take(80) } ?: "null")
+                    )
+                    if (!ok) {
+                        markSign(false)
+                        return@fetchText
+                    }
+                    signText = "正在读取签到奖励…"
+                    render()
+                    fetchText(signUrl) { page ->
+                        signReward = DailyReward.sign(page)
+                        markSign(true)
                     }
                 }
             }
