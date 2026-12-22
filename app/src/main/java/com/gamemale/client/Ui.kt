@@ -2333,6 +2333,14 @@ fun AppUi(
                 val homeListSolid = page is AppRoute.Home &&
                     android.os.Build.VERSION.SDK_INT < 34 && !exploreTabActive
                 val pageBlurOn = blurBg && !homeListSolid
+                val overlayChrome = remember { mutableStateOf(false) }
+                LaunchedEffect(page, rootPager.currentPage) {
+                    if (page is AppRoute.Home &&
+                        rootPager.currentPage != EXPLORE_TAB &&
+                        rootPager.currentPage != PROFILE_TAB
+                    ) overlayChrome.value = false
+                    if (page !is AppRoute.Home && page !is AppRoute.Profile) overlayChrome.value = false
+                }
                 if (page == nav.top) SideEffect {
                     menuBlur = pageBlur
                     chromeBackdrop = contentBackdrop
@@ -2387,7 +2395,8 @@ fun AppUi(
                 }
                 CompositionLocalProvider(
                     LocalBarInset provides pageBarH,
-                    LocalLargeTopBarScroll provides if (largeTopBar) largeBehavior else null
+                    LocalLargeTopBarScroll provides if (largeTopBar) largeBehavior else null,
+                    LocalOverlayChrome provides overlayChrome
                 ) {
                 Box(
                     Modifier
@@ -2458,6 +2467,7 @@ fun AppUi(
                         large = largeTopBar,
                         fallbackBackdrop = contentBackdrop,
                         largeScrollBehavior = largeBehavior,
+                        drawSurface = !overlayChrome.value,
                         canBack = page != AppRoute.Home,
                         dark = dark,
                         onSettings = onSettings,
@@ -2584,7 +2594,9 @@ fun AppUi(
                                                 blockedUsers = overlay.profile.blockedUsers,
                                                 watch = watchWords,
                                                 readTids = readTids,
-                                                onActiveList = { exploreActiveList = it }
+                                                onActiveList = { exploreActiveList = it },
+                                                blurBg = blurBg,
+                                                chromeActive = rootPager.currentPage == EXPLORE_TAB,
                                             )
                                         }
                                         else -> {
@@ -2633,7 +2645,8 @@ fun AppUi(
                                                     blockedWords = blockedWords,
                                                     watchWords = watchWords,
                                                     blurBg = blurBg,
-                                                    pageBackdrop = chromeBackdrop
+                                                    pageBackdrop = chromeBackdrop,
+                                                    chromeActive = rootPager.currentPage == PROFILE_TAB,
                                                 )
                                             }
                                         }
@@ -2878,7 +2891,9 @@ fun AppUi(
                                         onThumbNeeded = onThumbNeeded,
                                         bottomPad = 32.dp,
                                         readTids = readTids,
-                                        pageBackdrop = chromeBackdrop
+                                        blurBg = blurBg,
+                                        pageBackdrop = chromeBackdrop,
+                                        chromeActive = true,
                                     )
                                 }
                             }
@@ -3989,7 +4004,8 @@ private fun TopBar(
     titleContent: (@Composable () -> Unit)? = null,
     large: Boolean = false,
     fallbackBackdrop: CouiBackdrop? = null,
-    largeScrollBehavior: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior? = null
+    largeScrollBehavior: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior? = null,
+    drawSurface: Boolean = true,
 ) {
     val colors = CouiTheme.colorScheme
     // 换页动画里旧页会带着自己的 titleContent 退场，但那时参数往往已经变成 null。
@@ -4033,17 +4049,20 @@ private fun TopBar(
 
     if (large && (backdrop != null || fallbackBackdrop != null)) {
         val surfaceBackdrop = backdrop ?: fallbackBackdrop!!
+        val barColors = if (drawSurface) CouiTopAppBarDefaults.colors(dark = dark)
+        else CouiTopAppBarDefaults.colors(backgroundColor = Color.Transparent, dark = dark)
         Box(
             Modifier
                 .fillMaxWidth()
                 .zIndex(2f)
-                .then(if (backdrop == null) Modifier.background(colors.background) else Modifier)
+                .then(if (backdrop == null && drawSurface) Modifier.background(colors.background) else Modifier)
         ) {
             CouiLargeTopAppBar(
                 backdrop = surfaceBackdrop,
                 dark = dark,
                 scrollBehavior = largeScrollBehavior,
-                colors = CouiTopAppBarDefaults.colors(dark = dark),
+                colors = barColors,
+                useCouiBlur = drawSurface,
                 title = {
                     androidx.compose.animation.AnimatedContent(
                         targetState = if (titleContent != null) "custom" else "text:" + title,
@@ -4107,7 +4126,9 @@ private fun TopBar(
         CouiTopAppBar(
             backdrop = backdrop,
             dark = dark,
-            colors = CouiTopAppBarDefaults.colors(dark = dark),
+            colors = if (drawSurface) CouiTopAppBarDefaults.colors(dark = dark)
+            else CouiTopAppBarDefaults.colors(backgroundColor = Color.Transparent, dark = dark),
+            useCouiBlur = drawSurface,
             title = {
                 // 标题区（普通文字 ↔ 板块切换按钮）淡入淡出，别硬切。
                 androidx.compose.animation.AnimatedContent(
@@ -4169,7 +4190,7 @@ private fun TopBar(
         return
     }
 
-    if (backdrop != null) {
+    if (backdrop != null && drawSurface) {
         // 顶栏按钮在 Android 14 上不自带模糊。这里同样只给栏面做渐进模糊。
         CouiGradientTopBar(
             backdrop = backdrop,
@@ -4249,7 +4270,10 @@ private fun TopBar(
             .fillMaxWidth()
             .height(barH)
             .zIndex(2f)
-            .background(colors.background.copy(alpha = if (blur) 0.84f else 0.96f))
+            .background(
+                if (!drawSurface) Color.Transparent
+                else colors.background.copy(alpha = if (blur) 0.84f else 0.96f)
+            )
             .windowInsetsPadding(WindowInsets.statusBars)
     ) {
         Row(
@@ -5180,6 +5204,9 @@ private fun ErrorView(
 
 internal val LocalBarInset = compositionLocalOf { 0.dp }
 
+/** 发现页 / 我的页自己画加长顶栏模糊时，关掉 ScenePage 顶栏自己的那一层，避免叠两次。 */
+private val LocalOverlayChrome = compositionLocalOf<androidx.compose.runtime.MutableState<Boolean>?> { null }
+
 /** 弹窗面板、输入区共用的当前页模糊源；页面切换时由根布局更新。 */
 private val LocalDialogBlur = compositionLocalOf<PageBlur?> { null }
 private val LocalDialogBlurEnabled = compositionLocalOf { true }
@@ -5407,6 +5434,20 @@ private fun ThreadGateHint(tid: String) {
     Txt(hint, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f)
 }
 
+/**
+ * 已读压暗。不用整卡透明度，否则模糊层采样到半透明像素，底下清晰卡片会透出来。
+ * 盖一层页面底色，浅色模式洗淡、深色模式压暗，合成结果保持不透明。
+ */
+@Composable
+private fun BoxScope.ReadDimScrim() {
+    val colors = CouiTheme.colorScheme
+    Box(
+        Modifier
+            .matchParentSize()
+            .background(colors.background.copy(alpha = 0.52f))
+    )
+}
+
 @Composable
 private fun CardBox(
     onClick: (() -> Unit)? = null,
@@ -5430,8 +5471,6 @@ private fun CardBox(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                // 与发现页帖子一致：已读整卡压到 48% 不透明，而不是只给文字蒙一层灰。
-                alpha = if (read && !pressed) 0.48f else 1f
             }
             .drawWithContent {
                 if (pressed) {
@@ -5492,6 +5531,7 @@ private fun CardBox(
             )
         }
         Box(Modifier.padding(14.dp)) { content() }
+        if (read && !pressed) ReadDimScrim()
     }
 }
 
@@ -5679,12 +5719,12 @@ private fun HistoryView(
         }
     }
     if (shown.isEmpty()) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().padding(top = topInset)) {
             if (!headerNote.isNullOrBlank()) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, top = 8.dp + topInset)
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp)
                 ) { HistoryNoteCard(headerNote) }
             }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -6442,6 +6482,51 @@ private fun ForumSortButton(byReply: Boolean = false, onSort: (Boolean) -> Unit)
     )
 }
 
+/**
+ * 吸顶浮层：标题和下面两层切换栏共用同一块顶栏渐进模糊，下沿再淡出。
+ * 切换栏不再另铺灰底，避免和顶栏之间出现颜色断层。
+ */
+@Composable
+private fun OverlayScrollHeader(
+    onHeight: (Dp) -> Unit,
+    backdrop: CouiBackdrop?,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    val density = LocalDensity.current
+    val header: @Composable () -> Unit = {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .onSizeChanged { size ->
+                    onHeight(with(density) { size.height.toDp() })
+                }
+        ) {
+            Spacer(Modifier.height(LocalBarInset.current))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .then(if (backdrop == null) Modifier.background(colors.background) else Modifier)
+                    .padding(bottom = 8.dp),
+                content = content,
+            )
+        }
+    }
+    if (backdrop != null) {
+        TopAppBarSurface(
+            modifier = Modifier.fillMaxWidth(),
+            backdrop = backdrop,
+            referenceBlurRadius = with(density) { 30f.toDp() },
+            gradientSpeed = 3f,
+            gradientColor = colors.background,
+            dark = CouiTheme.isDark,
+            content = header,
+        )
+    } else {
+        header()
+    }
+}
+
 /** 发现：顶部三段（最新/热门/版块）用 COUI 分段选择器，组内子页用 chip，整组列表可横划切换。 */
 @Composable
 private fun ExploreHomePage(
@@ -6465,11 +6550,16 @@ private fun ExploreHomePage(
     watch: List<String>,
     readTids: Set<Long>,
     onActiveList: (LazyListState) -> Unit = {},
+    blurBg: Boolean = false,
+    chromeActive: Boolean = false,
 ) {
     val colors = CouiTheme.colorScheme
     // 分段器独立一枚采样源；chip 有自己的兜底源，两者不共用同一 backdrop。
     val segSource = rememberCouiBackdrop()
     val segBackdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null
+    val overlayReady = home != null
+    val overlayChrome = LocalOverlayChrome.current
+    SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = overlayReady && blurBg }
     when {
         home == null && error != null -> ErrorView(error, onRetry, onDump, onLogin)
         home == null && needLogin -> LoginPromptView(onLogin)
@@ -6518,43 +6608,19 @@ private fun ExploreHomePage(
                     onActiveList(discoverListState(pager.settledPage, listState, extraStates))
                 }
             }
-            Column(Modifier.fillMaxSize()) {
-                Column(
+            var headerH by remember { mutableStateOf(0.dp) }
+            val listTop = if (headerH > 0.dp) headerH else LocalBarInset.current
+            val listBlur = rememberPageBlur()
+            val listBackdrop = rememberCouiBackdrop(drawSource = {
+                if (listBlur.ready) drawLayer(listBlur.layer)
+            })
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
+                Box(
                     Modifier
-                        .fillMaxWidth()
-                        .padding(top = LocalBarInset.current)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .fillMaxSize()
+                        .then(if (blurBg) Modifier.capturePageBlur(listBlur) else Modifier)
                 ) {
-                    SegmentedControl(
-                        modifier = Modifier.fillMaxWidth(),
-                        labels = listOf("最新", "热门", "版块"),
-                        selectedIndex = group,
-                        backdrop = segBackdrop,
-                        onSelected = { g ->
-                            val target = targetOf(g).coerceIn(0, pageCount - 1)
-                            if (target != pager.currentPage) scope.launch { pager.animateScrollToPage(target) }
-                        },
-                        dark = CouiTheme.isDark,
-                    )
-                    if (group == 0 && latestTabs.isNotEmpty()) {
-                        DiscoverSubTabs(
-                            tabs = latestTabs,
-                            base = 0,
-                            selected = page,
-                            backdrop = null,
-                            onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
-                        )
-                    } else if (group == 1 && hotTabs.isNotEmpty()) {
-                        DiscoverSubTabs(
-                            tabs = hotTabs,
-                            base = latestTabs.size,
-                            selected = page,
-                            backdrop = null,
-                            onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
-                        )
-                    }
-                }
                 DiscoverPull(
                     refreshing = refreshing,
                     onRefresh = onRefresh,
@@ -6563,14 +6629,15 @@ private fun ExploreHomePage(
                         if (slot >= boardSlot) !gridState.canScrollBackward
                         else !discoverListState(slot, listState, extraStates).canScrollBackward
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxSize(),
+                    topInset = listTop,
                 ) {
                     HorizontalPager(
                         state = pager,
                         modifier = Modifier.fillMaxSize(),
                     ) { slot ->
                         if (slot >= boardSlot) {
-                            DiscoverBoardsPane(home, gridState, onOpenBoard, onOpenThread)
+                            DiscoverBoardsPane(home, gridState, onOpenBoard, onOpenThread, topInset = listTop)
                         } else {
                             val feedPage = home.feeds.getOrNull(slotFeeds[slot])
                             val threads = (feedPage?.threads ?: emptyList())
@@ -6588,6 +6655,48 @@ private fun ExploreHomePage(
                                 onThumbNeeded = onThumbNeeded,
                                 watch = watch,
                                 readTids = readTids,
+                                topInset = listTop,
+                            )
+                        }
+                    }
+                }
+                }
+                OverlayScrollHeader(
+                    onHeight = { h -> if (h != headerH) headerH = h },
+                    backdrop = if (blurBg) listBackdrop else null,
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SegmentedControl(
+                            modifier = Modifier.fillMaxWidth(),
+                            labels = listOf("最新", "热门", "版块"),
+                            selectedIndex = group,
+                            backdrop = segBackdrop,
+                            onSelected = { g ->
+                                val target = targetOf(g).coerceIn(0, pageCount - 1)
+                                if (target != pager.currentPage) scope.launch { pager.animateScrollToPage(target) }
+                            },
+                            dark = CouiTheme.isDark,
+                        )
+                        if (group == 0 && latestTabs.isNotEmpty()) {
+                            DiscoverSubTabs(
+                                tabs = latestTabs,
+                                base = 0,
+                                selected = page,
+                                backdrop = null,
+                                onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
+                            )
+                        } else if (group == 1 && hotTabs.isNotEmpty()) {
+                            DiscoverSubTabs(
+                                tabs = hotTabs,
+                                base = latestTabs.size,
+                                selected = page,
+                                backdrop = null,
+                                onSelect = { slot -> scope.launch { pager.animateScrollToPage(slot.coerceIn(0, pageCount - 1)) } },
                             )
                         }
                     }
@@ -6687,10 +6796,15 @@ private fun DiscoverThreadList(
     onThumbNeeded: (ThreadItem) -> Unit,
     watch: List<String>,
     readTids: Set<Long>,
+    topInset: Dp = 0.dp,
 ) {
     val colors = CouiTheme.colorScheme
     if (threads.isEmpty()) {
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll())) {
+        LazyColumn(
+            state = state,
+            modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
+            contentPadding = PaddingValues(top = topInset),
+        ) {
             item {
                 Box(
                     Modifier.fillParentMaxHeight().fillMaxWidth(),
@@ -6709,7 +6823,7 @@ private fun DiscoverThreadList(
     LazyColumn(
         state = state,
         modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 110.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + topInset, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(threads.withIndex().toList(), key = { "discover-" + it.index + "-" + it.value.tid }) { entry ->
@@ -6722,54 +6836,55 @@ private fun DiscoverThreadList(
             }
             val read = thread.tid.toLongOrNull()?.let { it in readTids } == true
             val title = if (ContentPrefs.hit(thread.title, watch)) "✨ " + thread.title else thread.title
-            Column(
+            Box(
                 Modifier
                     .fillMaxWidth()
                     .markSpot(threadBoundsKey(thread.url))
-                    .alpha(if (read) 0.48f else 1f)
                     .clip(RoundedCornerShape(16.dp))
                     .background(colors.container)
                     .clickable { onOpenThread(item) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Txt(
-                    title,
-                    size = 15.sp,
-                    weight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 1.35f,
-                    color = colors.onSurface
-                )
-                if (thread.board.isNotEmpty() || thread.author.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (thread.board.isNotEmpty()) {
-                            Txt(
-                                thread.board,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl, "")
-                                    }
-                                    .padding(end = 8.dp),
-                                size = 12.sp,
-                                color = colors.accent,
-                                maxLines = 1
-                            )
-                        }
-                        if (thread.author.isNotEmpty()) {
-                            Txt(thread.author, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Txt(
+                        title,
+                        size = 15.sp,
+                        weight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 1.35f,
+                        color = colors.onSurface
+                    )
+                    if (thread.board.isNotEmpty() || thread.author.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (thread.board.isNotEmpty()) {
+                                Txt(
+                                    thread.board,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl, "")
+                                        }
+                                        .padding(end = 8.dp),
+                                    size = 12.sp,
+                                    color = colors.accent,
+                                    maxLines = 1
+                                )
+                            }
+                            if (thread.author.isNotEmpty()) {
+                                Txt(thread.author, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                            }
                         }
                     }
+                    val gateHint = LocalThreadHint.current(thread.tid)
+                    if (!gateHint.isNullOrBlank()) {
+                        ThreadGateHint(thread.tid)
+                    } else if (thread.thumbs.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        ThumbsGrid(thread.thumbs, onImage, dim = read)
+                    }
                 }
-                val gateHint = LocalThreadHint.current(thread.tid)
-                if (!gateHint.isNullOrBlank()) {
-                    ThreadGateHint(thread.tid)
-                } else if (thread.thumbs.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    ThumbsGrid(thread.thumbs, onImage, dim = read)
-                }
+                if (read) ReadDimScrim()
             }
         }
     }
@@ -6782,10 +6897,11 @@ private fun DiscoverBoardsPane(
     gridState: androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState,
     onOpenBoard: (String, String, String) -> Unit,
     onOpenThread: (ThreadItem) -> Unit,
+    topInset: Dp = 0.dp,
 ) {
     val colors = CouiTheme.colorScheme
     if (home.groups.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.Center) {
             Txt("版块还没加载出来，下拉刷新试试", size = 14.sp, color = colors.onSurfaceVariant)
         }
         return
@@ -6794,7 +6910,7 @@ private fun DiscoverBoardsPane(
         state = gridState,
         columns = StaggeredGridCells.Adaptive(150.dp),
         modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 110.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp + topInset, bottom = 110.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalItemSpacing = 8.dp
     ) {
@@ -6913,6 +7029,7 @@ private fun DiscoverPull(
     onRefresh: () -> Unit,
     atTop: () -> Boolean,
     modifier: Modifier = Modifier,
+    topInset: Dp = 0.dp,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
@@ -7024,7 +7141,7 @@ private fun DiscoverPull(
             thresholdPx = thresholdPx,
             indicatorPx = indicatorPx,
             refreshing = refreshing,
-            topInset = 0.dp,
+            topInset = topInset,
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
@@ -11128,7 +11245,9 @@ private fun ProfileContent(
     watchWords: List<String> = emptyList(),
     blurBg: Boolean = false,
     pageBackdrop: CouiBackdrop? = null,
+    chromeActive: Boolean = false,
 ) {
+    val overlayChrome = LocalOverlayChrome.current
     val vm = pvm ?: return
     val colors = CouiTheme.colorScheme
     val uid = vm.uid.ifBlank { fallbackUid }
@@ -11200,11 +11319,13 @@ private fun ProfileContent(
         }
     }
     if (ov == null && vm.threads == null && vm.loading) {
+        SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = false }
         Box(Modifier.fillMaxSize().padding(top = LocalBarInset.current))
         CouiLoadingDialog("正在加载个人主页…", pageBackdrop)
         return
     }
     if (ov == null && vm.threads == null && vm.error != null) {
+        SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = false }
         Column(
             Modifier.fillMaxSize().padding(top = LocalBarInset.current + 90.dp).padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -11219,83 +11340,20 @@ private fun ProfileContent(
         }
         return
     }
-    Column(Modifier.fillMaxSize().padding(top = LocalBarInset.current)) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+    SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = blurBg }
+    var headerH by remember { mutableStateOf(0.dp) }
+    val listTop = if (headerH > 0.dp) headerH else LocalBarInset.current
+    val listBlur = rememberPageBlur()
+    val listBackdrop = rememberCouiBackdrop(drawSource = {
+        if (listBlur.ready) drawLayer(listBlur.layer)
+    })
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (blurBg) Modifier.capturePageBlur(listBlur) else Modifier)
         ) {
-            Box(
-                Modifier.size(62.dp).clip(CircleShape).background(colors.container),
-                contentAlignment = Alignment.Center
-            ) {
-                if (avatar.isNotBlank()) {
-                    NetImage(avatar, Modifier.fillMaxSize(), crop = true)
-                } else {
-                    IconImg(CouiIcons.Filled.UserCircle, 34.dp, colors.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Txt(
-                    name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                if (displayLevel.isNotBlank()) {
-                    Txt(
-                        displayLevel, size = 12.sp, color = colors.accent,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                Txt(
-                    "UID：" + uid, size = 12.sp, color = colors.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                val bio = ov?.bio.orEmpty()
-                if (bio.isNotBlank()) {
-                    Spacer(Modifier.height(1.dp))
-                    Txt(
-                        bio, size = 12.sp, color = colors.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (showFollow) {
-                Spacer(Modifier.width(10.dp))
-                FollowToggleButton(followed, onToggleFollow)
-            }
-        }
-        if (own) {
-            val chipTabs = listOf(
-                0 to "收藏 ${watchShown.size}",
-                1 to "浏览记录 ${historyEntries.size}",
-                2 to "主题 $threadCount",
-                3 to "日志 $blogCount",
-                4 to "照片 $albumCount",
-            )
-            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                DiscoverSubTabs(
-                    tabs = chipTabs,
-                    base = 0,
-                    selected = pager.currentPage,
-                    backdrop = segSource,
-                    onSelect = { tab ->
-                        scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 4)) }
-                    }
-                )
-            }
-        } else {
-            SegmentedControl(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                labels = listOf("主题 $threadCount", "日志 $blogCount", "相册 $albumCount"),
-                selectedIndex = pager.currentPage,
-                backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
-                onSelected = { tab ->
-                    scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 2)) }
-                },
-                dark = CouiTheme.isDark
-            )
-        }
         DiscoverPull(
             refreshing = vm.refreshing,
             onRefresh = onRetry,
@@ -11313,7 +11371,8 @@ private fun ProfileContent(
                 }
                 !st.canScrollBackward
             },
-            modifier = Modifier.fillMaxWidth().weight(1f)
+            modifier = Modifier.fillMaxSize(),
+            topInset = listTop,
         ) {
             HorizontalPager(
                 state = pager,
@@ -11339,7 +11398,7 @@ private fun ProfileContent(
                         markBounds = true,
                         backdrop = null,
                         blur = blurBg,
-                        topInset = 0.dp,
+                        topInset = listTop,
                         bottomPad = bottomPad,
                         active = pager.currentPage == tab,
                         showCount = false,
@@ -11368,7 +11427,7 @@ private fun ProfileContent(
                         markBounds = true,
                         backdrop = null,
                         blur = blurBg,
-                        topInset = 0.dp,
+                        topInset = listTop,
                         bottomPad = bottomPad,
                         active = pager.currentPage == tab,
                         showCount = false,
@@ -11384,7 +11443,8 @@ private fun ProfileContent(
                         onOpenThread = onOpenThread,
                         onThumbNeeded = onThumbNeeded,
                         onImage = onImage,
-                        readTids = readTids
+                        readTids = readTids,
+                        topInset = listTop,
                     )
                     "blogs" -> ProfileBlogsPane(
                         blogs = vm.blogs,
@@ -11392,7 +11452,8 @@ private fun ProfileContent(
                         query = query,
                         bottomPad = bottomPad,
                         listState = blogListState,
-                        onOpen = onOpenBlog
+                        onOpen = onOpenBlog,
+                        topInset = listTop,
                     )
                     else -> ProfileAlbumsPane(
                         albums = vm.albums,
@@ -11400,9 +11461,92 @@ private fun ProfileContent(
                         query = query,
                         bottomPad = bottomPad,
                         listState = albumListState,
-                        onOpenAlbum = onOpenAlbum
+                        onOpenAlbum = onOpenAlbum,
+                        topInset = listTop,
                     )
                 }
+            }
+        }
+        }
+        OverlayScrollHeader(
+            onHeight = { h -> if (h != headerH) headerH = h },
+            backdrop = if (blurBg) listBackdrop else null,
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(62.dp).clip(CircleShape).background(colors.container),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (avatar.isNotBlank()) {
+                        NetImage(avatar, Modifier.fillMaxSize(), crop = true)
+                    } else {
+                        IconImg(CouiIcons.Filled.UserCircle, 34.dp, colors.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Txt(
+                        name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (displayLevel.isNotBlank()) {
+                        Txt(
+                            displayLevel, size = 12.sp, color = colors.accent,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Txt(
+                        "UID：" + uid, size = 12.sp, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    val bio = ov?.bio.orEmpty()
+                    if (bio.isNotBlank()) {
+                        Spacer(Modifier.height(1.dp))
+                        Txt(
+                            bio, size = 12.sp, color = colors.onSurfaceVariant,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (showFollow) {
+                    Spacer(Modifier.width(10.dp))
+                    FollowToggleButton(followed, onToggleFollow)
+                }
+            }
+            if (own) {
+                val chipTabs = listOf(
+                    0 to "收藏 ${watchShown.size}",
+                    1 to "浏览记录 ${historyEntries.size}",
+                    2 to "主题 $threadCount",
+                    3 to "日志 $blogCount",
+                    4 to "照片 $albumCount",
+                )
+                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    DiscoverSubTabs(
+                        tabs = chipTabs,
+                        base = 0,
+                        selected = pager.currentPage,
+                        backdrop = segSource,
+                        onSelect = { tab ->
+                            scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 4)) }
+                        }
+                    )
+                }
+            } else {
+                SegmentedControl(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    labels = listOf("主题 $threadCount", "日志 $blogCount", "相册 $albumCount"),
+                    selectedIndex = pager.currentPage,
+                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
+                    onSelected = { tab ->
+                        scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 2)) }
+                    },
+                    dark = CouiTheme.isDark
+                )
             }
         }
     }
@@ -11476,7 +11620,8 @@ private fun ProfileThreadsPane(
     onOpenThread: (ThreadItem) -> Unit,
     onThumbNeeded: (ThreadItem) -> Unit,
     onImage: (String) -> Unit,
-    readTids: Set<Long> = emptySet()
+    readTids: Set<Long> = emptySet(),
+    topInset: Dp = 0.dp,
 ) {
     val colors = CouiTheme.colorScheme
     val q = query.trim()
@@ -11486,7 +11631,7 @@ private fun ProfileThreadsPane(
     LazyColumn(
         modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + topInset, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       if (loading) {
@@ -11576,7 +11721,8 @@ private fun ProfileBlogsPane(
     query: String,
     bottomPad: Dp,
     listState: androidx.compose.foundation.lazy.LazyListState,
-    onOpen: (ProfileBlog) -> Unit
+    onOpen: (ProfileBlog) -> Unit,
+    topInset: Dp = 0.dp,
 ) {
     val colors = CouiTheme.colorScheme
     val q = query.trim()
@@ -11586,7 +11732,7 @@ private fun ProfileBlogsPane(
     LazyColumn(
         modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + topInset, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       if (loading) {
@@ -11638,7 +11784,8 @@ private fun ProfileAlbumsPane(
     query: String,
     bottomPad: Dp,
     listState: androidx.compose.foundation.lazy.LazyListState,
-    onOpenAlbum: (ProfileAlbum) -> Unit
+    onOpenAlbum: (ProfileAlbum) -> Unit,
+    topInset: Dp = 0.dp,
 ) {
     val colors = CouiTheme.colorScheme
     val q = query.trim()
@@ -11646,7 +11793,7 @@ private fun ProfileAlbumsPane(
     LazyColumn(
         modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp + topInset, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       if (loading) {
