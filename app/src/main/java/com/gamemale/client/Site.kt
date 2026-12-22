@@ -251,9 +251,35 @@ data class FormDef(var action: String, val fields: MutableList<Pair<String, Stri
     }
 }
 
+/** 每月回帖奖励页里「回帖奖励」这一块的进度。left 是站点写的「还需回复 N 个」。 */
+data class ReplyRewardProgress(
+    val done: Int,
+    val left: Int,
+    val claimUrl: String,
+)
+
 object Site {
 
     private val ATTACH_URL = Regex("""[^"'\s<>]{0,220}mod=attachment[^"'\s<>]*""")
+
+    /**
+     * 回帖奖励页同时有「主题奖励」和「回帖奖励」，两边都会写「尚未完成」。
+     * 只读 #huitiebox_7ree，避免把主题奖励的未完成当成回帖进度。
+     */
+    fun parseReplyReward(html: String): ReplyRewardProgress? {
+        val doc = Jsoup.parse(html, SITE)
+        val box = doc.selectFirst("#huitiebox_7ree") ?: doc.body()
+        val text = box.text().replace('\u00A0', ' ')
+        val done = Regex("已经回复了他人本月的\\s*(\\d+)\\s*个主题")
+            .find(text)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val left = Regex("还需回复\\s*(\\d+)\\s*个")
+            .find(text)?.groupValues?.get(1)?.toIntOrNull()
+            ?: (40 - done).coerceAtLeast(0)
+        val claimUrl = box.select("a[href*=reply_reward]")
+            .firstOrNull { it.text().contains("领取") }
+            ?.absUrl("href").orEmpty()
+        return ReplyRewardProgress(done, left, claimUrl)
+    }
 
     /** 解析购买附件窗口；页面不是购买窗口时返回 null */
     fun parseAttachPay(html: String, baseUrl: String = SITE): AttachPay? = runCatching {
@@ -992,7 +1018,12 @@ object Site {
                 .map { it.text().trim() }
                 .firstOrNull { it.startsWith("Lvl.", ignoreCase = true) }
                 .orEmpty()
-            val time = authi?.selectFirst("em")?.text()?.replace("发表于", "")?.trim() ?: ""
+            // Discuz 近三天显示「昨天 03:08」，绝对时间在 span title 上。
+            // 只取可见文字会让本月主题被当成「没有日期」而漏计。
+            val timeEm = authi?.selectFirst("em")
+            val time = timeEm?.selectFirst("span[title]")?.attr("title")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: timeEm?.text()?.replace("发表于", "")?.replace('\u00A0', ' ')?.trim()
+                ?: ""
             val floor = pi?.selectFirst("strong")?.text()?.trim() ?: ""
             val avatarEl = table.selectFirst("td.pls img[src*=avatar]") ?: authi?.selectFirst("img[src*=avatar]")
             val avatar = avatarEl?.absUrl("src")?.takeIf { it.startsWith("http") }

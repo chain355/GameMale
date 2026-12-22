@@ -3590,16 +3590,24 @@ class MainActivity : ComponentActivity() {
         val knownCount = (known?.pageCount ?: 1).coerceAtLeast(1)
         val lastUrl = known?.pages?.lastOrNull()?.second
             ?: threadPageUrl(url, knownCount)
+        val rewardTid = threadTid()
+        val rewardTime = known?.posts?.firstOrNull { it.floor.contains("楼主") }?.time.orEmpty()
         taskFlow = taskFlow?.runningDetail("读取第 " + knownCount + " 页")
         Diag.log("reply", "核对开始 knownCount=" + knownCount + " last=" + lastUrl)
         Thread {
             val outcome = runCatching {
                 verifyReplyOffUi(url, lastUrl, knownCount, probe)
             }.getOrElse { VerifyOutcome.Failed(it.message ?: "网络异常") }
+            val rewardNote = if (outcome is VerifyOutcome.Found && !alreadyReplied) {
+                runCatching { noteReplyReward(rewardTid, rewardTime) }.getOrElse {
+                    Diag.log("reward", "统计失败 " + (it.message ?: ""))
+                    ""
+                }
+            } else ""
             runOnUiThread {
                 when (outcome) {
                     VerifyOutcome.NeedLogin -> failNeedLogin()
-                    is VerifyOutcome.Found -> finishReplyCheck(true, alreadyReplied, outcome.detail)
+                    is VerifyOutcome.Found -> finishReplyCheck(true, alreadyReplied, outcome.detail, rewardNote)
                     is VerifyOutcome.Miss -> finishReplyCheck(false, alreadyReplied, outcome.detail)
                     is VerifyOutcome.Failed -> taskFlow = taskFlow
                         ?.finishRunning(StepMark.Warn, outcome.detail)
@@ -3667,71 +3675,56 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * 每月回帖奖励：站点只认「本月发布的主题」，同一主题重复回复不计。
-     * 这里记一笔本地账，累计到阈值再去站点读真实进度并领取。
+     * 每月回帖奖励。本地账只用来去重；提示里的剩余个数以奖励页为准。
+     * 奖励页上「主题奖励」也写着尚未完成，不能拿整页文案判断回帖任务。
+     * 调用方在核对回复的后台线程里执行。
      */
-    private fun noteReplyReward(): String {
-        val tid = threadTid() ?: return ""
-        val postedAt = threadPage?.posts?.firstOrNull()?.time.orEmpty()
-        val (state, crossed) = ReplyRewardStore.record(this, tid, postedAt)
-        Diag.log("reward", "当前 " + state.count + "/" + ReplyRewardStore.TARGET + " claimed=" + state.claimed)
-        if (crossed) claimReplyReward()
-        if (state.claimed) return ""
-        val left = (ReplyRewardStore.TARGET - state.count).coerceAtLeast(0)
+    private fun noteReplyReward(tid: String?, postedAt: String): String {
+        if (!tid.isNullOrBlank() && postedAt.isNotBlank()) {
+            val (state, _) = ReplyRewardStore.record(this, tid, postedAt)
+            Diag.log(
+                "reward",
+                "当前 " + state.count + "/" + ReplyRewardStore.TARGET +
+                    " claimed=" + state.claimed + " time=" + postedAt
+            )
+            if (state.claimed) return ""
+        } else if (ReplyRewardStore.load(this).claimed) {
+            return ""
+        } else {
+            Diag.log("reward", "未记本地计数 tid=" + (tid ?: "") + " time=" + postedAt)
+        }
+        val html = runCatching {
+            httpGet(SITE + "reply_reward-reply_reward.html", "reward")
+        }.getOrElse {
+            Diag.log("reward", "奖励页读取失败 " + (it.message ?: ""))
+            null
+        }
+        val progress = html?.let { Site.parseReplyReward(it) }
+        if (progress != null) {
+            ReplyRewardStore.syncCount(this, progress.done)
+            Diag.log("reward", "站点进度=" + progress.done + " 剩余=" + progress.left)
+            if (progress.left <= 0 && progress.claimUrl.isNotBlank()) claimReplyRewardAt(progress.claimUrl)
+            return if (progress.left <= 0) "，本月回帖奖励已可领取" else "，本月回帖奖励还差 " + progress.left + " 个"
+        }
+        val left = (ReplyRewardStore.TARGET - ReplyRewardStore.load(this).count).coerceAtLeast(0)
         return if (left <= 0) "，本月回帖奖励已可领取" else "，本月回帖奖励还差 " + left + " 个"
     }
 
-    /**
-     * 后台打开回帖奖励页：先读站点进度（站点是权威，本地可能漏记），
-     * 确认已达阈值且页面给出了领取入口才真正领取；领到就记下来，这个月不再碰。
-     */
-    private fun claimReplyReward() {
+    /** 站点回帖奖励已达 40，打开领取链接。已在后台线程。 */
+    private fun claimReplyRewardAt(claimUrl: String) {
         if (ReplyRewardStore.load(this).claimed) return
-        val page = SITE + "reply_reward-reply_reward.html"
-        Diag.log("reward", "打开奖励页 " + page)
-        HttpFetch.get(page) { r ->
-            val html = r.getOrNull()
-            if (html.isNullOrBlank()) {
-                Diag.log("reward", "奖励页读取失败")
-                return@get
+        Diag.log("reward", "领取 " + claimUrl)
+        val body = runCatching { httpGet(claimUrl, "reward") }.getOrNull()
+        val already = body?.contains("已经领取") == true
+        val ok = body != null && !body.contains("尚未完成") && !body.contains("无法领取") && !already
+        runOnUiThread {
+            if (ok || already) {
+                ReplyRewardStore.markClaimed(this)
+                toast(if (already) "本月回帖奖励已经领过" else "本月回帖奖励已领取")
+            } else {
+                toast("回帖奖励领取没有成功，稍后可在站点手动领取")
             }
-            val doc = runCatching { org.jsoup.Jsoup.parse(html, SITE) }.getOrNull()
-            val text = doc?.text().orEmpty()
-            val progress = Regex("已经回复了他人本月的\\s*(\\d+)\\s*个主题")
-                .find(text)?.groupValues?.get(1)?.toIntOrNull()
-            if (progress != null) ReplyRewardStore.syncCount(this, progress)
-            Diag.log(
-                "reward",
-                "站点进度=" + (progress?.toString() ?: "未读到") +
-                    " 尚未完成=" + text.contains("尚未完成")
-            )
-            if (text.contains("尚未完成")) {
-                runOnUiThread { toast("回帖奖励还差几个主题，达到 40 个后会自动领取") }
-                return@get
-            }
-            // 完成态才有领取入口，链接里带 reply_reward，按钮文案是「领取」。
-            val claimUrl = doc?.select("a[href*=reply_reward]")
-                ?.firstOrNull { it.text().contains("领取") }
-                ?.absUrl("href")
-            if (claimUrl.isNullOrBlank()) {
-                Diag.log("reward", "已达阈值但没有找到领取入口")
-                runOnUiThread { toast("回帖奖励页面已打开，但没找到领取入口") }
-                return@get
-            }
-            HttpFetch.get(claimUrl) { cr ->
-                val ok = cr.getOrNull()?.let { body ->
-                    !body.contains("尚未完成") && !body.contains("无法领取") && !body.contains("已经领取")
-                } ?: false
-                runOnUiThread {
-                    if (ok) {
-                        ReplyRewardStore.markClaimed(this)
-                        toast("本月回帖奖励已领取")
-                    } else {
-                        toast("回帖奖励领取没有成功，稍后可在站点手动领取")
-                    }
-                    Diag.log("reward", "领取结果 ok=" + ok)
-                }
-            }
+            Diag.log("reward", "领取结果 ok=" + ok + " already=" + already)
         }
     }
 
@@ -3755,11 +3748,14 @@ class MainActivity : ComponentActivity() {
         return url + (if (url.contains("?")) "&" else "?") + "mobile=no"
     }
 
-    private fun finishReplyCheck(found: Boolean, alreadyReplied: Boolean, detail: String = "") {
+    private fun finishReplyCheck(
+        found: Boolean,
+        alreadyReplied: Boolean,
+        detail: String = "",
+        rewardNote: String = ""
+    ) {
         Diag.log("reply", "核对结束 found=" + found + " already=" + alreadyReplied + " " + detail)
-        var rewardNote = ""
         if (found) {
-            if (!alreadyReplied) rewardNote = noteReplyReward()
             replyTextSatisfied()
             taskFlow = taskFlow
                 ?.finishRunning(StepMark.Done, detail.ifBlank {

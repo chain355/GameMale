@@ -421,4 +421,53 @@ class SiteParseTest {
         assertEquals(25.0, poll.options[0].percent!!.toDouble(), 0.01)
         assertEquals(1, poll.options[0].votes)
     }
+
+    @Test
+    fun postTimePrefersAbsoluteTitleOverRelativeText() {
+        val html = """
+            <div id="postlist"><table class="plhin"><tr><td class="plc">
+            <div class="pi"><div class="authi"><a class="xi2">作者</a>
+            <em id="authorposton1">发表于 <span title="2026-12-21 03:08:29">昨天&nbsp;03:08</span></em>
+            <strong>楼主</strong></div></div>
+            <table><tr><td class="t_f">正文</td></tr></table>
+            </td></tr></table></div>
+        """.trimIndent()
+        assertEquals("2026-12-21 03:08:29", Site.parseThread(html).posts.first().time)
+    }
+
+    @Test
+    fun replyRewardReadsReplyBoxNotThemeBox() {
+        val html = """
+            <div id="zhutibox_7ree">
+            <p>进度：我本月发布的主题已经被回复<b>0</b>次，还需被回复<b>40</b>次。</p>
+            <div class="unfinish_7ree">尚未完成</div>
+            </div>
+            <div id="huitiebox_7ree">
+            <p>进度：我已经回复了他人本月的<b>4</b>个主题，还需回复<b>36</b>个帖子。</p>
+            <div class="unfinish_7ree">尚未完成</div>
+            </div>
+        """.trimIndent()
+        val progress = Site.parseReplyReward(html)
+        assertEquals(4, progress!!.done)
+        assertEquals(36, progress.left)
+        assertEquals("", progress.claimUrl)
+    }
+
+    @Test
+    fun postedThisMonthAcceptsRelativeDiscuzTime() {
+        val dec22 = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 22, 12, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val dec1 = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 1, 2, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertTrue(ReplyRewardStore.postedThisMonth("昨天 03:08", dec22))
+        assertTrue(ReplyRewardStore.postedThisMonth("2026-12-21 03:08:29", dec22))
+        assertTrue(ReplyRewardStore.postedThisMonth("3 小时前", dec22))
+        assertFalse(ReplyRewardStore.postedThisMonth("2026-10-2 00:53:33", dec22))
+        assertFalse(ReplyRewardStore.postedThisMonth("前天 03:08", dec1))
+        assertFalse(ReplyRewardStore.postedThisMonth("5 小时前", dec1))
+    }
 }

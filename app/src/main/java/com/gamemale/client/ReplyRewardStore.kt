@@ -65,15 +65,34 @@ object ReplyRewardStore {
 
     /** 帖子发布时间是不是本自然月（站点要求只能回本月发布的主题）。 */
     fun postedThisMonth(postTime: String, now: Long = System.currentTimeMillis()): Boolean {
-        if (postTime.isBlank()) return false
-        val c = Calendar.getInstance().apply { timeInMillis = now }
-        val year = c.get(Calendar.YEAR)
-        val month = c.get(Calendar.MONTH) + 1
-        // 形如 2026-12-1 10:22 / 2026-12-01 10:22
-        val m = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})").find(postTime) ?: return false
-        val y = m.groupValues[1].toIntOrNull() ?: return false
-        val mo = m.groupValues[2].toIntOrNull() ?: return false
-        return y == year && mo == month
+        val text = postTime.replace('\u00A0', ' ').trim()
+        if (text.isEmpty()) return false
+        val today = Calendar.getInstance().apply { timeInMillis = now }
+        val abs = Regex("(\\d{4})-(\\d{1,2})-(\\d{1,2})").find(text)
+        if (abs != null) {
+            val y = abs.groupValues[1].toIntOrNull() ?: return false
+            val mo = abs.groupValues[2].toIntOrNull() ?: return false
+            return y == today.get(Calendar.YEAR) && mo == today.get(Calendar.MONTH) + 1
+        }
+        // 页面没带 title 时，Discuz 会写成「昨天 03:08」「3 小时前」。
+        // 这些恰好是本月新帖最常见的写法；按相对时间换算，月初的「前天」仍算上月。
+        val posted = Calendar.getInstance().apply { timeInMillis = now }
+        val rel = Regex("(\\d+)\\s*(秒|分钟|小时)前").find(text)
+        if (rel != null) {
+            val n = rel.groupValues[1].toIntOrNull() ?: return false
+            when (rel.groupValues[2]) {
+                "秒" -> posted.add(Calendar.SECOND, -n)
+                "分钟" -> posted.add(Calendar.MINUTE, -n)
+                else -> posted.add(Calendar.HOUR_OF_DAY, -n)
+            }
+        } else when {
+            text.startsWith("刚刚") || text.startsWith("今天") -> Unit
+            text.startsWith("昨天") -> posted.add(Calendar.DAY_OF_MONTH, -1)
+            text.startsWith("前天") -> posted.add(Calendar.DAY_OF_MONTH, -2)
+            else -> return false
+        }
+        return posted.get(Calendar.YEAR) == today.get(Calendar.YEAR) &&
+            posted.get(Calendar.MONTH) == today.get(Calendar.MONTH)
     }
 
     /**
