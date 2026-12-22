@@ -426,7 +426,7 @@ private fun NativeLoginPage(
                                         contentScale = ContentScale.FillHeight
                                     )
                                 } else {
-                                    Txt("加载中", size = 12.sp, color = colors.onSurfaceVariant)
+                                    MiniSpinner(18.dp)
                                 }
                             }
                             Spacer(Modifier.width(12.dp))
@@ -474,6 +474,13 @@ private fun NativeLoginPage(
             actionLabel = "网页登录",
             onAction = onUseWeb,
         )
+        val readingLogin = !ui.formReady && shownError == null && !ui.status.contains("没有读到")
+        val loginLoadingMessage = when {
+            ui.submitting && ui.formReady -> "正在登录…"
+            readingLogin -> ui.status.ifBlank { "正在读取登录页…" }
+            else -> null
+        }
+        if (loginLoadingMessage != null) CouiLoadingDialog(loginLoadingMessage, topBackdrop)
     }
 }
 

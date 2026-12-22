@@ -1043,7 +1043,8 @@ object Site {
             )
         }
         val (pages, pageNo, pageCount) = pagination(doc)
-        return ForumPage(title, parseCats(doc), threads, pages, pageNo, pageCount)
+        // 手机版模板没有标签栏，兜底选择器会把分页链接里的 typeid 误当成标签；留空后由桌面版补标签。
+        return ForumPage(title, emptyList(), threads, pages, pageNo, pageCount)
     }
 
     /**
@@ -1105,10 +1106,25 @@ object Site {
                     table.selectFirst("a[href*=space-uid]")?.absUrl("href").orEmpty()
                 }
             )?.groupValues?.get(1).orEmpty()
-            val authorLevel = table.select("td.pls em")
-                .map { it.text().trim() }
-                .firstOrNull { it.startsWith("Lvl.", ignoreCase = true) }
-                .orEmpty()
+            // 帖子左侧资料区可能混有用户自定义的装饰文本（例如白色字体的「Lvl. 0」），
+            // 真正身份在用户组链接里：dl.pil 下指向 spacecp&ac=usergroup 的 <a>。
+            // 普通用户的用户组文本是等级（如 Lvl. 10 · I），版主/站员等特殊用户组则是「版主」「站员」。
+            // 先按语义节点取用户组文本，找不到再退回旧的 em 扫描，避免取到装饰等级。
+            fun levelOf(el: org.jsoup.nodes.Element?): String =
+                el?.text()?.trim()?.takeIf { it.startsWith("Lvl.", ignoreCase = true) }.orEmpty()
+            val groupAnchor = table.selectFirst("td.pls dl.pil a[href*=usergroup]")
+                ?: table.selectFirst("td.pls a[href*=usergroup]")
+            val authorLevel = if (groupAnchor != null) {
+                // 用户组链接就是权威来源，等级与特殊用户组名称统一展示，不再退回装饰文本。
+                groupAnchor.text().trim()
+            } else {
+                // 没有用户组链接时，dl.pil/dt 里的 em 仍是用户组文本（可能是「站员」等特殊组）；
+                // 只有最后扫全部 em 时才限制 Lvl. 前缀，防止误取 <p><em> 里的装饰等级。
+                table.select("td.pls dl.pil em").map { it.text().trim() }.firstOrNull { it.isNotEmpty() }
+                    ?: table.select("td.pls dt em").map { it.text().trim() }.firstOrNull { it.isNotEmpty() }
+                    ?: table.select("td.pls em").mapNotNull { levelOf(it).takeIf(String::isNotEmpty) }.firstOrNull()
+                    ?: ""
+            }
             // Discuz 近三天显示「昨天 03:08」，绝对时间在 span title 上。
             // 只取可见文字会让本月主题被当成「没有日期」而漏计。
             val timeEm = authi?.selectFirst("em")
@@ -1801,10 +1817,17 @@ object Site {
         val visits = Regex("已有\\s*([0-9,]+)\\s*人访问").find(text)?.groupValues?.get(1)?.replace(",", "").orEmpty()
         // 只在个人主页自己的资料区找等级，避免把页面侧栏里当前登录用户的用户组当成主页主人。
         val profileBlock = doc.selectFirst("#profile")
+        // 同样优先用户组链接里的真实等级/用户组名称，避免主页资料区自定义文本里的「Lvl. 0」抢占。
         val level = profileBlock?.let { block ->
-            Regex("Lvl\\.\\s*[^<\\s·]+(?:\\s*·\\s*[IVX]+)?").find(block.text())?.value?.trim()
-                ?: block.selectFirst("a[href*=usergroup]")?.text()?.trim()
-                    ?.takeIf { it.startsWith("Lvl.", ignoreCase = true) }
+            val groupAnchor = block.selectFirst("dl.pil a[href*=usergroup]")
+                ?: block.selectFirst("a[href*=usergroup]")
+            if (groupAnchor != null) {
+                groupAnchor.text().trim()
+            } else {
+                block.select("dl.pil em, dt em").map { it.text().trim() }
+                    .firstOrNull { it.isNotEmpty() }
+                    ?: Regex("Lvl\\.\\s*[^<\\s·]+(?:\\s*·\\s*[IVX]+)?").find(block.text())?.value?.trim().orEmpty()
+            }
         }.orEmpty()
         return ProfileOverview(
             uid = uid, username = username, avatar = avatar, title = title, bio = bio,
