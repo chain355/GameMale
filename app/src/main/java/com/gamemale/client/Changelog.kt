@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.12.4",
+            fixes = listOf(
+                "修复关注、发现与「我」页大标题顶栏滚动时不折叠、渐变模糊只覆盖顶部而正文清晰透出的问题：折叠滚动连接直接接入各页滚动容器，滚动时顶栏随手下收为小标题并保持整栏模糊"
+            )
+        ),
+        Release(
             "7.12.3",
             fixes = listOf(
                 "修复冷启动闪退：四个大标题页的折叠顶栏状态改挂到页面局部组合，避免 AppUi 组合 lambda 捕获参数超过 ART 255 上限触发 VerifyError"

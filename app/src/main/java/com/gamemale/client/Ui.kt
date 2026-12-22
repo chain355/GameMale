@@ -121,6 +121,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -2377,7 +2378,10 @@ fun AppUi(
                         NavMotion.predictive = false
                     }
                 }
-                CompositionLocalProvider(LocalBarInset provides pageBarH) {
+                CompositionLocalProvider(
+                    LocalBarInset provides pageBarH,
+                    LocalLargeTopBarScroll provides if (largeTopBar) largeBehavior else null
+                ) {
                 Box(
                     Modifier
                         .motionFrom(
@@ -3892,6 +3896,15 @@ private fun menuIconFor(index: Int): ImageVector? = when (index) {
     11 -> CouiIcons.Filled.Favorite
     12 -> CouiIcons.Outlined.ListFilter
     else -> CouiIcons.Outlined.Setting
+}
+
+/** 供各页面的实际滚动容器直接接入：跨 HorizontalPager 时也能稳定把竖直滚动传给折叠顶栏。 */
+private val LocalLargeTopBarScroll = staticCompositionLocalOf<com.itos.coui.topappbar.CouiTopAppBarScrollBehavior?> { null }
+
+@Composable
+private fun Modifier.largeTopBarNestedScroll(): Modifier {
+    val behavior = LocalLargeTopBarScroll.current ?: return this
+    return nestedScroll(behavior.nestedScrollConnection)
 }
 
 private class LargeTopBarBehaviors(
@@ -5688,7 +5701,7 @@ private fun HistoryView(
         ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().background(colors.background),
+            modifier = Modifier.fillMaxSize().background(colors.background).then(Modifier.largeTopBarNestedScroll()),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp + topInset, bottom = bottomPad),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -6639,7 +6652,7 @@ private fun DiscoverThreadList(
 ) {
     val colors = CouiTheme.colorScheme
     if (threads.isEmpty()) {
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll())) {
             item {
                 Box(
                     Modifier.fillParentMaxHeight().fillMaxWidth(),
@@ -6657,7 +6670,7 @@ private fun DiscoverThreadList(
     }
     LazyColumn(
         state = state,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 110.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -6742,7 +6755,7 @@ private fun DiscoverBoardsPane(
     LazyVerticalStaggeredGrid(
         state = gridState,
         columns = StaggeredGridCells.Adaptive(150.dp),
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 110.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalItemSpacing = 8.dp
@@ -7387,7 +7400,8 @@ private fun ForumView(
                 .fillMaxSize()
                 .offset { androidx.compose.ui.unit.IntOffset(0, pull.roundToInt()) }
                 .background(colors.background)
-                .nestedScroll(connection),
+                .nestedScroll(connection)
+                .then(Modifier.largeTopBarNestedScroll()),
             state = listState,
             contentPadding = PaddingValues(start = 12.dp, top = 12.dp + topInset, end = 12.dp, bottom = 110.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -10002,7 +10016,7 @@ private fun SettingsView(
         )
     }
     LazyColumn(
-        Modifier.fillMaxSize(),
+        Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp + LocalBarInset.current, bottom = 100.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
@@ -11466,7 +11480,7 @@ private fun ProfileThreadsPane(
         it.title.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true)
     }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -11566,7 +11580,7 @@ private fun ProfileBlogsPane(
         it.title.contains(q, ignoreCase = true) || it.summary.contains(q, ignoreCase = true)
     }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -11626,7 +11640,7 @@ private fun ProfileAlbumsPane(
     val q = query.trim()
     val shown = if (q.isEmpty()) albums else albums.filter { it.title.contains(q, ignoreCase = true) }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
         state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad),
         verticalArrangement = Arrangement.spacedBy(8.dp)
