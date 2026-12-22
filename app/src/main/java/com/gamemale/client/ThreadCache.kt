@@ -49,6 +49,20 @@ object ImageStore {
 object ThumbStore {
     private val map = LinkedHashMap<String, List<String>>()
     private var file: File? = null
+    private val listeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    /** 补图可能在后台线程完成，统一回主线程通知列表刷新。 */
+    fun addListener(listener: () -> Unit) { listeners.add(listener) }
+    fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
+    private fun notifyChanged() {
+        if (listeners.isEmpty()) return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            listeners.forEach { it() }
+        } else {
+            mainHandler.post { listeners.forEach { it() } }
+        }
+    }
 
     fun init(ctx: Context) {
         val f = File(ctx.applicationContext.filesDir, "thumbs.json")
@@ -82,15 +96,17 @@ object ThumbStore {
             }
             f.writeText(JSONObject().put("items", arr).toString())
         }
+        notifyChanged()
     }
 
     fun clear() {
         map.clear()
         file?.delete()
+        notifyChanged()
     }
 }
 
-/** 用户等级缓存：uid -> 等级文本（如 Lvl. 5 · I）。个人主页/日志页本身常取不到等级，统一沿用帖子详情里解析到的结果。 */
+/** 用户等级/用户组缓存：uid -> 等级或特殊用户组文本（如 Lvl. 5 · I、站员、版主）。个人主页/日志页本身常取不到时，统一沿用帖子详情里解析到的结果。 */
 object UserLevelStore {
     private val map = LinkedHashMap<String, String>()
     private var file: File? = null
@@ -106,7 +122,7 @@ object UserLevelStore {
             while (keys.hasNext()) {
                 val uid = keys.next()
                 val lv = obj.optString(uid).trim()
-                if (uid.isNotBlank() && lv.startsWith("Lvl.", ignoreCase = true)) map[uid] = lv
+                if (uid.isNotBlank() && lv.isNotBlank()) map[uid] = lv
             }
         }
     }
@@ -116,7 +132,6 @@ object UserLevelStore {
     fun put(uid: String, level: String) {
         if (uid.isBlank() || level.isBlank()) return
         val lv = level.trim()
-        if (!lv.startsWith("Lvl.", ignoreCase = true)) return
         if (map[uid] == lv) return
         map[uid] = lv
         if (map.size > 600) map.remove(map.keys.first())

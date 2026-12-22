@@ -66,6 +66,11 @@ data class OverlayDeps(
     val appVersion: String,
     val followTopSignal: Int = 0,
     val onFollowScrollTop: () -> Unit = {},
+    /** 底栏是否使用 COUI 17.0.2 的纯图标模式。 */
+    val navIconOnly: Boolean = false,
+    val onSetNavIconOnly: (Boolean) -> Unit = {},
+    /** 帖子翻页 / 手动刷新时覆盖在当前页上的 COUI 加载弹窗文案。 */
+    val threadLoadingMessage: String? = null,
     val profile: ProfileDeps = ProfileDeps()
 )
 
@@ -417,6 +422,9 @@ class MainActivity : ComponentActivity() {
     private var fontScale: Float
         get() = settingsVm.fontScale
         set(value) { settingsVm.fontScale = value }
+    private var navIconOnly: Boolean
+        get() = settingsVm.navIconOnly
+        set(value) { settingsVm.navIconOnly = value }
     private var autoSignEnabled: Boolean
         get() = settingsVm.autoSignEnabled
         set(value) { settingsVm.autoSignEnabled = value }
@@ -588,6 +596,7 @@ class MainActivity : ComponentActivity() {
             else -> systemDark
         }
         fontScale = prefs.getFloat("fontScale", 1f)
+        navIconOnly = prefs.getBoolean("navIconOnly", false)
         ImageStore.init(this)
         ThumbStore.init(this)
         UserLevelStore.init(this)
@@ -1166,6 +1175,16 @@ class MainActivity : ComponentActivity() {
         appVersion = appVersionName,
         followTopSignal = homeVm.followTopSignal,
         onFollowScrollTop = { homeVm.followTopSignal++ },
+        navIconOnly = navIconOnly,
+        onSetNavIconOnly = {
+            navIconOnly = it
+            getSharedPreferences("gm", MODE_PRIVATE).edit().putBoolean("navIconOnly", it).commit()
+        },
+        threadLoadingMessage = when {
+            threadVm.pagingKey != null -> "正在加载回复…"
+            threadVm.refreshKey != null -> "正在刷新正文…"
+            else -> null
+        },
         profile = profileDeps()
     )
 
@@ -2326,13 +2345,15 @@ class MainActivity : ComponentActivity() {
         toast("没能调起浏览器，请检查默认应用设置")
     }
 
-    /** 帖子页手动刷新：重抓正文并保留当前页，失败只提示。quiet 用于投票后刷新，不再重复说「正在刷新」。 */
+    /** 帖子页手动刷新：重抓正文并保留当前页，失败只提示。quiet 用于投票后刷新，不弹加载弹窗。 */
     private fun reloadThread(url: String, quiet: Boolean = false, onDone: ((Boolean) -> Unit)? = null) {
         Diag.log("thread", "手动刷新 " + url)
-        if (!quiet) toast("正在刷新正文…")
+        val refreshKey = if (quiet) null else "refresh:" + pageKey(url) + ":" + System.nanoTime()
+        if (refreshKey != null) threadVm.refreshKey = refreshKey
         val keep = threadPage
         fetcher.fetch(url, fresh = true) { r ->
             runOnUiThread {
+              try {
                 r.onSuccess { html ->
                     if (!looksLikeThread(html)) {
                         val notice = Site.parseThreadNotice(html)?.message
@@ -2360,6 +2381,9 @@ class MainActivity : ComponentActivity() {
                     toast("刷新失败：" + (it.message ?: ""))
                     onDone?.invoke(false)
                 }
+              } finally {
+                if (refreshKey != null && threadVm.refreshKey == refreshKey) threadVm.refreshKey = null
+              }
             }
         }
     }
@@ -2469,9 +2493,12 @@ class MainActivity : ComponentActivity() {
                 }
                 // 从「加载不出来」页点重试时，这一页自己进入加载；别的页面不动。
                 if (statusOf(n.url).error != null) editPage(n.url) { it.copy(loading = true) }
+                val refreshKey = "reload:" + pageKey(n.url) + ":" + System.nanoTime()
+                threadVm.refreshKey = refreshKey
                 // 评分/回复后刷新正文：失败时保留当前页面，不要变成“加载失败”
                 fetcher.fetch(n.url, fresh = true) { r ->
                     runOnUiThread {
+                      try {
                         var ok = false
                         var failed: String? = null
                         r.onSuccess { html ->
@@ -2512,6 +2539,9 @@ class MainActivity : ComponentActivity() {
                         }
                         editPage(n.url) { it.copy(loading = false) }
                         if (onDone != null) onDone(ok) else failed?.let { toast(it) }
+                      } finally {
+                        if (threadVm.refreshKey == refreshKey) threadVm.refreshKey = null
+                      }
                     }
                 }
             }
@@ -2850,9 +2880,22 @@ class MainActivity : ComponentActivity() {
         ) {
             routes.replaceTop(AppRoute.Forum(url, topNow.title, topNow.icon), NavArrival.InPlace)
         }
+        // 帖子翻页期间旧页正文仍在屏上，而新页的 loading 状态挂在另一个 pageKey 上。
+        // 用一个独立令牌让旧页立刻出现 COUI 加载弹窗，响应回来时只清自己那一轮。
+        val keyNow = if (topNow is AppRoute.Thread) pageKey(topNow.url) else ""
+        val keyNext = pageKey(url)
+        val pagingKey = if (arrival == NavArrival.InPlace &&
+            keyNow.startsWith("thread:") && keyNext.startsWith("thread:") && keyNow != keyNext
+        ) {
+            keyNext.also {
+                threadVm.pagingKey = it
+                Diag.log("thread", "翻页加载 " + keyNow + " -> " + it)
+            }
+        } else null
         begin(url)
         fetcher.fetch(url) { r ->
             runOnUiThread {
+              try {
                 editPage(url) { it.copy(loading = false) }
                 r.onSuccess { html ->
                     lastHtml = html
@@ -2890,6 +2933,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }.onFailure { fail(url, "解析失败：" + (it.message ?: it.javaClass.simpleName)) }
                 }.onFailure { fail(url, it.message ?: "加载失败") }
+              } finally {
+                if (pagingKey != null && threadVm.pagingKey == pagingKey) threadVm.pagingKey = null
+              }
             }
         }
     }
@@ -2982,6 +3028,7 @@ class MainActivity : ComponentActivity() {
         blurBg = prefs.getBoolean("blurBg", true)
         highContrast = prefs.getBoolean("highContrast", true)
         fontScale = prefs.getFloat("fontScale", 1f)
+        navIconOnly = prefs.getBoolean("navIconOnly", false)
         cacheMb = prefs.getInt("cacheMb", cacheMb)
         cache.limitMb = cacheMb
         searchHistory = prefs.getString("searchHistory", "").orEmpty()
@@ -3007,10 +3054,43 @@ class MainActivity : ComponentActivity() {
     private fun ensureMyProfile(force: Boolean = false) {
         val uid = currentAccountId
         if (!loggedIn || !Accounts.isValidUid(uid)) return
+        val tab = profileVm.selfTab
+        if (!force) {
+            val autoDone = profileVm.selfAutoRefreshedUid == uid
+            if (!autoDone && tab <= 1) {
+                // 冷启动初次进入「我」：落在收藏/浏览记录时不联网刷新，只铺本地快照；
+                // 等初次进入主题/日志/相册再触发一次自动刷新。
+                showMyProfileSnapshotOnly(uid!!, loginName ?: "我")
+                return
+            }
+            if (!autoDone) profileVm.selfAutoRefreshedUid = uid
+        } else {
+            profileVm.selfAutoRefreshedUid = uid
+        }
         loadProfile(uid!!, loginName ?: "我", force)
     }
 
+    /** 「我」页只展示本地快照、不发网络请求，等待用户进入主题/日志/相册时再自动刷新。 */
+    private fun showMyProfileSnapshotOnly(uid: String, name: String) {
+        if (profileVm.uid == uid && (
+                profileVm.overview != null || profileVm.threads != null ||
+                    profileVm.blogs.isNotEmpty() || profileVm.albums.isNotEmpty()
+                )
+        ) return
+        if (profileVm.uid.isNotBlank() && profileVm.uid != uid) {
+            saveProfileSnapshot(profileVm.uid)
+            resetProfileData()
+        }
+        profileVm.uid = uid
+        profileVm.displayName = name
+        applyProfileSnapshot(uid)
+        // 不设置 loading/refreshing，避免收藏/浏览记录 tab 被拉进刷新流程。
+        profileVm.loading = false
+        profileVm.refreshing = false
+    }
+
     private fun resetProfileData() {
+        profileVm.networkLoaded = false
         profileVm.overview = null
         profileVm.threads = null
         profileVm.blogs = emptyList()
@@ -3064,8 +3144,11 @@ class MainActivity : ComponentActivity() {
     /** 并行拉个人主页概览、主题、日志、相册；刷新时保留旧内容直到新数据回来。 */
     private fun loadProfile(uid: String, name: String, force: Boolean = false) {
         if (!Accounts.isValidUid(uid)) return
-        if (!force && profileVm.uid == uid && (profileVm.loading || profileVm.overview != null)) {
+        if (!force && profileVm.uid == uid &&
+            (profileVm.loading || (profileVm.networkLoaded && profileVm.overview != null))
+        ) {
             // 同一用户且已有数据，不重复请求；切到「我」时若已有旧数据也不重拉。
+            // 仅铺了本地快照（networkLoaded=false）不算已刷新，进入主题/日志/相册后仍会补一次。
             return
         }
         val gen = ++profileVm.gen
@@ -3081,6 +3164,7 @@ class MainActivity : ComponentActivity() {
         }
         val hasContent = profileVm.overview != null || profileVm.threads != null ||
             profileVm.blogs.isNotEmpty() || profileVm.albums.isNotEmpty()
+        profileVm.networkLoaded = true
         profileVm.refreshing = hasContent
         profileVm.loading = true
         profileVm.error = null
@@ -3543,6 +3627,8 @@ class MainActivity : ComponentActivity() {
     /** 列表里点某张预览图时，把同一篇帖子的预览图作为查看器图集，支持左右滑。 */
     private fun previewImagesFor(url: String): List<String> {
         if (routes.top is AppRoute.Thread) return emptyList()
+        // 优先使用当前列表里登记的图集：覆盖关注/发现/个人主页/收藏/浏览记录/搜索结果/相册等全部入口。
+        PreviewGallery.groupFor(url).takeIf { it.isNotEmpty() }?.let { return it }
         val pages = listOfNotNull(forumPage, animePage, gamePage)
         for (page in pages) {
             val hit = page.threads.firstOrNull { t -> t.thumbs.any { it == url } } ?: continue
@@ -4871,6 +4957,7 @@ class MainActivity : ComponentActivity() {
     private fun applyThumb(t: ThreadItem, imgs: List<String>) {
         if (imgs.isEmpty()) return
         ThumbStore.put(t.tid, imgs)
+        LocalSearchStore.patchThumb(t.tid, imgs)
         val pv = profileVm.threads
         if (pv != null && pv.threads.any { it.tid == t.tid && it.thumbs != imgs }) {
             profileVm.threads = pv.copy(threads = pv.threads.map { item ->

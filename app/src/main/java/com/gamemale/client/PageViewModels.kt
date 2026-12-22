@@ -138,6 +138,10 @@ class ThreadViewModel : ViewModel() {
     var openThreadTid by mutableStateOf<String?>(null)
 
     var loadedThreadUrl: String? = null
+    /** 当前等待的新页码 key；翻页期间在旧页上给出 COUI 加载弹窗，响应回来后按 key 清理。 */
+    var pagingKey by mutableStateOf<String?>(null)
+    /** 手动刷新正文的加载令牌，避免旧请求清掉新请求的加载提示。 */
+    var refreshKey by mutableStateOf<String?>(null)
     var rateFormDef: FormDef? = null
     var rateReasonName: String? = null
     var rateSourceHtml: String? = null
@@ -309,6 +313,8 @@ class SettingsViewModel : ViewModel() {
     var highContrast by mutableStateOf(true)
     /** 磨砂采样开关。关闭后退回半透明纯色。 */
     var blurBg by mutableStateOf(true)
+    /** 底栏纯图标模式：隐藏标签，仅保留 26.dp 图标与无障碍标题。 */
+    var navIconOnly by mutableStateOf(false)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)
     var cacheCount by mutableStateOf(0)
@@ -371,6 +377,10 @@ class ProfileViewModel : ViewModel() {
     var blogs by mutableStateOf<List<ProfileBlog>>(emptyList())
     var albums by mutableStateOf<List<ProfileAlbum>>(emptyList())
     var loading by mutableStateOf(false)
+    /** 本次进程是否已真正联网加载过当前个人主页，区分「只铺了本地快照」。 */
+    var networkLoaded by mutableStateOf(false)
+    /** 「我」页本次冷启动已为哪个账号触发过首次自动刷新。 */
+    var selfAutoRefreshedUid: String? = null
     /** 已有个人主页内容时的下拉刷新状态，和首次加载区分开。 */
     var refreshing by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)

@@ -1,5 +1,8 @@
 package com.gamemale.client
 
+import android.net.Uri
+import java.io.File
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
@@ -292,7 +295,6 @@ import com.itos.coui.dialog.CouiDialogAction
 import com.itos.coui.dialog.CouiDialogActionColors
 import com.itos.coui.dialog.CouiDialogActionStyle
 import com.itos.coui.dialog.CouiDialogDefaults
-import com.itos.coui.dialog.LoadingDialog
 import com.itos.coui.floatingactionbutton.Fab as CouiFab
 import com.itos.coui.menu.CouiMenuItem
 import com.itos.coui.menu.Menu as CouiMenu
@@ -2089,6 +2091,8 @@ fun AppUi(
                         items = items,
                         selectedIndex = rootPager.currentPage.coerceIn(0, ROOT_TAB_COUNT - 1),
                         unselectedColor = colors.onSurface.copy(alpha = 0.52f),
+                        hapticFeedbackEnabled = true,
+                        showLabels = !overlay.navIconOnly,
                         rightAction = CouiNavigationBarAction(
                             icon = CouiIcons.Outlined.Search,
                             contentDescription = "搜索",
@@ -2155,12 +2159,14 @@ fun AppUi(
                                         if (idx != rootPager.settledPage) switchTab(idx)
                                     },
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Top
+                                verticalArrangement = if (overlay.navIconOnly) Arrangement.Center else Arrangement.Top
                             ) {
-                                Spacer(Modifier.height(4.dp))
-                                IconImg(if (active) activeIcon else idleIcon, 24.dp, tint)
-                                Spacer(Modifier.height(2.dp))
-                                Txt(label, size = 10.sp, weight = FontWeight.Medium, color = tint, maxLines = 1)
+                                if (!overlay.navIconOnly) Spacer(Modifier.height(4.dp))
+                                IconImg(if (active) activeIcon else idleIcon, if (overlay.navIconOnly) 26.dp else 24.dp, tint)
+                                if (!overlay.navIconOnly) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Txt(label, size = 10.sp, weight = FontWeight.Medium, color = tint, maxLines = 1)
+                                }
                             }
                         }
                     }
@@ -2574,12 +2580,14 @@ fun AppUi(
                                                     onDeleteHistory = onDeleteHistory,
                                                     onHistorySelectionCount = onHistorySelectionCount,
                                                     onHistorySelecting = onHistorySelecting,
+                                                    onEnsureLoaded = overlay.profile.onEnsureMyProfile,
                                                     exitSignal = historyExitSignal,
                                                     selectAllSignal = selectAllSignal,
                                                     clearSelectionSignal = clearSelectionSignal,
                                                     blockedWords = blockedWords,
                                                     watchWords = watchWords,
-                                                    blurBg = blurBg
+                                                    blurBg = blurBg,
+                                                    pageBackdrop = chromeBackdrop
                                                 )
                                             }
                                         }
@@ -2822,7 +2830,8 @@ fun AppUi(
                                         onOpenBlog = overlay.profile.onOpenBlog,
                                         onThumbNeeded = onThumbNeeded,
                                         bottomPad = 32.dp,
-                                        readTids = readTids
+                                        readTids = readTids,
+                                        pageBackdrop = chromeBackdrop
                                     )
                                 }
                             }
@@ -2866,6 +2875,8 @@ fun AppUi(
                                     onSetBlurBg = onSetBlurBg,
                                     highContrast = highContrast,
                                     onSetHighContrast = onSetHighContrast,
+                                    navIconOnly = overlay.navIconOnly,
+                                    onSetNavIconOnly = overlay.onSetNavIconOnly,
                                     autoSignEnabled = autoSignEnabled,
                                     autoAwardEnabled = autoAwardEnabled,
                                     autoSpaceEnabled = autoSpaceEnabled,
@@ -3021,12 +3032,18 @@ fun AppUi(
                             color = colors.onSurface
                         )
                     }
-                    Txt(
-                        "正在自动验证，请稍候。",
+                    Row(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
-                        size = 12.sp,
-                        color = colors.onSurfaceVariant
-                    )
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MiniSpinner(14.dp, colors.accent)
+                        Spacer(Modifier.width(8.dp))
+                        Txt(
+                            "正在自动验证，请稍候。",
+                            size = 12.sp,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
                     AndroidView(
                         factory = {
                             val wrapper = android.widget.FrameLayout(it)
@@ -3083,7 +3100,12 @@ fun AppUi(
         // 隐藏的取数 WebView（1dp，不渲染任何可见内容）
         AndroidView(factory = { host }, modifier = Modifier.size(1.dp))
 
-        if (busy && !rateOpen && !replyOpen) CouiLoadingDialog("处理中…", chromeBackdrop)
+        val globalLoadingMessage = when {
+            busy && !rateOpen && !replyOpen -> "处理中…"
+            !rateOpen && !replyOpen -> overlay.threadLoadingMessage
+            else -> null
+        }
+        if (globalLoadingMessage != null) CouiLoadingDialog(globalLoadingMessage, chromeBackdrop)
 
         if (searchOpen && !inHistorySelection) {
             // 遮罩由 SearchDialog 自己负责淡入淡出；这里再垫一层实色会把它压住，
@@ -5400,10 +5422,19 @@ private fun HistoryView(
     bottomPad: Dp = 110.dp,
     active: Boolean = true,
     showCount: Boolean = true,
-    headerNote: String? = null
+    headerNote: String? = null,
+    onImage: (String) -> Unit = {},
+    onThumbNeeded: (ThreadItem) -> Unit = {},
 ) {
     val colors = CouiTheme.colorScheme
     val shown = if (applyBlocked) history.filter { e -> !ContentPrefs.hit(e.title, blocked) } else history
+    // 收藏/浏览记录里原本没有预览图的帖子也要自动补首图；补图在后台完成后用 ThumbStore 回调刷新。
+    var thumbRev by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        val listener: () -> Unit = { thumbRev++ }
+        ThumbStore.addListener(listener)
+        onDispose { ThumbStore.removeListener(listener) }
+    }
     // 选择模式：长按进入，点按切换选中；顶栏显示已选数量
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<Long>()) }
@@ -5529,8 +5560,20 @@ private fun HistoryView(
             }
             items(shown, key = { it.tid }) { e ->
                 // 预览图优先用本地字节（ImageStore），没有本地文件才退回地址，由 Coil 读它自己的磁盘缓存
-                val thumbs = remember(e.tid) {
-                    ThumbStore.get(e.tid.toString()).take(3).map { url -> ImageStore.local(url) ?: url }
+                val rawThumbs = remember(e.tid, thumbRev) { ThumbStore.get(e.tid.toString()).take(3) }
+                val thumbs = remember(e.tid, thumbRev) {
+                    rawThumbs.map { url -> ImageStore.local(url) ?: url }
+                }
+                LaunchedEffect(e.tid, rawThumbs.isEmpty()) {
+                    if (rawThumbs.isEmpty()) {
+                        onThumbNeeded(
+                            ThreadItem(
+                                tid = e.tid.toString(), title = e.title, url = e.url,
+                                typeName = null, author = "", date = "", replies = "", views = "",
+                                sticky = false
+                            )
+                        )
+                    }
                 }
                 val picked = e.tid in selected
                 Box(
@@ -5570,7 +5613,7 @@ private fun HistoryView(
                             Txt(historyTime(e.ts), size = 12.sp, color = colors.onSurfaceVariant)
                             if (thumbs.isNotEmpty()) {
                                 Spacer(Modifier.height(8.dp))
-                                ThumbsGrid(thumbs)
+                                ThumbsGrid(thumbs, onImage)
                             }
                         }
                     }
@@ -7380,9 +7423,22 @@ private fun ListPullIndicator(
 
 @Composable
 private fun ThumbsGrid(thumbs: List<Any>, onImage: ((String) -> Unit)? = null, dim: Boolean = false) {
+    // 点击图集统一使用「远程 URL 或 file://」字符串；本地 File 也要能点开大图并在查看器里横划。
+    val keys = remember(thumbs) {
+        thumbs.map { u ->
+            when (u) {
+                is String -> u
+                is File -> Uri.fromFile(u).toString()
+                else -> u.toString()
+            }
+        }
+    }
+    SideEffect { if (onImage != null) PreviewGallery.register(keys) }
     val items9 = thumbs.take(9)
     val shape = RoundedCornerShape(10.dp)
     val dimMod = Modifier.graphicsLayer { alpha = if (dim) 0.62f else 1f }
+    fun clickAt(index: Int): (() -> Unit)? =
+        onImage?.let { open -> { open(keys.getOrElse(index) { "" }) } }
     when {
         items9.size == 1 -> NetImage(
             url = items9[0],
@@ -7391,11 +7447,11 @@ private fun ThumbsGrid(thumbs: List<Any>, onImage: ((String) -> Unit)? = null, d
                 .height(180.dp)
                 .then(dimMod)
                 .clip(shape),
-            onClick = (items9[0] as? String)?.let { u -> { onImage?.invoke(u) } },
+            onClick = clickAt(0),
             crop = true
         )
         items9.size <= 3 -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items9.forEach { u ->
+            items9.forEachIndexed { i, u ->
                 NetImage(
                     url = u,
                     modifier = Modifier
@@ -7403,15 +7459,15 @@ private fun ThumbsGrid(thumbs: List<Any>, onImage: ((String) -> Unit)? = null, d
                         .height(104.dp)
                         .then(dimMod)
                         .clip(shape),
-                    onClick = (u as? String)?.let { s0 -> { onImage?.invoke(s0) } },
+                    onClick = clickAt(i),
                     crop = true
                 )
             }
         }
         else -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items9.chunked(3).forEach { row ->
+            items9.chunked(3).forEachIndexed { rowIdx, row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    row.forEach { u ->
+                    row.forEachIndexed { colIdx, u ->
                         NetImage(
                             url = u,
                             modifier = Modifier
@@ -7419,7 +7475,7 @@ private fun ThumbsGrid(thumbs: List<Any>, onImage: ((String) -> Unit)? = null, d
                                 .height(96.dp)
                                 .then(dimMod)
                                 .clip(shape),
-                            onClick = (u as? String)?.let { s0 -> { onImage?.invoke(s0) } },
+                            onClick = clickAt(rowIdx * 3 + colIdx),
                             crop = true
                         )
                     }
@@ -9138,7 +9194,7 @@ private fun ZoomableImage(
         Modifier.fillMaxSize().clipToBounds().onSizeChanged { box = it },
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
+        SubcomposeAsyncImage(
             model = ImageStore.local(url) ?: url,
             contentDescription = null,
             contentScale = ContentScale.Fit,
@@ -9146,6 +9202,16 @@ private fun ZoomableImage(
                 val d = st2.result.drawable
                 if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
                     ratio = d.intrinsicWidth.toFloat() / d.intrinsicHeight.toFloat()
+                }
+            },
+            loading = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    MiniSpinner(32.dp, Color.White)
+                }
+            },
+            error = {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    IconImg(CouiIcons.Outlined.Photo, 40.dp, Color.White.copy(alpha = 0.55f))
                 }
             },
             modifier = Modifier
@@ -9351,11 +9417,7 @@ private fun NetImage(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (retrying) {
-                        MiniSpinner(24.dp)
-                    } else {
-                        IconImg(CouiIcons.Outlined.Photo, 28.dp, colors.onSurfaceVariant)
-                    }
+                    MiniSpinner(24.dp)
                     Spacer(Modifier.height(6.dp))
                     Txt(
                         if (retrying) "正在重新加载…" else "图片加载中…",
@@ -9388,9 +9450,9 @@ private fun NetImage(
     )
 }
 
-/** 小号转圈（弹窗内用） */
+/** 小号转圈（图片/验证码等内联加载占位复用） */
 @Composable
-private fun MiniSpinner(size: Dp = 20.dp, color: Color = CouiTheme.colorScheme.accent) {
+internal fun MiniSpinner(size: Dp = 20.dp, color: Color = CouiTheme.colorScheme.accent) {
     val transition = rememberInfiniteTransition()
     val angle by transition.animateFloat(
         initialValue = 0f,
@@ -9536,25 +9598,6 @@ private fun ThreadPageSkeleton() {
     }
 }
 
-/** COUI 原生加载弹窗；保留窗口材质模糊，转圈与文字排版交给组件。 */
-@Composable
-private fun CouiLoadingDialog(
-    message: String,
-    backdrop: CouiBackdrop?,
-    onDismiss: (() -> Unit)? = null
-) {
-    val dark = CouiTheme.colorScheme.onSurface.luminance() > 0.5f
-    LoadingDialog(
-        visible = true,
-        message = message,
-        onDismissRequest = onDismiss,
-        dark = dark,
-        // 关掉磨砂时不申请模糊采样，直接给纯色面板
-        material = if (glassAllowed()) CouiDialogDefaults.material(dark) else null,
-        backdrop = backdrop
-    )
-}
-
 // ---------------- 搜索页 ----------------
 @Composable
 private fun SearchScreen(
@@ -9639,6 +9682,8 @@ private fun SettingsView(
     onSetBlurBg: (Boolean) -> Unit = {},
     highContrast: Boolean = true,
     onSetHighContrast: (Boolean) -> Unit = {},
+    navIconOnly: Boolean = false,
+    onSetNavIconOnly: (Boolean) -> Unit = {},
     autoSignEnabled: Boolean = false,
     autoAwardEnabled: Boolean = false,
     autoSpaceEnabled: Boolean = false,
@@ -9896,6 +9941,14 @@ private fun SettingsView(
                     selected = if (blurBg) 0 else 1,
                     desc = "模糊背景开销略高；卡顿时可切回纯色。"
                 ) { i -> onSetBlurBg(i == 0) }
+                itemSplit()
+                choiceItem(
+                    title = "底栏样式",
+                    value = if (navIconOnly) "纯图标" else "图标 + 文字",
+                    options = listOf("图标 + 文字", "纯图标"),
+                    selected = if (navIconOnly) 1 else 0,
+                    desc = "纯图标隐藏底栏文字，仅保留 26dp 图标，标题仍用于无障碍朗读。"
+                ) { i -> onSetNavIconOnly(i == 1) }
                 itemSplit()
                 choiceItem(
                     title = "深色模式",
@@ -10856,12 +10909,14 @@ private fun ProfileContent(
     onDeleteHistory: (List<Long>) -> Unit = {},
     onHistorySelectionCount: (Int) -> Unit = {},
     onHistorySelecting: (Boolean) -> Unit = {},
+    onEnsureLoaded: () -> Unit = {},
     exitSignal: Int = 0,
     selectAllSignal: Int = 0,
     clearSelectionSignal: Int = 0,
     blockedWords: List<String> = emptyList(),
     watchWords: List<String> = emptyList(),
     blurBg: Boolean = false,
+    pageBackdrop: CouiBackdrop? = null,
 ) {
     val vm = pvm ?: return
     val colors = CouiTheme.colorScheme
@@ -10877,10 +10932,11 @@ private fun ProfileContent(
         ?: ov?.level?.takeIf { it.isNotBlank() }.orEmpty()
     val threadCount = ov?.threadsCount?.takeIf { it.isNotBlank() }
         ?: vm.threads?.threads?.size?.toString() ?: "—"
+    val hasProfileData = vm.networkLoaded || ov != null || vm.blogs.isNotEmpty() || vm.albums.isNotEmpty()
     val blogCount = ov?.blogsCount?.takeIf { it.isNotBlank() }
-        ?: if (vm.blogs.isNotEmpty() || !vm.loading) vm.blogs.size.toString() else "—"
+        ?: if (hasProfileData) vm.blogs.size.toString() else "—"
     val albumCount = ov?.albumsCount?.takeIf { it.isNotBlank() }
-        ?: if (vm.albums.isNotEmpty() || !vm.loading) vm.albums.size.toString() else "—"
+        ?: if (hasProfileData) vm.albums.size.toString() else "—"
     val own = isMyPage
     val tabKeys = remember(own) {
         if (own) listOf("watch", "history", "threads", "blogs", "albums")
@@ -10904,8 +10960,10 @@ private fun ProfileContent(
         }
     }
     LaunchedEffect(pager.settledPage) {
-        if (own && pager.settledPage in tabKeys.indices && vm.selfTab != pager.settledPage) {
-            vm.selfTab = pager.settledPage
+        if (own && pager.settledPage in tabKeys.indices) {
+            if (vm.selfTab != pager.settledPage) vm.selfTab = pager.settledPage
+            // 收藏（0）和浏览记录（1）只展示本地数据；初次进入主题/日志/相册时再触发自动刷新。
+            if (pager.settledPage >= 2) onEnsureLoaded()
         }
     }
     // 导航胶囊单击「我」：按当前所在分段把对应内容列表滚回顶部。
@@ -10931,10 +10989,8 @@ private fun ProfileContent(
         }
     }
     if (ov == null && vm.threads == null && vm.loading) {
-        Box(
-            Modifier.fillMaxSize().padding(top = LocalBarInset.current),
-            contentAlignment = Alignment.Center
-        ) { Txt("正在加载个人主页…", size = 14.sp, color = colors.onSurfaceVariant) }
+        Box(Modifier.fillMaxSize().padding(top = LocalBarInset.current))
+        CouiLoadingDialog("正在加载个人主页…", pageBackdrop)
         return
     }
     if (ov == null && vm.threads == null && vm.error != null) {
@@ -11076,7 +11132,9 @@ private fun ProfileContent(
                         bottomPad = bottomPad,
                         active = pager.currentPage == tab,
                         showCount = false,
-                        headerNote = "暂仅支持本地收藏，不支持上传/拉取云端收藏内容，以免请求太过频繁触发论坛奇奇怪怪的风控"
+                        headerNote = "暂仅支持本地收藏，不支持上传/拉取云端收藏内容，以免请求太过频繁触发论坛奇奇怪怪的风控",
+                        onImage = onImage,
+                        onThumbNeeded = onThumbNeeded
                     )
                     "history" -> HistoryView(
                         historyEntries,
@@ -11102,7 +11160,9 @@ private fun ProfileContent(
                         topInset = 0.dp,
                         bottomPad = bottomPad,
                         active = pager.currentPage == tab,
-                        showCount = false
+                        showCount = false,
+                        onImage = onImage,
+                        onThumbNeeded = onThumbNeeded
                     )
                     "threads" -> ProfileThreadsPane(
                         threads = vm.threads?.threads.orEmpty(),
@@ -11137,6 +11197,7 @@ private fun ProfileContent(
     }
     val album = vm.albumOpen
     if (album != null) {
+        SideEffect { PreviewGallery.register(vm.albumPhotos) }
         CouiSheet(
             title = album.title.ifBlank { "相册" },
             onDismiss = onCloseAlbum,
@@ -11147,7 +11208,7 @@ private fun ProfileContent(
                     .verticalScroll(rememberScrollState())
             ) {
                 if (vm.albumLoading) {
-                    Txt("正在加载相册…", size = 13.sp, color = colors.onSurfaceVariant)
+                    Box(Modifier.fillMaxWidth().height(72.dp))
                 } else if (vm.albumPhotos.isEmpty()) {
                     Txt(
                         vm.albumNotice.ifBlank { "这个相册暂时没有可查看的图片" },
@@ -11176,6 +11237,17 @@ private fun ProfileContent(
             }
         }
     }
+    val tabKey = tabKeys.getOrNull(pager.currentPage)
+    val profileLoadingMessage = when {
+        vm.albumOpen != null && vm.albumLoading -> "正在加载相册…"
+        vm.albumOpen == null && tabKey == "threads" && vm.loading && vm.threads == null -> "正在加载主题…"
+        vm.albumOpen == null && tabKey == "blogs" && vm.loading &&
+            vm.blogs.isEmpty() && !vm.refreshing -> "正在加载日志…"
+        vm.albumOpen == null && tabKey == "albums" && vm.loading &&
+            vm.albums.isEmpty() && !vm.refreshing -> "正在加载相册…"
+        else -> null
+    }
+    if (profileLoadingMessage != null) CouiLoadingDialog(profileLoadingMessage, pageBackdrop)
 }
 
 private object AccountUid {
@@ -11208,9 +11280,7 @@ private fun ProfileThreadsPane(
     ) {
       if (loading) {
         item(key = "profile-thread-loading") {
-            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                Txt("加载主题中…", size = 13.sp, color = colors.onSurfaceVariant)
-            }
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) { }
         }
       } else if (shown.isEmpty()) {
         item(key = "profile-thread-empty") {
@@ -11307,9 +11377,7 @@ private fun ProfileBlogsPane(
     ) {
       if (loading) {
         item(key = "profile-blog-loading") {
-            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                Txt("加载日志中…", size = 13.sp, color = colors.onSurfaceVariant)
-            }
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) { }
         }
       } else if (shown.isEmpty()) {
         item(key = "profile-blog-empty") {
@@ -11369,9 +11437,7 @@ private fun ProfileAlbumsPane(
     ) {
       if (loading) {
         item(key = "profile-album-loading") {
-            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                Txt("加载相册中…", size = 13.sp, color = colors.onSurfaceVariant)
-            }
+            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) { }
         }
       } else if (shown.isEmpty()) {
         item(key = "profile-album-empty") {
