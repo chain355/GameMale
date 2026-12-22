@@ -12,7 +12,7 @@
 - **豆包** — 功能代码编写。
 - **[@orz12](https://github.com/orz12)** — 导航与底层阅读体验重构：首页 tab pager、独立页面叠层、4.11.0 迁移 Navigation 3 与页面转场、5.0.0 页面层级与背景模糊调整，以及移动端列表分页、搜索/帖子原地翻页等改进。特别感谢。
 
-当前版本：`7.12.2`（versionCode 221；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
+当前版本：`7.12.3`（versionCode 222；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
 
 ## 它是什么
 
@@ -154,6 +154,9 @@ apksigner sign --ks your.keystore --out Gamemale.apk aligned.apk
 ## 更新日志
 
 只记录对使用有感知的改动，细节见提交记录。
+
+**7.12.3（vc222）**
+- 修复冷启动闪退：折叠顶栏状态移入页面局部组合，避免 AppUi 组合 lambda 捕获参数超过 ART 255 上限触发 VerifyError
 
 **7.12.2（vc221）**
 - 关注、发现、「我」与设置页顶栏改用 COUI 原生 LargeTopAppBar，标题与顶部留白同步适配大标题高度

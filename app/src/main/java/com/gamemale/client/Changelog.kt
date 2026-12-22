@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.12.3",
+            fixes = listOf(
+                "修复冷启动闪退：四个大标题页的折叠顶栏状态改挂到页面局部组合，避免 AppUi 组合 lambda 捕获参数超过 ART 255 上限触发 VerifyError"
+            )
+        ),
+        Release(
             "7.12.2",
             changes = listOf(
                 "关注、发现、「我」与设置页顶栏改用 COUI 原生 LargeTopAppBar，标题尺寸与页面顶部留白同步适配大标题高度",

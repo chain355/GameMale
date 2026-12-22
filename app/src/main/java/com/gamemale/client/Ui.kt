@@ -1985,10 +1985,6 @@ fun AppUi(
             .background(colors.background)
     ) {
         val barH = WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + 56.dp
-        // 四个大标题页各自保留折叠状态：滚动时由 COUI LargeTopAppBar 原生收起为固定小标题。
-        val followLargeBar = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-        val exploreLargeBar = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-        val profileLargeBar = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         // 列表页让内容从顶栏下方穿过，顶栏才能采到模糊源
         CompositionLocalProvider(
             LocalBarInset provides barH,
@@ -2361,16 +2357,17 @@ fun AppUi(
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
                 val inPlace = nav.arrivalOf(page) == NavArrival.InPlace
                 val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting
-                // 设置页离开导航栈后连同列表位置一起销毁，折叠状态也随页面重新展开。
+                // 折叠状态放在每个页面自己的组合里，既按 tab 保留，也不会被 AppUi 超大组合 lambda 捕获后撑爆方法参数上限。
+                val homeLargeBars = if (page is AppRoute.Home) rememberLargeTopBarBehaviors() else null
                 val settingsLargeBar = if (page is AppRoute.Settings) {
                     CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
                 } else null
                 val largeBehavior = if (!largeTopBar) null else if (page is AppRoute.Settings) {
                     settingsLargeBar
                 } else when (rootPager.currentPage) {
-                    FOLLOW_TAB -> followLargeBar
-                    EXPLORE_TAB -> exploreLargeBar
-                    else -> profileLargeBar
+                    FOLLOW_TAB -> homeLargeBars?.follow
+                    EXPLORE_TAB -> homeLargeBars?.explore
+                    else -> homeLargeBars?.profile
                 }
                 val statusTop = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
                 val pageBarH = if (largeTopBar) statusTop + CouiTopAppBarDefaults.expandedHeight else barH
@@ -3895,6 +3892,20 @@ private fun menuIconFor(index: Int): ImageVector? = when (index) {
     11 -> CouiIcons.Filled.Favorite
     12 -> CouiIcons.Outlined.ListFilter
     else -> CouiIcons.Outlined.Setting
+}
+
+private class LargeTopBarBehaviors(
+    val follow: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior,
+    val explore: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior,
+    val profile: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior,
+)
+
+@Composable
+private fun rememberLargeTopBarBehaviors(): LargeTopBarBehaviors {
+    val follow = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val explore = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val profile = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    return remember(follow, explore, profile) { LargeTopBarBehaviors(follow, explore, profile) }
 }
 
 /**
