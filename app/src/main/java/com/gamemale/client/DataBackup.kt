@@ -39,7 +39,7 @@ object DataBackup {
 
     /** gm 偏好里属于用户数据/设置的键；账号态（wasLoggedIn/lastAvatar/账号表）、版本与安装标记不导出。 */
     val PREF_KEYS = listOf(
-        "themeMode", "blurBg", "highContrast", "fontScale", "navIconOnly", "largeTitleEnabled", "cacheMb", "searchHistory",
+        "themeMode", "blurBg", "highContrast", "fontScale", "navIconOnly", "cacheMb", "searchHistory",
         "autoSignEnabled", "autoAwardEnabled", "autoSpaceEnabled", "autoPokeEnabled",
         "autoStanceEnabled", "autoExchangeEnabled", "autoTaskPrefsInitialized",
         "dailyDoneDay", "dailyDone",
@@ -55,7 +55,7 @@ object DataBackup {
         "屏蔽词与特别关注词",
         "屏蔽用户名单",
         "搜索历史",
-        "外观与显示设置（主题、字体缩放、模糊材质、高对比度、大标题模式）",
+        "外观与显示设置（主题、字体缩放、模糊材质、高对比度）",
         "存储上限设置",
         "自动任务开关与今日完成状态",
         "每月回帖奖励账本（计数、已计主题、本月已领取）",

@@ -69,9 +69,6 @@ data class OverlayDeps(
     /** 底栏是否使用 COUI 17.0.2 的纯图标模式。 */
     val navIconOnly: Boolean = false,
     val onSetNavIconOnly: (Boolean) -> Unit = {},
-    /** 是否启用 COUI 原生 LargeTopAppBar；关闭时沿用 7.12.1 的紧凑顶栏。 */
-    val largeTitleEnabled: Boolean = false,
-    val onSetLargeTitleEnabled: (Boolean) -> Unit = {},
     /** 帖子翻页 / 手动刷新时覆盖在当前页上的 COUI 加载弹窗文案。 */
     val threadLoadingMessage: String? = null,
     val profile: ProfileDeps = ProfileDeps()
@@ -428,9 +425,6 @@ class MainActivity : ComponentActivity() {
     private var navIconOnly: Boolean
         get() = settingsVm.navIconOnly
         set(value) { settingsVm.navIconOnly = value }
-    private var largeTitleEnabled: Boolean
-        get() = settingsVm.largeTitleEnabled
-        set(value) { settingsVm.largeTitleEnabled = value }
     private var autoSignEnabled: Boolean
         get() = settingsVm.autoSignEnabled
         set(value) { settingsVm.autoSignEnabled = value }
@@ -604,7 +598,6 @@ class MainActivity : ComponentActivity() {
         }
         fontScale = prefs.getFloat("fontScale", 1f)
         navIconOnly = prefs.getBoolean("navIconOnly", false)
-        largeTitleEnabled = prefs.getBoolean("largeTitleEnabled", false)
         ImageStore.init(this)
         ThumbStore.init(this)
         UserLevelStore.init(this)
@@ -1192,11 +1185,6 @@ class MainActivity : ComponentActivity() {
         onSetNavIconOnly = {
             navIconOnly = it
             getSharedPreferences("gm", MODE_PRIVATE).edit().putBoolean("navIconOnly", it).commit()
-        },
-        largeTitleEnabled = largeTitleEnabled,
-        onSetLargeTitleEnabled = {
-            largeTitleEnabled = it
-            getSharedPreferences("gm", MODE_PRIVATE).edit().putBoolean("largeTitleEnabled", it).commit()
         },
         threadLoadingMessage = when {
             threadVm.pagingKey != null -> "正在加载回复…"
@@ -3085,7 +3073,6 @@ class MainActivity : ComponentActivity() {
         highContrast = prefs.getBoolean("highContrast", true)
         fontScale = prefs.getFloat("fontScale", 1f)
         navIconOnly = prefs.getBoolean("navIconOnly", false)
-        largeTitleEnabled = prefs.getBoolean("largeTitleEnabled", false)
         cacheMb = prefs.getInt("cacheMb", cacheMb)
         cache.limitMb = cacheMb
         searchHistory = prefs.getString("searchHistory", "").orEmpty()

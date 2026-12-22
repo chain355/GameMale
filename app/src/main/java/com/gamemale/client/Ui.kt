@@ -2364,8 +2364,7 @@ fun AppUi(
                 // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
                 val inPlace = nav.arrivalOf(page) == NavArrival.InPlace
-                val largeTopBar = overlay.largeTitleEnabled &&
-                    (page is AppRoute.Home || page is AppRoute.Settings) && !selecting
+                val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting
                 // 折叠状态放在每个页面自己的组合里，既按 tab 保留，也不会被 AppUi 超大组合 lambda 捕获后撑爆方法参数上限。
                 val homeLargeBars = if (page is AppRoute.Home) rememberLargeTopBarBehaviors() else null
                 val settingsLargeBar = if (page is AppRoute.Settings) {
@@ -2925,8 +2924,6 @@ fun AppUi(
                                     onSetHighContrast = onSetHighContrast,
                                     navIconOnly = overlay.navIconOnly,
                                     onSetNavIconOnly = overlay.onSetNavIconOnly,
-                                    largeTitleEnabled = overlay.largeTitleEnabled,
-                                    onSetLargeTitleEnabled = overlay.onSetLargeTitleEnabled,
                                     autoSignEnabled = autoSignEnabled,
                                     autoAwardEnabled = autoAwardEnabled,
                                     autoSpaceEnabled = autoSpaceEnabled,
@@ -4788,6 +4785,7 @@ private fun SettingsChoiceRow(
     value: String,
     open: Boolean,
     desc: String? = null,
+    icon: (@Composable () -> Unit)? = null,
     edgeTop: Boolean = false,
     edgeBottom: Boolean = false,
     onOpen: (androidx.compose.ui.geometry.Rect, com.itos.coui.menu.CouiMenuAnchor) -> Unit
@@ -4801,6 +4799,7 @@ private fun SettingsChoiceRow(
             .defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + if (edgeTop || edgeBottom) extra else 0.dp)
             .couiMenuAnchor(menuAnchor)
             .onGloballyPositioned { bounds = it.boundsInRoot() },
+        icon = icon,
         contentPadding = PaddingValues(
             start = CouiPageDefaults.rowPadding,
             top = CouiPageDefaults.contentPadding + if (edgeTop) extra else 0.dp,
@@ -9923,8 +9922,6 @@ private fun SettingsView(
     onSetHighContrast: (Boolean) -> Unit = {},
     navIconOnly: Boolean = false,
     onSetNavIconOnly: (Boolean) -> Unit = {},
-    largeTitleEnabled: Boolean = false,
-    onSetLargeTitleEnabled: (Boolean) -> Unit = {},
     autoSignEnabled: Boolean = false,
     autoAwardEnabled: Boolean = false,
     autoSpaceEnabled: Boolean = false,
@@ -9994,6 +9991,7 @@ private fun SettingsView(
         selected: Int,
         desc: String? = null,
         labelScales: List<Float>? = null,
+        icon: (@Composable () -> Unit)? = null,
         edgeTop: Boolean = false,
         edgeBottom: Boolean = false,
         onPick: (Int) -> Unit
@@ -10003,6 +10001,7 @@ private fun SettingsView(
             value = value,
             open = false,
             desc = desc,
+            icon = icon,
             edgeTop = edgeTop,
             edgeBottom = edgeBottom
         ) { anchor, couiAnchor ->
@@ -10025,34 +10024,31 @@ private fun SettingsView(
             }
         }
         item {
-            CouiGroup(colors = pageColors) {
-                SettingsItemRow(
-                    title = "关注管理",
-                    value = "${follows.count { it.kind != FollowStore.KIND_ALL }} 项",
-                    icon = { IconImg(CouiIcons.Filled.Favorite, 20.dp, pageColors.title) },
-                    onClick = { followSheet = true }
-                )
-            }
-        }
-        item {
             CouiGroup(
                 title = "内容偏好",
                 footer = "支持正则匹配标题；屏蔽词会隐藏帖子和收藏，屏蔽用户会隐藏其主题并折叠回复；关注词标题前加 ✨。",
                 colors = pageColors
             ) {
                 SettingsItemRow(
+                    title = "关注管理",
+                    value = "${follows.count { it.kind != FollowStore.KIND_ALL }} 项",
+                    icon = { IconImg(CouiIcons.Filled.Favorite, 20.dp, pageColors.title) },
+                    onClick = { followSheet = true },
+                    edgeTop = true
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
                     title = "屏蔽词/用户",
                     value = if (blockedWords.isEmpty() && blockedUsers.isEmpty()) "未设置"
                     else "${blockedWords.size} 词 · ${blockedUsers.size} 用户",
                     icon = { IconNoEntry(20.dp) },
-                    onClick = { onOpenContentPref(0) },
-                    edgeTop = true
+                    onClick = { onOpenContentPref(0) }
                 )
                 CouiDivider(color = pageColors.divider)
                 SettingsItemRow(
                     title = "特别关注",
                     value = if (watchWords.isEmpty()) "未设置" else "${watchWords.size} 个",
-                    icon = { IconImg(CouiIcons.Outlined.Album, 20.dp, pageColors.title) },
+                    icon = { IconImg(CouiIcons.Outlined.WandSpark, 20.dp, pageColors.title) },
                     onClick = { onOpenContentPref(1) },
                     edgeBottom = true
                 )
@@ -10085,6 +10081,7 @@ private fun SettingsView(
                     options = listOf("COUI 模糊背景", "经典纯色"),
                     selected = if (blurBg) 0 else 1,
                     desc = "模糊背景开销略高；卡顿时可切回纯色。",
+                    icon = { IconImg(CouiIcons.Outlined.Photo, 20.dp, pageColors.title) },
                     edgeTop = true
                 ) { i -> onSetBlurBg(i == 0) }
                 CouiDivider(color = pageColors.divider)
@@ -10093,22 +10090,16 @@ private fun SettingsView(
                     value = if (navIconOnly) "纯图标" else "图标 + 文字",
                     options = listOf("图标 + 文字", "纯图标"),
                     selected = if (navIconOnly) 1 else 0,
-                    desc = "纯图标隐藏底栏文字，仅保留 26dp 图标，标题仍用于无障碍朗读。"
+                    desc = "纯图标隐藏底栏文字，仅保留 26dp 图标，标题仍用于无障碍朗读。",
+                    icon = { IconImg(CouiIcons.Outlined.LayoutSpliced, 20.dp, pageColors.title) }
                 ) { i -> onSetNavIconOnly(i == 1) }
-                CouiDivider(color = pageColors.divider)
-                ToggleRow(
-                    title = "无极标题",
-                    desc = if (largeTitleEnabled) "使用 COUI 原生大标题顶栏，滚动时收起为小标题"
-                    else "沿用 7.12.1 的紧凑顶栏样式",
-                    checked = largeTitleEnabled,
-                    onCheckedChange = onSetLargeTitleEnabled
-                )
                 CouiDivider(color = pageColors.divider)
                 choiceItem(
                     title = "深色模式",
                     value = themeOptions[themeSelected],
                     options = themeOptions,
-                    selected = themeSelected
+                    selected = themeSelected,
+                    icon = { IconImg(CouiIcons.Filled.DarkLight, 20.dp, pageColors.title) }
                 ) { onSetThemeMode(it) }
                 // 浅色模式下没有对比度问题，开关只在深色/跟随系统时出现
                 if (themeMode != 2) {
@@ -10118,7 +10109,8 @@ private fun SettingsView(
                         desc = if (highContrast) "接近纯黑的强对比深色界面"
                         else "Material 深灰底色，降低屏幕明暗刺激",
                         checked = highContrast,
-                        onCheckedChange = onSetHighContrast
+                        onCheckedChange = onSetHighContrast,
+                        icon = { IconImg(CouiIcons.Filled.Sun, 20.dp, pageColors.title) }
                     )
                 }
                 CouiDivider(color = pageColors.divider)
@@ -10129,6 +10121,7 @@ private fun SettingsView(
                     selected = scaleSelected,
                     desc = "正文、标题和按钮会一起放大。",
                     labelScales = scales.map { it.first },
+                    icon = { IconFontSize(pageColors.title) },
                     edgeBottom = true
                 ) { i -> onSetFontScale(scales[i].first) }
             }
@@ -10156,7 +10149,7 @@ private fun SettingsView(
             ) {
                 SettingsItemRow(
                     title = "导出数据",
-                    icon = { IconImg(CouiIcons.Outlined.Album, 20.dp, pageColors.title) },
+                    icon = { IconImg(CouiIcons.Outlined.Share, 20.dp, pageColors.title) },
                     onClick = onExportData,
                     edgeTop = true
                 )
@@ -10164,7 +10157,7 @@ private fun SettingsView(
                 SettingsItemRow(
                     title = "导入数据",
                     summary = "从导出的备份 zip 恢复，会覆盖当前对应的数据",
-                    icon = { IconImg(CouiIcons.Filled.Favorite, 20.dp, pageColors.title) },
+                    icon = { IconImg(CouiIcons.Filled.CloudData, 20.dp, pageColors.title) },
                     onClick = { importAsk = true },
                     edgeBottom = true
                 )
@@ -10188,6 +10181,7 @@ private fun SettingsView(
                 SettingsItemRow(
                     title = "已用空间",
                     summary = usage,
+                    icon = { IconImg(CouiIcons.Filled.Grid, 20.dp, pageColors.title) },
                     showChevron = false,
                     edgeTop = true
                 )
@@ -10196,6 +10190,7 @@ private fun SettingsView(
                     title = "存储上限",
                     value = "${limits[selected]} MB",
                     open = false,
+                    icon = { IconImg(CouiIcons.Filled.SafeBox, 20.dp, pageColors.title) },
                     edgeBottom = true
                 ) { anchor, couiAnchor ->
                     onOpenMenu(
@@ -10217,7 +10212,8 @@ private fun SettingsView(
                 SettingsChoiceRow(
                     title = "导出诊断日志",
                     value = if (logExportDirName.isNotBlank()) "导出到" + logExportDirName else "选择导出目标",
-                    open = false
+                    open = false,
+                    icon = { IconImg(CouiIcons.Filled.ScanDocument, 20.dp, pageColors.title) }
                 ) { anchor, couiAnchor ->
                     val hasDir = logExportDirName.isNotBlank()
                     val items = if (hasDir) {
@@ -10246,25 +10242,23 @@ private fun SettingsView(
             }
         }
         item {
-            // 清理是不可逆动作，单独一张卡片并用警示色标出来。
+            // 清理是不可逆动作，用警示色次级按钮直接放在页面上，不再套卡片背景。
             val warnRed = Color(0xFFE5484D)
-            CouiGroup(colors = pageColors) {
-                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    CouiButton(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { clearAsk = true },
-                        backdrop = null,
-                        dark = CouiTheme.isDark,
-                        style = CouiButtonStyle.Secondary,
-                        themeTint = warnRed,
-                        colors = CouiButtonDefaults.secondaryColors(CouiTheme.isDark)
-                    ) {
-                        CouiText(
-                            text = "清除全部缓存",
-                            kind = CouiTextKind.Button,
-                            color = warnRed
-                        )
-                    }
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                CouiButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { clearAsk = true },
+                    backdrop = null,
+                    dark = CouiTheme.isDark,
+                    style = CouiButtonStyle.Secondary,
+                    themeTint = warnRed,
+                    colors = CouiButtonDefaults.secondaryColors(CouiTheme.isDark)
+                ) {
+                    CouiText(
+                        text = "清除全部缓存",
+                        kind = CouiTextKind.Button,
+                        color = warnRed
+                    )
                 }
             }
         }
@@ -10276,6 +10270,7 @@ private fun SettingsView(
             ) {
                 SettingsItemRow(
                     title = if (appVersion.isBlank()) "GameMale 客户端" else "GameMale 客户端 $appVersion",
+                    icon = { IconImg(CouiIcons.Filled.Info, 20.dp, pageColors.title) },
                     showChevron = false,
                     edgeTop = true
                 )
@@ -10283,11 +10278,13 @@ private fun SettingsView(
                 SettingsItemRow(
                     title = "项目发起人",
                     value = "chain355",
+                    icon = { IconImg(CouiIcons.Filled.UserCircle, 20.dp, pageColors.title) },
                     showChevron = false
                 )
                 CouiDivider(color = pageColors.divider)
                 SettingsItemRow(
                     title = "功能代码编写",
+                    icon = { IconImg(CouiIcons.Filled.Pen, 20.dp, pageColors.title) },
                     showChevron = false,
                     trailing = {
                         Row(
@@ -10560,6 +10557,7 @@ private fun ToggleRow(
     desc: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    icon: (@Composable () -> Unit)? = null,
     edgeTop: Boolean = false,
     edgeBottom: Boolean = false,
 ) {
@@ -10572,6 +10570,7 @@ private fun ToggleRow(
             .defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + if (edgeTop || edgeBottom) extra else 0.dp)
             .couiButtonFeedback(dark, source, true, list = true)
             .toggleable(checked, source, null, true, Role.Switch, onCheckedChange),
+        icon = icon,
         contentPadding = PaddingValues(
             start = CouiPageDefaults.rowPadding,
             top = CouiPageDefaults.contentPadding + if (edgeTop) extra else 0.dp,
@@ -12041,23 +12040,21 @@ private fun ContentPrefDialog(
 ) {
     val colors = CouiTheme.colorScheme
     val title = if (kind == 0) "屏蔽词/用户" else "特别关注"
-    val tip = if (kind == 0) {
-        "命中标题的帖子会从列表中隐藏；屏蔽用户会隐藏其主题并折叠回复；不区分大小写，支持正则"
-    } else {
-        "命中标题的帖子标题前会加 ✨；不区分大小写，支持正则"
-    }
     // 添加态不再单占一行副标题，说明并入输入框提示词，省掉一行高度。
-    val addPlaceholder = if (kind == 0) {
-        "一行一个关键词或正则，命中标题的帖子会从列表中隐藏；不区分大小写，支持批量粘贴"
-    } else {
+    val addPlaceholder = if (kind == 1) {
         "一行一个关键词或正则，命中标题的帖子标题前会加 ✨；不区分大小写，支持批量粘贴"
+    } else {
+        "一行一个关键词或正则，命中标题的帖子会从列表中隐藏；不区分大小写，支持批量粘贴"
     }
     var adding by remember { mutableStateOf(false) }
     var text by remember { mutableStateOf("") }
+    val pager = rememberPagerState(pageCount = { if (kind == 0) 2 else 1 })
+    val scope = rememberCoroutineScope()
+    val usersTab = kind == 0 && pager.currentPage == 1
     CouiSheet(
         title = title,
         onDismiss = onClose,
-        addAction = if (!adding) {
+        addAction = if (!adding && !usersTab) {
             { text = ""; adding = true }
         } else null
     ) {
@@ -12110,90 +12107,166 @@ private fun ContentPrefDialog(
                             }
                         }, primary = true, fillWidth = true, modifier = Modifier.weight(1f))
                     }
+                } else if (kind == 0) {
+                    Column(Modifier.fillMaxWidth()) {
+                        SegmentedControl(
+                            modifier = Modifier.fillMaxWidth(),
+                            labels = listOf("关键字", "用户"),
+                            selectedIndex = pager.currentPage.coerceIn(0, 1),
+                            onSelected = { target ->
+                                scope.launch { pager.animateScrollToPage(target.coerceIn(0, 1)) }
+                            },
+                            backdrop = null,
+                            dark = CouiTheme.isDark
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        val wordsHeight = 36f + if (items.isEmpty()) 46f else 54f * items.size
+                        val usersHeight = 54f + if (blockedUsers.isEmpty()) 46f else 58f * blockedUsers.size
+                        val pageHeight = (if (pager.currentPage == 0) wordsHeight else usersHeight)
+                            .coerceIn(140f, 380f).dp
+                        HorizontalPager(
+                            state = pager,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(pageHeight)
+                                .animateContentSize(animationSpec = androidx.compose.animation.core.tween(220)),
+                            beyondViewportPageCount = 1,
+                        ) { page ->
+                            if (page == 0) {
+                                PrefWordListPage(
+                                    items = items,
+                                    tip = "命中标题的帖子会从列表中隐藏；不区分大小写，支持正则",
+                                    emptyText = "还没有关键词或正则",
+                                    onDelete = onDelete,
+                                    modifier = Modifier.fillMaxSize(),
+                                    scrollable = true
+                                )
+                            } else {
+                                PrefUserListPage(
+                                    users = blockedUsers,
+                                    tip = "被屏蔽用户的主题会从列表中隐藏，其回复会折叠；可在帖子作者菜单中添加或取消屏蔽",
+                                    onUnblockUser = onUnblockUser,
+                                    modifier = Modifier.fillMaxSize(),
+                                    scrollable = true
+                                )
+                            }
+                        }
+                    }
                 } else {
-                    Txt(tip, size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
-                    if (items.isEmpty()) {
+                    PrefWordListPage(
+                        items = items,
+                        tip = "命中标题的帖子标题前会加 ✨；不区分大小写，支持正则",
+                        emptyText = "还没有关键词或正则",
+                        onDelete = onDelete
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 内容偏好面板的关键词列表页；屏蔽词管理里与用户页组成可横划切换的分页。 */
+@Composable
+private fun PrefWordListPage(
+    items: List<String>,
+    tip: String,
+    emptyText: String,
+    onDelete: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    scrollable: Boolean = false,
+) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth().then(
+            if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        )
+    ) {
+        Txt(tip, size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+        if (items.isEmpty()) {
+            Txt(
+                emptyText,
+                modifier = Modifier.padding(vertical = 10.dp),
+                size = 13.sp,
+                color = colors.onSurfaceVariant
+            )
+        } else {
+            items.forEach { w ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Txt(w, size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable { onDelete(w) },
+                        contentAlignment = Alignment.Center
+                    ) { IconTrash() }
+                }
+            }
+        }
+    }
+}
+
+/** 内容偏好面板的屏蔽用户列表页。 */
+@Composable
+private fun PrefUserListPage(
+    users: List<BlockedUser>,
+    tip: String,
+    onUnblockUser: (String, String) -> Unit,
+    modifier: Modifier = Modifier,
+    scrollable: Boolean = false,
+) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth().then(
+            if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        )
+    ) {
+        Txt(tip, size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+        if (users.isEmpty()) {
+            Txt(
+                "还没有屏蔽用户",
+                modifier = Modifier.padding(vertical = 10.dp),
+                size = 13.sp,
+                color = colors.onSurfaceVariant
+            )
+        } else {
+            users.forEach { user ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
                         Txt(
-                            "还没有关键词或正则",
-                            modifier = Modifier.padding(horizontal = 0.dp, vertical = 6.dp),
-                            size = 13.sp,
-                            color = colors.onSurfaceVariant
+                            user.name.ifBlank { "用户 " + user.uid },
+                            size = 14.sp,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    } else {
-                        Column(Modifier.fillMaxWidth()) {
-                            items.forEach { w ->
-                                Row(
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 0.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Txt(w, size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                                    Box(
-                                        Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .clickable { onDelete(w) },
-                                        contentAlignment = Alignment.Center
-                                    ) { IconTrash() }
-                                }
-                            }
-                        }
-                    }
-                    if (kind == 0) {
-                        Spacer(Modifier.height(8.dp))
-                        Txt(
-                            "已屏蔽用户",
-                            size = 12.sp,
-                            weight = FontWeight.SemiBold,
-                            color = colors.onSurfaceVariant
-                        )
-                        if (blockedUsers.isEmpty()) {
+                        if (user.name.isNotBlank() && user.uid.isNotBlank()) {
                             Txt(
-                                "还没有屏蔽用户",
-                                modifier = Modifier.padding(horizontal = 0.dp, vertical = 6.dp),
-                                size = 13.sp,
-                                color = colors.onSurfaceVariant
+                                "UID：" + user.uid,
+                                size = 11.sp,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                        } else {
-                            Column(Modifier.fillMaxWidth()) {
-                                blockedUsers.forEach { user ->
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 0.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(Modifier.weight(1f)) {
-                                            Txt(
-                                                user.name.ifBlank { "用户 " + user.uid },
-                                                size = 14.sp,
-                                                color = colors.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (user.name.isNotBlank() && user.uid.isNotBlank()) {
-                                                Txt(
-                                                    "UID：" + user.uid,
-                                                    size = 11.sp,
-                                                    color = colors.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                        Box(
-                                            Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .clickable { onUnblockUser(user.uid, user.name) },
-                                            contentAlignment = Alignment.Center
-                                        ) { IconTrash() }
-                                    }
-                                }
-                            }
                         }
                     }
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable { onUnblockUser(user.uid, user.name) },
+                        contentAlignment = Alignment.Center
+                    ) { IconTrash() }
                 }
             }
         }
@@ -12549,27 +12622,19 @@ private fun IconCopy() {
     }
 }
 
-/** 垃圾桶图标（COUI 图标集里没有删除） */
+/** 字体大小图标：COUI 图标集没有字号图标，用大小两个字母表示。 */
+@Composable
+private fun IconFontSize(tint: Color) {
+    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        Txt("Aa", size = 13.sp, weight = FontWeight.Bold, color = tint, maxLines = 1)
+    }
+}
+
+/** 删除图标统一用 COUI 原生 Delete，关注管理、屏蔽词/用户与账号管理保持一致。 */
 @Composable
 private fun IconTrash(tint: Color? = null) {
     val c = tint ?: CouiTheme.colorScheme.onSurfaceVariant
-    Canvas(Modifier.size(24.dp)) {
-        val sw = 1.6.dp.toPx()
-        val w = size.width
-        val h = size.height
-        // 桶盖
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.26f), androidx.compose.ui.geometry.Offset(w * 0.86f, h * 0.26f), sw)
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.38f, h * 0.26f), androidx.compose.ui.geometry.Offset(w * 0.38f, h * 0.14f), sw)
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.62f, h * 0.26f), androidx.compose.ui.geometry.Offset(w * 0.62f, h * 0.14f), sw)
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.38f, h * 0.14f), androidx.compose.ui.geometry.Offset(w * 0.62f, h * 0.14f), sw)
-        // 桶身
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.22f, h * 0.26f), androidx.compose.ui.geometry.Offset(w * 0.28f, h * 0.90f), sw)
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.78f, h * 0.26f), androidx.compose.ui.geometry.Offset(w * 0.72f, h * 0.90f), sw)
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.28f, h * 0.90f), androidx.compose.ui.geometry.Offset(w * 0.72f, h * 0.90f), sw)
-        // 两条竖纹
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.42f, h * 0.42f), androidx.compose.ui.geometry.Offset(w * 0.44f, h * 0.78f), sw * 0.8f)
-        drawLine(c, androidx.compose.ui.geometry.Offset(w * 0.58f, h * 0.42f), androidx.compose.ui.geometry.Offset(w * 0.56f, h * 0.78f), sw * 0.8f)
-    }
+    IconImg(CouiIcons.Outlined.Delete, 20.dp, c)
 }
 
 /**
@@ -12827,7 +12892,7 @@ private fun FollowManageList(
                         .clickable { onRemove(entry.key) },
                     contentAlignment = Alignment.Center
                 ) {
-                    IconImg(TrashVector, 16.dp, Color(0xFFE5484D))
+                    IconTrash()
                 }
             }
         }
