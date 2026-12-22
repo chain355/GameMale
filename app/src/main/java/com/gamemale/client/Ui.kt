@@ -284,6 +284,7 @@ import com.itos.coui.button.CouiButtonDefaults
 import com.itos.coui.button.CouiButtonStyle
 import com.itos.coui.icon.Icon as CouiIcon
 import com.itos.coui.text.CouiTextKind
+import com.itos.coui.theme.LocalCouiTextStyle
 import com.itos.coui.text.Text as CouiText
 import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.chip.ChipTab
@@ -314,6 +315,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import com.itos.coui.search.rememberCouiSearchBarState
 import com.itos.coui.switch.Switch as CouiNativeSwitch
 import com.itos.coui.topappbar.TopAppBar as CouiTopAppBar
+import com.itos.coui.topappbar.LargeTopAppBar as CouiLargeTopAppBar
 import com.itos.coui.topappbar.TopAppBarSurface
 import com.itos.coui.topappbar.TopAppBarButton as CouiTopAppBarButton
 import com.itos.coui.topappbar.CouiTopAppBarDefaults
@@ -1983,6 +1985,10 @@ fun AppUi(
             .background(colors.background)
     ) {
         val barH = WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + 56.dp
+        // 四个大标题页各自保留折叠状态：滚动时由 COUI LargeTopAppBar 原生收起为固定小标题。
+        val followLargeBar = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+        val exploreLargeBar = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+        val profileLargeBar = CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         // 列表页让内容从顶栏下方穿过，顶栏才能采到模糊源
         CompositionLocalProvider(
             LocalBarInset provides barH,
@@ -2354,12 +2360,27 @@ fun AppUi(
                 // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
                 val inPlace = nav.arrivalOf(page) == NavArrival.InPlace
+                val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting
+                // 设置页离开导航栈后连同列表位置一起销毁，折叠状态也随页面重新展开。
+                val settingsLargeBar = if (page is AppRoute.Settings) {
+                    CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+                } else null
+                val largeBehavior = if (!largeTopBar) null else if (page is AppRoute.Settings) {
+                    settingsLargeBar
+                } else when (rootPager.currentPage) {
+                    FOLLOW_TAB -> followLargeBar
+                    EXPLORE_TAB -> exploreLargeBar
+                    else -> profileLargeBar
+                }
+                val statusTop = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
+                val pageBarH = if (largeTopBar) statusTop + CouiTopAppBarDefaults.expandedHeight else barH
                 DisposableEffect(page) {
                     onDispose {
                         NavMotion.gestureCommit = false
                         NavMotion.predictive = false
                     }
                 }
+                CompositionLocalProvider(LocalBarInset provides pageBarH) {
                 Box(
                     Modifier
                         .motionFrom(
@@ -2377,6 +2398,12 @@ fun AppUi(
                     Box(
                         Modifier
                             .fillMaxSize()
+                            .then(
+                                if (largeTopBar && largeBehavior != null)
+                                    Modifier.largeBarContentShift(largeBehavior)
+                                        .nestedScroll(largeBehavior.nestedScrollConnection)
+                                else Modifier
+                            )
                             .then(if (pageBlurOn) Modifier.capturePageBlur(pageBlur) else Modifier)
                     ) {
                         Box(Modifier.fillMaxSize().background(colors.background))
@@ -2410,10 +2437,13 @@ fun AppUi(
                         onDump = onDump,
                         title = title,
                         titleContent = if (page == AppRoute.Home && followTabActive && follows.size > 3) {
-                            { FollowSwitchButton(follows, followIndex, onFollowSelect) }
+                            { FollowSwitchButton(follows, followIndex, onFollowSelect, large = largeTopBar) }
                         } else {
                             null
                         },
+                        large = largeTopBar,
+                        fallbackBackdrop = contentBackdrop,
+                        largeScrollBehavior = largeBehavior,
                         canBack = page != AppRoute.Home,
                         dark = dark,
                         onSettings = onSettings,
@@ -2448,6 +2478,7 @@ fun AppUi(
                             }
                         )
                     }
+                }
                 }
             }
 
@@ -3866,6 +3897,24 @@ private fun menuIconFor(index: Int): ImageVector? = when (index) {
     else -> CouiIcons.Outlined.Setting
 }
 
+/**
+ * 大标题顶栏收起时，同步把内容视口上移相同高度，让列表贴着收起后的顶栏；
+ * 在布局阶段读取折叠进度，避免滚动时每帧重组整页。
+ */
+private fun Modifier.largeBarContentShift(
+    behavior: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior
+): Modifier = layout { measurable, constraints ->
+    if (!constraints.hasBoundedHeight) {
+        val p = measurable.measure(constraints)
+        layout(p.width, p.height) { p.placeRelative(0, 0) }
+    } else {
+        val range = (CouiTopAppBarDefaults.expandedHeight - CouiTopAppBarDefaults.collapsedHeight).roundToPx()
+        val shift = (range * behavior.state.collapsedFraction).roundToInt().coerceIn(0, range)
+        val p = measurable.measure(constraints.copy(minHeight = constraints.maxHeight + shift, maxHeight = constraints.maxHeight + shift))
+        layout(p.width, constraints.maxHeight) { p.placeRelative(0, -shift) }
+    }
+}
+
 @Composable
 private fun TopBar(
     title: String,
@@ -3899,7 +3948,10 @@ private fun TopBar(
     backdrop: CouiBackdrop? = null,
     menuAnchor: com.itos.coui.menu.CouiMenuAnchor? = null,
     showMenu: Boolean = false,
-    titleContent: (@Composable () -> Unit)? = null
+    titleContent: (@Composable () -> Unit)? = null,
+    large: Boolean = false,
+    fallbackBackdrop: CouiBackdrop? = null,
+    largeScrollBehavior: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior? = null
 ) {
     val colors = CouiTheme.colorScheme
     // 换页动画里旧页会带着自己的 titleContent 退场，但那时参数往往已经变成 null。
@@ -3939,6 +3991,78 @@ private fun TopBar(
     fun openMenu() {
         if (avatarInert) return
         if (menuAnchor != null) menuAnchor.open { onToggleMenu() } else onToggleMenu()
+    }
+
+    if (large && (backdrop != null || fallbackBackdrop != null)) {
+        val surfaceBackdrop = backdrop ?: fallbackBackdrop!!
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .zIndex(2f)
+                .then(if (backdrop == null) Modifier.background(colors.background) else Modifier)
+        ) {
+            CouiLargeTopAppBar(
+                backdrop = surfaceBackdrop,
+                dark = dark,
+                scrollBehavior = largeScrollBehavior,
+                colors = CouiTopAppBarDefaults.colors(dark = dark),
+                title = {
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = if (titleContent != null) "custom" else "text:" + title,
+                        transitionSpec = {
+                            androidx.compose.animation.fadeIn(
+                                androidx.compose.animation.core.tween(200)
+                            ) togetherWith androidx.compose.animation.fadeOut(
+                                androidx.compose.animation.core.tween(140)
+                            )
+                        },
+                        label = "large-topbar-title"
+                    ) { key ->
+                        if (key == "custom" && cachedTitleSlot.value != null) {
+                            cachedTitleSlot.value!!.invoke()
+                        } else {
+                            BasicText(
+                                title,
+                                modifier = Modifier.clickable { onDump() },
+                                style = LocalCouiTextStyle.current.copy(color = colors.onSurface),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                },
+                navigationIcon = {
+                    when {
+                        selectionMode -> CouiTopAppBarButton(onClick = onExitSelection) {
+                            IconImg(CouiIcons.Filled.Back, 20.dp, colors.onSurface)
+                        }
+                        canBack -> CouiTopAppBarButton(onClick = onBack) {
+                            IconImg(CouiIcons.Filled.Back, 20.dp, colors.onSurface)
+                        }
+                    }
+                },
+                actions = {
+                    if (selectionMode) {
+                        CouiTopAppBarButton(text = true, onClick = onSelectAll) {
+                            Txt(
+                                if (selectionAllSelected) "取消全选" else "全选",
+                                size = 13.sp,
+                                weight = FontWeight.Medium,
+                                color = colors.onSurface
+                            )
+                        }
+                    } else {
+                        CouiTopAppBarButton(
+                            modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
+                                .markSpot("settings"),
+                            onClick = { openMenu() },
+                            enabled = !avatarInert,
+                        ) { avatarContent() }
+                    }
+                }
+            )
+        }
+        return
     }
 
     if (backdrop != null && floatingChromeAllowed()) {
@@ -5868,6 +5992,7 @@ private fun FollowSwitchButton(
     follows: List<FollowStore.Entry>,
     followIndex: Int,
     onSelect: (Int) -> Unit,
+    large: Boolean = false,
 ) {
     val colors = CouiTheme.colorScheme
     var open by remember { mutableStateOf(false) }
@@ -5883,16 +6008,25 @@ private fun FollowSwitchButton(
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Txt(
-            current?.name ?: "关注",
-            size = 17.sp,
-            weight = FontWeight.SemiBold,
-            color = colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (large) {
+            BasicText(
+                current?.name ?: "关注",
+                style = LocalCouiTextStyle.current.copy(color = colors.onSurface),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            Txt(
+                current?.name ?: "关注",
+                size = 17.sp,
+                weight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Spacer(Modifier.width(4.dp))
-        IconImg(CouiIcons.Filled.Popup, 14.dp, colors.onSurfaceVariant)
+        IconImg(CouiIcons.Filled.Popup, if (large) 18.dp else 14.dp, colors.onSurfaceVariant)
     }
     CouiMenu(
         expanded = open,
@@ -9780,18 +9914,25 @@ private fun SettingsView(
     val colors = CouiTheme.colorScheme
     @Composable
     fun section(title: String? = null, content: @Composable () -> Unit) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.card)
-                .padding(14.dp)
-        ) {
+        Column(Modifier.fillMaxWidth()) {
             if (title != null) {
-                Txt(title, size = 13.sp, weight = FontWeight.SemiBold, color = colors.onSurfaceVariant)
-                Spacer(Modifier.height(10.dp))
+                Txt(
+                    title,
+                    size = 13.sp,
+                    weight = FontWeight.SemiBold,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 8.dp)
+                )
             }
-            content()
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.card)
+                    .padding(14.dp)
+            ) {
+                content()
+            }
         }
         Spacer(Modifier.height(10.dp))
     }

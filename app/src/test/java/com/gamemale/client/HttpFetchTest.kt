@@ -14,14 +14,18 @@ class HttpFetchTest {
     }
 
     @Test
-    fun cookieKeepsExistingTemplateChoice() {
+    fun cookieForcesDesktopTemplateAndDropsOldValues() {
         assertEquals(
             "a=1; mobile=no",
             mergeDesktopCookie("a=1; mobile=no")
         )
         assertEquals(
-            "a=1; mobile=yes",
+            "a=1; mobile=no",
             mergeDesktopCookie("a=1; mobile=yes")
+        )
+        assertEquals(
+            "a=1; b=2; mobile=no",
+            mergeDesktopCookie("a=1; mobile=2; b=2")
         )
     }
 
@@ -37,6 +41,10 @@ class HttpFetchTest {
         assertEquals(
             "https://www.gamemale.com/forum.php?mod=forumdisplay&fid=60&mobile=no",
             desktopFetchUrl("https://www.gamemale.com/forum.php?mod=forumdisplay&fid=60&mobile=yes")
+        )
+        assertEquals(
+            "https://www.gamemale.com/forum.php?mod=forumdisplay&fid=152&filter=typeid&typeid=737&orderby=dateline&mobile=no",
+            desktopFetchUrl("https://www.gamemale.com/forum.php?mod=forumdisplay&fid=152&filter=typeid&typeid=737&orderby=dateline&mobile=2")
         )
         assertEquals(
             "https://www.gamemale.com/thread-154068-1-1.html?mobile=no",

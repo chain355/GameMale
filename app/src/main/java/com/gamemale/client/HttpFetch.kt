@@ -8,23 +8,25 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 
-/** 给 Cookie 串补上电脑版模板标记（mobile=no），已有则原样返回。 */
+/** 给 Cookie 串强制钉上电脑版模板标记（mobile=no），旧会话里的 mobile=yes / mobile=2 一并覆盖。 */
 internal fun mergeDesktopCookie(raw: String?): String {
-    val base = raw.orEmpty().trim().trimEnd(';')
-    if (base.split(';').any { it.trim().startsWith("mobile=") }) return base
-    return if (base.isEmpty()) "mobile=no" else base + "; mobile=no"
+    val parts = raw.orEmpty().split(';')
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("mobile=") }
+    return (parts + "mobile=no").joinToString("; ")
 }
 
 /**
  * 直连取页时钉在电脑模板。
- * 电脑 UA 带 mobile=yes 会被站点转到 misc.php?mod=mobile，所以列表也改成 mobile=no。
+ * 电脑 UA 带 mobile=yes / 手机版链接里的 mobile=2 会被站点转到手机首页（只有 ~38KB），
+ * 所以任何 mobile 取值都统一改成 mobile=no，避免列表页被误判成不完整页面。
  */
 internal fun desktopFetchUrl(url: String): String {
     if (!url.contains("gamemale.com")) return url
-    val rewritten = url.replace("mobile=yes", "mobile=no")
-    if (rewritten.contains("mobile=")) return rewritten
-    val sep = if (rewritten.contains("?")) "&" else "?"
-    return rewritten + sep + "mobile=no"
+    val normalized = Regex("([?&])mobile=[^&#]*").replace(url) { m -> m.groupValues[1] + "mobile=no" }
+    if (normalized.contains("mobile=")) return normalized
+    val sep = if (normalized.contains("?")) "&" else "?"
+    return normalized + sep + "mobile=no"
 }
 
 /**
