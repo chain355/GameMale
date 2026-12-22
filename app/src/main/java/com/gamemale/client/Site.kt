@@ -240,6 +240,17 @@ data class ThreadAccessNotice(
         get() = message.contains("用户组") || message.contains("没有权限") || message.contains("无权")
 }
 
+/**
+ * 打开主题时被站点拦到版块页或提示页。
+ * 版块级（付费、密码、整版权限）会挡住同一版块后续预取；单帖阅读权限只挡住这一帖。
+ */
+data class BoardGateNotice(
+    val message: String,
+    val fid: String? = null,
+    val boardName: String? = null,
+    val boardLevel: Boolean = true,
+)
+
 data class FormDef(var action: String, val fields: MutableList<Pair<String, String>>) {
     fun set(name: String, value: String) {
         val i = fields.indexOfFirst { it.first == name }
@@ -430,6 +441,86 @@ object Site {
             .find(finalMsg)?.groupValues?.get(1)?.toIntOrNull()
         ThreadAccessNotice(finalMsg, perm, userGroup)
     }.getOrNull()
+
+    /**
+     * 预取/打开主题时，站点把请求转到版块页或提示页。
+     * 典型文案：「您需要支付 20 枚金币 才能进入此版块」、版块密码、用户组无权。
+     * 正常帖子页（有 #postlist）返回 null。
+     */
+    fun parseBoardGate(html: String, requestedTid: String? = null): BoardGateNotice? = runCatching {
+        if (html.contains("id=\"postlist\"") || html.contains("id='postlist'")) return null
+        if (isChallengeHtml(html)) return null
+        val doc = Jsoup.parse(html)
+        if (doc.selectFirst("#postlist") != null) return null
+        val fid = Regex("mod=forumdisplay(?:&amp;|&)fid=(\\d+)").find(html)?.groupValues?.get(1)
+            ?: Regex("forum-(\\d+)-\\d+").find(html)?.groupValues?.get(1)
+        val boardName = doc.title()
+            .substringBefore(" - ")
+            .substringBefore(" – ")
+            .trim()
+            .takeIf { it.isNotBlank() && !it.contains("提示") && it.length <= 20 }
+        val plain = doc.text()
+        val passwordForm = doc.selectFirst(
+            "input[name=pw], form[action*=pwverify], input[name=password][type=password]"
+        ) != null
+        val notice = parseThreadNotice(html)?.message
+        val box = doc.select("#messagetext, .alert_error, .alert_info, .boxmessage, .nfl .f_c")
+            .map { it.text().replace("[ 点击这里返回上一页 ]", "").trim() }
+            .firstOrNull { it.length in 2..200 }
+        val pay = Regex("(?:您需要支付|需要支付|支付)\\s*(\\d+)\\s*枚?\\s*(金币|金钱|威望)?[^。\\n]{0,24}")
+            .find(plain)?.value?.trim()
+        val passwordHint = listOf("请输入密码", "访问密码", "设置了密码", "本版块密码")
+            .firstOrNull { plain.contains(it) }
+            ?.let { "此版块需要输入密码才能进入" }
+        val message = listOf(notice, box, pay, passwordHint)
+            .mapNotNull { it?.trim()?.takeIf { text -> text.length in 2..200 } }
+            .firstOrNull { text ->
+                passwordForm ||
+                    text.contains("支付") || text.contains("金币") || text.contains("密码") ||
+                    text.contains("权限") || text.contains("用户组") || text.contains("无权") ||
+                    text.contains("没有权限") || text.contains("登录") || text.contains("购买")
+            }?.let { cleanGateMessage(it) }?.takeIf { it.length in 2..200 } ?: return null
+        val redirected = requestedTid != null &&
+            !html.contains("thread-$requestedTid") &&
+            !html.contains("tid=$requestedTid")
+        val boardLevel = passwordForm ||
+            message.contains("版块") || message.contains("本版") ||
+            message.contains("支付") || message.contains("密码") ||
+            (redirected && (html.contains("mod=forumdisplay") || html.contains("id=\"threadlist\"")))
+        BoardGateNotice(message, fid, boardName, boardLevel)
+    }.getOrNull()
+
+    /** 列表和详情只保留说明文字，确认支付、取消这类按钮留给点进帖子后再给。 */
+    fun cleanGateMessage(raw: String): String {
+        var text = raw
+        for (btn in listOf("确认支付", "立即支付", "取消", "提交", "确定")) {
+            text = text.replace(btn, " ")
+        }
+        return text.replace(Regex("\\s+"), " ").trim()
+            .ifBlank { raw.trim() }
+    }
+
+    /** 付费版块页上的支付表单。没有 paysubmit 时再按「确认支付」按钮找。 */
+    fun parseBoardPay(html: String): FormDef? {
+        parseFormByAction(html, "paysubmit")?.let { return it }
+        val doc = Jsoup.parse(unwrapCdata(html), SITE)
+        for (f in doc.select("form")) {
+            val label = f.text()
+            val hasPay = f.select("[name=paysubmit]").isNotEmpty() ||
+                label.contains("确认支付") || label.contains("支付")
+            if (hasPay) return buildForm(f, SITE)
+        }
+        return null
+    }
+
+    fun isChallengeHtml(html: String): Boolean =
+        html.contains("challenges.cloudflare.com") ||
+            html.contains("challenge-running") ||
+            html.contains("cf_chl_opt") ||
+            html.contains("cf-browser-verification") ||
+            html.contains("验证组件") ||
+            html.contains("Just a moment") ||
+            html.contains("Verifying you are human")
 
     /**
      * 购买页/购买返回页上站点给的提示语（权限不足、金币不足、不能购买自己附件等）。

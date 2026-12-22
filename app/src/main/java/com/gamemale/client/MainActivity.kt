@@ -527,6 +527,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ThreadHintStore.pay = { payBoardAccess() }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
 
@@ -763,6 +764,11 @@ class MainActivity : ComponentActivity() {
                     },
                     onClearCache = {
                         prefetchToken++
+                        gatedBoardNames.clear()
+                        gatedBoardFids.clear()
+                        gatedTids.clear()
+                        threadHints = emptyMap()
+                        boardPayHtml.clear()
                         fetcher.dropPending()
                         cache.clear()
                         threadCache.clear()
@@ -1200,7 +1206,6 @@ class MainActivity : ComponentActivity() {
         }
         return routes.activeId + " [" + pages + "]"
     }
-
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -1760,6 +1765,11 @@ class MainActivity : ComponentActivity() {
         if (statusOf(url).loading || statusOf(url).refreshing) return
         if (fresh) {
             prefetchToken++
+            gatedBoardNames.clear()
+            gatedBoardFids.clear()
+            gatedTids.clear()
+            threadHints = emptyMap()
+            boardPayHtml.clear()
             fetcher.dropPending()
         }
         begin(url)
@@ -2252,6 +2262,14 @@ class MainActivity : ComponentActivity() {
                         return@onFailure
                     }
                     val topThread = routes.top as? AppRoute.Thread
+                    if (topThread != null && sameTarget(topThread.url, url) &&
+                        (reason.contains("支付") || reason.contains("金币") ||
+                            reason.contains("密码") || reason.contains("转到了其他页面"))
+                    ) {
+                        retryCount = 0
+                        fail(url, Site.cleanGateMessage(reason))
+                        return@onFailure
+                    }
                     if (topThread != null && sameTarget(topThread.url, url) &&
                         (reason.contains("删除") || reason.contains("审核") ||
                             reason.contains("不存在") || reason.contains("不是目标帖子"))
@@ -4642,6 +4660,18 @@ class MainActivity : ComponentActivity() {
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private var prefetchToken = 0
+    /** 预取已经确认进不去的版块名 / fid。只作用于该版，不波及其他版块。 */
+    private val gatedBoardNames = mutableSetOf<String>()
+    private val gatedBoardFids = mutableSetOf<String>()
+    /** 单帖阅读权限不足。只跳过这一帖，不影响同版其他帖。 */
+    private val gatedTids = mutableSetOf<String>()
+    /** 列表卡片上、作者下方展示的拦截说明。键是 tid。 */
+    private var threadHints: Map<String, String>
+        get() = ThreadHintStore.hints
+        set(value) { ThreadHintStore.hints = value }
+    /** 付费版块页原文，点进帖子后用来提交支付。 */
+    private val boardPayHtml = HashMap<String, String>()
+    private var payingBoard = false
     private var loadedForumUrl: String?
         get() = forumVm.loadedForumUrl
         set(value) { forumVm.loadedForumUrl = value }
@@ -4776,6 +4806,10 @@ class MainActivity : ComponentActivity() {
     /** 单条帖子的预览图：本地有缓存就直接解析出来，不再联网 */
     fun ensureThumb(t: ThreadItem) {
         if (t.thumbs.isNotEmpty() || thumbPageUrl(t) == null) return
+        if (skipThumbFetch(t)) {
+            fillHintIfGated(t)
+            return
+        }
         val saved = ThumbStore.get(t.tid)
         if (saved.isNotEmpty()) {
             applyThumb(t, saved)
@@ -4821,50 +4855,60 @@ class MainActivity : ComponentActivity() {
 
     private fun fetchThumb(t: ThreadItem) {
         val pageUrl = thumbPageUrl(t) ?: return
+        if (skipThumbFetch(t)) {
+            drainThumbs()
+            return
+        }
         if (thumbQueue > 2) {
             if (thumbWait.none { it.tid == t.tid } && thumbWait.size < 24) thumbWait.add(t)
             return
         }
         thumbQueue++
-        fetcher.fetch(pageUrl) { r ->
-            runOnUiThread {
-                thumbQueue--
-                r.onSuccess { html ->
-                    val tid = Regex("thread-(\\d+)").find(pageUrl)?.groupValues?.get(1)
-                    // 内容必须属于这个 tid，否则说明拿到的是别的页面，直接丢弃
-                    if (tid == null || !html.contains("thread-$tid")) {
-                        drainThumbs()
-                        return@onSuccess
+        fetchThumbHtml(pageUrl) { r ->
+            thumbQueue--
+            r.onSuccess { html ->
+                val tid = Regex("thread-(\\d+)").find(pageUrl)?.groupValues?.get(1)
+                if (tid == null) {
+                    drainThumbs()
+                    return@onSuccess
+                }
+                if (handleThumbGate(t, html, tid)) {
+                    drainThumbs()
+                    return@onSuccess
+                }
+                // 内容必须属于这个 tid，否则说明拿到的是别的页面，直接丢弃
+                if (!html.contains("thread-$tid")) {
+                    drainThumbs()
+                    return@onSuccess
+                }
+                val needProfileLevel = t.authorUid.isNotBlank() &&
+                    t.authorUid == profileVm.uid &&
+                    profileVm.overview?.level.isNullOrBlank() &&
+                    UserLevelStore.get(t.authorUid).isBlank()
+                bgParse({
+                    val pair = Site.parseFirstImages(html, 3)
+                    val lv = if (needProfileLevel) {
+                        Site.parseThread(html).posts
+                            .firstOrNull { it.authorUid == t.authorUid && it.authorLevel.isNotBlank() }
+                            ?.authorLevel.orEmpty()
+                    } else ""
+                    pair to lv
+                }) { pr ->
+                    val result = pr.getOrNull()
+                    result?.first?.takeIf { it.isNotEmpty() }?.let { imgs ->
+                        rememberThreadHtml(tid, html)
+                        applyThumb(t, imgs)
                     }
-                    val needProfileLevel = t.authorUid.isNotBlank() &&
-                        t.authorUid == profileVm.uid &&
-                        profileVm.overview?.level.isNullOrBlank() &&
-                        UserLevelStore.get(t.authorUid).isBlank()
-                    bgParse({
-                        val pair = Site.parseFirstImages(html, 3)
-                        val lv = if (needProfileLevel) {
-                            Site.parseThread(html).posts
-                                .firstOrNull { it.authorUid == t.authorUid && it.authorLevel.isNotBlank() }
-                                ?.authorLevel.orEmpty()
-                        } else ""
-                        pair to lv
-                    }) { pr ->
-                        val result = pr.getOrNull()
-                        result?.first?.takeIf { it.isNotEmpty() }?.let { imgs ->
-                            rememberThreadHtml(tid, html)
-                            applyThumb(t, imgs)
+                    result?.second?.takeIf { it.isNotBlank() }?.let { lv ->
+                        UserLevelStore.put(t.authorUid, lv)
+                        if (profileVm.uid == t.authorUid && profileVm.overview?.level.isNullOrBlank()) {
+                            profileVm.overview = profileVm.overview?.copy(level = lv)
+                            patchProfileBlogLevel(t.authorUid, lv)
                         }
-                        result?.second?.takeIf { it.isNotBlank() }?.let { lv ->
-                            UserLevelStore.put(t.authorUid, lv)
-                            if (profileVm.uid == t.authorUid && profileVm.overview?.level.isNullOrBlank()) {
-                                profileVm.overview = profileVm.overview?.copy(level = lv)
-                                patchProfileBlogLevel(t.authorUid, lv)
-                            }
-                        }
-                        drainThumbs()
                     }
-                }.onFailure { drainThumbs() }
-            }
+                    drainThumbs()
+                }
+            }.onFailure { drainThumbs() }
         }
     }
 
@@ -4939,8 +4983,17 @@ class MainActivity : ComponentActivity() {
         prefetchThreadThumbs(
             threads.map {
                 ThreadItem(
-                    it.tid, it.title, it.url, it.board.ifBlank { null }, it.author,
-                    "", "", "", false, it.thumbs
+                    tid = it.tid,
+                    title = it.title,
+                    url = it.url,
+                    typeName = null,
+                    author = it.author,
+                    date = "",
+                    replies = "",
+                    views = "",
+                    sticky = false,
+                    thumbs = it.thumbs,
+                    board = it.board
                 )
             },
             onlyWhileForum = false,
@@ -4962,6 +5015,7 @@ class MainActivity : ComponentActivity() {
         val targets = threads
             .filter { it.thumbs.isEmpty() && thumbPageUrl(it) != null }
             .filter { ThumbStore.get(it.tid).isEmpty() }
+            .filter { !skipThumbFetch(it) }
             .take(limit)
         if (targets.isEmpty()) return
         fun step(i: Int) {
@@ -4969,6 +5023,11 @@ class MainActivity : ComponentActivity() {
             if (onlyWhileForum && !forumSurface()) return
             if (!onlyWhileForum && !(routes.top == AppRoute.Home && homeTab == EXPLORE_TAB)) return
             val t = targets[i]
+            if (skipThumbFetch(t)) {
+                fillHintIfGated(t)
+                step(i + 1)
+                return
+            }
             val pageUrl = thumbPageUrl(t) ?: return
             val local = cache.read(t.tid)?.first ?: threadCache[t.tid]
             if (local != null) {
@@ -4978,25 +5037,180 @@ class MainActivity : ComponentActivity() {
                 }
                 return
             }
-            fetcher.fetch(pageUrl) { r ->
-                runOnUiThread {
-                    r.onSuccess { html ->
-                        if (token != prefetchToken) return@onSuccess
-                        val tid = Regex("thread-(\\d+)").find(pageUrl)?.groupValues?.get(1)
-                        if (tid == null || !html.contains("thread-$tid")) { step(i + 1); return@onSuccess }
-                        bgParse({ Site.parseFirstImages(html, 3) }) { pr ->
-                            rememberThreadHtml(tid, html)
-                            pr.getOrNull()?.takeIf { it.isNotEmpty() }?.let { thumbs ->
-                                applyThumb(t, thumbs)
-                            }
-                            step(i + 1)
+            fetchThumbHtml(pageUrl) { r ->
+                if (token != prefetchToken) return@fetchThumbHtml
+                r.onSuccess { html ->
+                    val tid = Regex("thread-(\\d+)").find(pageUrl)?.groupValues?.get(1)
+                    if (tid == null) {
+                        step(i + 1)
+                        return@onSuccess
+                    }
+                    if (handleThumbGate(t, html, tid)) {
+                        step(i + 1)
+                        return@onSuccess
+                    }
+                    if (!html.contains("thread-$tid")) {
+                        step(i + 1)
+                        return@onSuccess
+                    }
+                    bgParse({ Site.parseFirstImages(html, 3) }) { pr ->
+                        rememberThreadHtml(tid, html)
+                        pr.getOrNull()?.takeIf { it.isNotEmpty() }?.let { thumbs ->
+                            applyThumb(t, thumbs)
                         }
-                    }.onFailure { step(i + 1) }
+                        step(i + 1)
+                    }
+                }.onFailure { step(i + 1) }
+            }
+        }
+        // 列表先铺出来再取预览图。预取走独立 HTTP，不再占用打开帖子的隐藏 WebView。
+        handler.postDelayed({ if (token == prefetchToken) step(0) }, 400)
+    }
+
+    /** 预取专用：直连取帖，不进 Fetcher 队列，打开帖子可以同时进行。 */
+    private fun fetchThumbHtml(url: String, cb: (Result<String>) -> Unit) {
+        val target = if (url.contains("mobile=")) url else url + (if (url.contains("?")) "&" else "?") + "mobile=no"
+        HttpFetch.get(target, cb = cb)
+    }
+
+    private fun skipThumbFetch(t: ThreadItem): Boolean {
+        if (t.tid in gatedTids) return true
+        return belongsToGatedBoard(t)
+    }
+
+    private fun fillHintIfGated(t: ThreadItem) {
+        if (!threadHints[t.tid].isNullOrBlank()) return
+        if (t.tid in gatedTids) return
+        if (!belongsToGatedBoard(t)) return
+        val sample = visibleListThreads().firstOrNull { other ->
+            other.tid != t.tid && belongsToGatedBoard(other) && !threadHints[other.tid].isNullOrBlank()
+        } ?: return
+        val hint = threadHints[sample.tid] ?: return
+        threadHints = threadHints + (t.tid to hint)
+        boardPayHtml[sample.tid]?.let { boardPayHtml[t.tid] = it }
+    }
+
+    /** 只认这条帖子自己的版块。混合列表里对不上版块时，不当成整页都要付费。 */
+    private fun belongsToGatedBoard(t: ThreadItem): Boolean {
+        if (t.board.isNotBlank() && t.board in gatedBoardNames) return true
+        val viewingFid = forumUrl()?.let { boardFidOf(it) }
+        return viewingFid != null && viewingFid in gatedBoardFids
+    }
+
+    /**
+     * 预取拿到的不是目标帖：付费、密码、整版权限就停掉该版后续取图，并在列表上写出站点原文。
+     * 单帖阅读权限只跳过这一帖。
+     */
+    private fun handleThumbGate(t: ThreadItem, html: String, tid: String): Boolean {
+        if (html.contains("thread-$tid") && looksLikeThread(html)) return false
+        if (Site.isChallengeHtml(html)) {
+            Diag.log("thumb", "预取遇到验证页 tid=" + tid)
+            return true
+        }
+        val gate = Site.parseBoardGate(html, tid) ?: return html.contains("thread-$tid").not()
+        Diag.log("thumb", "预取受阻 tid=" + tid + " board=" + gate.boardLevel + " " + gate.message)
+        rememberBoardGate(t, gate, html)
+        return true
+    }
+
+    private fun rememberBoardGate(t: ThreadItem, gate: BoardGateNotice, html: String) {
+        val message = Site.cleanGateMessage(gate.message)
+        boardPayHtml[t.tid] = html
+        if (gate.boardLevel) {
+            val boardName = t.board.ifBlank { gate.boardName.orEmpty() }
+            if (boardName.isNotBlank()) gatedBoardNames += boardName
+            gate.fid?.takeIf { it.isNotBlank() }?.let { gatedBoardFids += it }
+            val next = threadHints.toMutableMap()
+            var marked = 0
+            for (item in visibleListThreads()) {
+                val sameBoard = item.tid == t.tid ||
+                    (boardName.isNotBlank() && item.board == boardName) ||
+                    belongsToGatedBoard(item)
+                if (!sameBoard) continue
+                next[item.tid] = message
+                boardPayHtml[item.tid] = html
+                marked++
+            }
+            next[t.tid] = message
+            threadHints = next
+            Diag.log(
+                "thumb",
+                "版块拦截 board=" + boardName.ifBlank { gate.fid ?: "?" } +
+                    " 标记=" + marked + " tid=" + t.tid
+            )
+        } else {
+            gatedTids += t.tid
+            threadHints = threadHints + (t.tid to message)
+        }
+    }
+
+    private fun visibleListThreads(): List<ThreadItem> {
+        val out = ArrayList<ThreadItem>()
+        forumPage?.threads?.let { out += it }
+        homeVm.followAllPage?.threads?.let { out += it }
+        homeVm.followPages.values.forEach { out += it.threads }
+        exploreHome?.feeds?.forEach { feed ->
+            feed.threads.forEach { item ->
+                out += ThreadItem(
+                    item.tid, item.title, item.url, null, item.author,
+                    "", "", "", false, item.thumbs, board = item.board, authorUid = item.authorUid
+                )
+            }
+        }
+        return out
+    }
+
+    private fun payBoardAccess() {
+        val top = routes.top as? AppRoute.Thread ?: return
+        val tid = tidOf(top.url) ?: return
+        if (payingBoard) return
+        payingBoard = true
+        toast("正在提交支付…")
+        fun submit(html: String) {
+            val form = Site.parseBoardPay(html)
+            if (form == null) {
+                payingBoard = false
+                toast("没有找到支付表单，请用浏览器打开此版块")
+                return
+            }
+            if (form.get("paysubmit").isNullOrBlank()) form.set("paysubmit", "yes")
+            HttpFetch.postForm(form.action, form.body(), top.url) { r ->
+                payingBoard = false
+                r.onSuccess { body ->
+                    val still = Site.parseBoardGate(body, tid)
+                    if (still != null && still.message.contains("金币不足")) {
+                        toast(still.message)
+                        return@onSuccess
+                    }
+                    gatedBoardNames.clear()
+                    gatedBoardFids.clear()
+                    threadHints = threadHints - visibleListThreads()
+                        .filter { boardPayHtml[it.tid] != null }
+                        .map { it.tid }
+                        .toSet()
+                    boardPayHtml.clear()
+                    toast("支付已提交")
+                    reloadThread(top.url, quiet = true)
+                }.onFailure {
+                    toast("支付没有完成：" + (it.message ?: "请稍后重试"))
                 }
             }
         }
-        // 列表先渲染出来，再开始抓预览图，别和首屏抢那一个 WebView
-        handler.postDelayed({ if (token == prefetchToken) step(0) }, 1200)
+        val cached = boardPayHtml[tid]
+        if (cached != null) {
+            submit(cached)
+            return
+        }
+        fetchThumbHtml(top.url) { r ->
+            val html = r.getOrNull()
+            if (html.isNullOrBlank()) {
+                payingBoard = false
+                toast("没有拿到支付页，请稍后重试")
+            } else {
+                boardPayHtml[tid] = html
+                submit(html)
+            }
+        }
     }
 
     private fun mergeCats(prev: List<CatTab>, next: List<CatTab>): List<CatTab> {

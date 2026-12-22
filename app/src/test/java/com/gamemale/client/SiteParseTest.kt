@@ -244,6 +244,59 @@ class SiteParseTest {
     }
 
     @Test
+    fun paidForumGateParsesFromRedirectPage() {
+        val html = """
+            <html><head><title>汉化游戏 - GameMale</title></head>
+            <body>
+              <div id="messagetext" class="alert_info">
+                <p>您需要支付 20 枚金币 才能进入此版块</p>
+                <button>确认支付</button>
+                <button>取消</button>
+              </div>
+              <a href="forum.php?mod=forumdisplay&fid=196">汉化游戏</a>
+            </body></html>
+        """.trimIndent()
+        val gate = Site.parseBoardGate(html, "200832")
+        assertEquals("您需要支付 20 枚金币 才能进入此版块", gate?.message)
+        assertEquals("196", gate?.fid)
+        assertEquals("汉化游戏", gate?.boardName)
+        assertTrue(gate?.boardLevel == true)
+        assertNull(Site.parseBoardGate(load("thread.html"), "200232"))
+    }
+
+    @Test
+    fun passwordForumGateParses() {
+        val html = """
+            <html><head><title>提示信息</title></head>
+            <body>
+              <form method="post" action="forum.php?mod=forumdisplay&fid=196&pwverify=1">
+                <p>本版块已被管理员设置了密码，请输入密码</p>
+                <input type="password" name="pw" />
+              </form>
+            </body></html>
+        """.trimIndent()
+        val gate = Site.parseBoardGate(html, "201055")
+        assertTrue(gate?.boardLevel == true)
+        assertTrue(gate?.message?.contains("密码") == true)
+        assertEquals("196", gate?.fid)
+    }
+
+    @Test
+    fun threadReadPermIsNotBoardLevel() {
+        val html = """
+            <html><body>
+              <div id="messagetext" class="alert_error">
+                <p>抱歉，本帖要求阅读权限高于 15 才能浏览</p>
+              </div>
+              <a href="https://www.gamemale.com/thread-200232-1-1.html">帖子</a>
+            </body></html>
+        """.trimIndent()
+        val gate = Site.parseBoardGate(html, "200232")
+        assertEquals("抱歉，本帖要求阅读权限高于 15 才能浏览", gate?.message)
+        assertTrue(gate?.boardLevel == false)
+    }
+
+    @Test
     fun loginIdentityParsesOnDesktopAndMobilePages() {
         val desktop = load("forum.html")
         assertEquals("726626", Site.parseLoginUid(desktop))

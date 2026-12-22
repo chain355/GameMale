@@ -1853,7 +1853,8 @@ fun AppUi(
     val onDismissFirstRunNotice = overlay.onDismissFirstRunNotice
     val appVersion = overlay.appVersion
     CompositionLocalProvider(
-        LocalDensity provides Density(baseDensity.density, fontScale)
+        LocalDensity provides Density(baseDensity.density, fontScale),
+        LocalThreadHint provides { tid -> ThreadHintStore.hint(tid) }
     ) {
     val forumListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
@@ -2752,7 +2753,8 @@ fun AppUi(
                                         onBack = if (canGoBack) onBack else null,
                                         onOpenSite = onOpenSite,
                                         onOpenAccounts = onOpenAccounts,
-                                        onOpenBrowser = onOpenBrowser
+                                        onOpenBrowser = onOpenBrowser,
+                                        onPayBoard = { ThreadHintStore.pay() }
                                     )
                                 } else {
                                     // 骨架与正文原先是硬切换：楼层多、图多的帖子会在过渡末尾
@@ -4881,14 +4883,17 @@ private fun ErrorView(
     onBack: (() -> Unit)? = null,
     onOpenSite: (() -> Unit)? = null,
     onOpenAccounts: (() -> Unit)? = null,
-    onOpenBrowser: (() -> Unit)? = null
+    onOpenBrowser: (() -> Unit)? = null,
+    onPayBoard: (() -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
-    val isPermError = message.contains("阅读权限") || message.contains("用户组") ||
-        message.contains("没有权限") || message.contains("无权")
+    val isPayError = message.contains("支付") || message.contains("金币")
+    val isPermError = !isPayError && (message.contains("阅读权限") || message.contains("用户组") ||
+        message.contains("没有权限") || message.contains("无权"))
     val isMissingError = message.contains("已被删除") || message.contains("正在审核") ||
         message.contains("主题不存在")
     val heading = when {
+        isPayError -> "需要支付后才能查看"
         isPermError -> "阅读权限不足"
         isMissingError -> "帖子无法查看"
         else -> "加载不出来"
@@ -4903,6 +4908,16 @@ private fun ErrorView(
         Txt(message, size = 13.sp, color = colors.onSurfaceVariant, align = TextAlign.Center)
         Spacer(Modifier.height(18.dp))
         when {
+            isPayError -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (onPayBoard != null) {
+                        Pill("确认支付", onPayBoard, primary = true)
+                    }
+                    if (onBack != null) {
+                        Pill("返回上一页", onBack, primary = onPayBoard == null)
+                    }
+                }
+            }
             isPermError -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (onBack != null) {
@@ -5179,6 +5194,16 @@ private class BlurPlateNode(
 
 internal object BarOverlay {
     var inset: androidx.compose.ui.unit.Dp by mutableStateOf(0.dp)
+}
+
+private val LocalThreadHint = compositionLocalOf<(String) -> String?> { { null } }
+
+@Composable
+private fun ThreadGateHint(tid: String) {
+    val hint = LocalThreadHint.current(tid)?.takeIf { it.isNotBlank() } ?: return
+    val colors = CouiTheme.colorScheme
+    Spacer(Modifier.height(8.dp))
+    Txt(hint, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f)
 }
 
 @Composable
@@ -6499,7 +6524,10 @@ private fun DiscoverThreadList(
                         }
                     }
                 }
-                if (thread.thumbs.isNotEmpty()) {
+                val gateHint = LocalThreadHint.current(thread.tid)
+                if (!gateHint.isNullOrBlank()) {
+                    ThreadGateHint(thread.tid)
+                } else if (thread.thumbs.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     ThumbsGrid(thread.thumbs, onImage, dim = read)
                 }
@@ -6985,7 +7013,17 @@ private fun exploreThreadOf(
         ?: ""
     val threadUrl = if (tid.isNotEmpty()) SITE + "thread-" + tid + "-1-1.html" else url
     return ThreadItem(
-        tid, title, threadUrl, board.ifBlank { null }, author, "", "", "", false, thumbs
+        tid = tid,
+        title = title,
+        url = threadUrl,
+        typeName = null,
+        author = author,
+        date = "",
+        replies = "",
+        views = "",
+        sticky = false,
+        thumbs = thumbs,
+        board = board
     )
 }
 
@@ -7260,7 +7298,10 @@ private fun ForumView(
                                 Txt(t.views, size = 12.sp, color = meta)
                             }
                         }
-                        if (t.thumbs.isNotEmpty()) {
+                        val gateHint = LocalThreadHint.current(t.tid)
+                        if (!gateHint.isNullOrBlank()) {
+                            ThreadGateHint(t.tid)
+                        } else if (t.thumbs.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
                             ThumbsGrid(t.thumbs, onImage)
                         }
@@ -11274,7 +11315,10 @@ private fun ProfileThreadsPane(
                         Spacer(Modifier.height(6.dp))
                         Txt(meta, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
                     }
-                    if (t.thumbs.isNotEmpty()) {
+                    val gateHint = LocalThreadHint.current(t.tid)
+                    if (!gateHint.isNullOrBlank()) {
+                        ThreadGateHint(t.tid)
+                    } else if (t.thumbs.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         ThumbsGrid(t.thumbs, onImage)
                     }

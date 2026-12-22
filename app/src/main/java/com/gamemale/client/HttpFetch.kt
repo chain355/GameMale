@@ -23,8 +23,9 @@ internal fun mergeDesktopCookie(raw: String?): String {
  * 速度也快得多。登录 Cookie 每次请求现从 CookieManager 取（账号切换后即时生效），
  * 站点回写的 Set-Cookie 同步回 CookieManager，和 WebView 保持同一份会话。
  *
- * 页面浏览（帖子、版块列表）仍走 Fetcher 的 WebView：那边要靠真实页面环境
- * 过 Cloudflare 验证和等脚本把 DOM 补齐，直连拿不到完整结果。
+ * 打开帖子、版块列表仍走 Fetcher 的 WebView：那边要靠真实页面环境
+ * 过 Cloudflare 验证和等脚本把 DOM 补齐。预览图预取改走这里，
+ * 和打开帖子并行，互不抢那一个隐藏 WebView。
  *
  * 所有请求在单条后台线程上串行执行，避免同一时刻对站点并发轰炸；
  * 回调统一切回主线程。

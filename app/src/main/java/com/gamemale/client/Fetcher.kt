@@ -109,20 +109,32 @@ class Fetcher(private val ctx: Context) {
              */
             override fun onPageCommitVisible(view: WebView, url: String?) {
                 if (done || currentUrl == null) return
-                if (!matchesRequest(url)) return
+                if (!matchesRequest(url) && !redirectedAwayFromThread(url)) return
                 val g = gen
                 main.postDelayed({
-                    if (!done && g == gen && matchesRequest(view.url)) extract(early = true)
+                    if (done || g != gen) return@postDelayed
+                    if (matchesRequest(view.url)) extract(early = true)
+                    else if (redirectedAwayFromThread(view.url)) extract(allowBoardGate = true)
                 }, 120)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 if (done) return
                 if (url == null || currentUrl == null) return
-                if (!matchesRequest(url)) return
                 // 必须带上当前请求代号：否则下一请求开始后，这个迟到的延迟回调
                 // 会把上一页的 HTML 当成新请求的结果交出去（每日任务串页的根源）。
                 val g = gen
+                if (!matchesRequest(url)) {
+                    // 付费/密码版块会把主题 302 到 forumdisplay。以前这里直接忽略，
+                    // 只能干等到 30 秒超时，后面排队的打开帖子也会一起卡住。
+                    if (!redirectedAwayFromThread(url)) return
+                    main.postDelayed({
+                        if (!done && g == gen && redirectedAwayFromThread(view.url)) {
+                            extract(allowBoardGate = true)
+                        }
+                    }, 350)
+                    return
+                }
                 main.postDelayed({
                     // 页面切换瞬间可能还有上一页的 finish 事件，这里再确认一次当前文档
                     if (!done && g == gen && matchesRequest(view.url)) extract()
@@ -273,6 +285,15 @@ class Fetcher(private val ctx: Context) {
         val fid = Regex("fid=(\\d+)").find(target)?.groupValues?.get(1)
         if (fid != null) return loaded.contains("fid=$fid") || loaded.contains("forum-$fid-")
         return true
+    }
+
+    /** 主题请求被站点送到版块列表：多半是付费、密码或整版权限，不能再当目标帖来等。 */
+    private fun redirectedAwayFromThread(loaded: String?): Boolean {
+        val target = currentUrl ?: return false
+        if (loaded.isNullOrBlank() || threadId(target) == null) return false
+        if (threadId(loaded) != null) return false
+        return loaded.contains("mod=forumdisplay") ||
+            Regex("forum-\\d+-\\d+").containsMatchIn(loaded)
     }
 
     private fun armTimeout(g: Int, kind: String) {
@@ -458,7 +479,7 @@ class Fetcher(private val ctx: Context) {
         return ha != null && ha.equals(hb, ignoreCase = true)
     }
 
-    private fun extract(early: Boolean = false) {
+    private fun extract(early: Boolean = false, allowBoardGate: Boolean = false) {
         val g = gen
         web.evaluateJavascript("(function(){return document.documentElement.outerHTML;})()") { value ->
             if (done || g != gen) return@evaluateJavascript
@@ -469,17 +490,25 @@ class Fetcher(private val ctx: Context) {
                 web.evaluateJavascript(AJAX_PROBE) { extra ->
                     if (done || g != gen) return@evaluateJavascript
                     val picked = takeAjaxBody(html, jsString(extra))
-                    handleExtract(picked, early, g)
+                    handleExtract(picked, early, g, allowBoardGate)
                 }
                 return@evaluateJavascript
             }
-            handleExtract(html, early, g)
+            handleExtract(html, early, g, allowBoardGate)
         }
     }
 
-    private fun handleExtract(html: String, early: Boolean, g: Int) {
+    private fun handleExtract(html: String, early: Boolean, g: Int, allowBoardGate: Boolean = false) {
         if (done || g != gen) return
         val tid = currentUrl?.let { Regex("thread-(\\d+)").find(it)?.groupValues?.get(1) }
+        if (allowBoardGate) {
+            if (early && html.length < 800) return
+            val gate = Site.parseBoardGate(html, tid)
+            val message = gate?.message ?: "站点把这篇帖子转到了其他页面"
+            Diag.log("fetch", "主题被转到其他页 tid=" + (tid ?: "") + " " + message)
+            finish(Result.failure(IllegalStateException(message)))
+            return
+        }
         // 手机版列表的翻页在帖子后面。threadListTit 第一张卡片就有，
         // 页面一过 40KB 就收的话，底部分页还没进 DOM，首页页码会整条消失。
         // WebView 模板是 select#dumppage，触屏版才是 div.pg。
@@ -615,14 +644,7 @@ class Fetcher(private val ctx: Context) {
     /** Discuz 的 inajax 回包经 WebView 会变成 XML 查看页，和带快速回复脚本的帖子页不是一类。 */
     private fun isAjaxResult(html: String): Boolean = Site.isAjaxPayload(html, currentUrl.orEmpty())
 
-    private fun isChallenge(html: String): Boolean =
-        html.contains("challenges.cloudflare.com") ||
-            html.contains("challenge-running") ||
-            html.contains("cf_chl_opt") ||
-            html.contains("cf-browser-verification") ||
-            html.contains("验证组件") ||
-            html.contains("Just a moment") ||
-            html.contains("Verifying you are human")
+    private fun isChallenge(html: String): Boolean = Site.isChallengeHtml(html)
 
     private fun retryOrFail(reason: String) {
         val g = gen
