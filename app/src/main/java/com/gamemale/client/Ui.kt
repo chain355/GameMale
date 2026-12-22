@@ -115,6 +115,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -1606,6 +1607,10 @@ private fun ProfileSearchChrome(
     }
 }
 
+private fun routeTid(url: String): String? =
+    Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
+        ?: Regex("[?&]tid=(\\d+)").find(url)?.groupValues?.get(1)
+
 @Composable
 fun AppUi(
     nav: AppNavigation,
@@ -1651,7 +1656,6 @@ fun AppUi(
     replyOpen: Boolean,
     replyDraft: String = "",
     replyComposerKey: Int = 0,
-    editingReply: Boolean = false,
     onCancelReply: (String) -> Unit,
     onSendReply: (String) -> Unit,
     onCancelRate: (String) -> Unit,
@@ -1659,8 +1663,9 @@ fun AppUi(
     rateDraft: String = "",
     rateFields: List<Triple<String, String, String>>,
     onSendRate: (String) -> Unit,
-    taskFlow: TaskFlow? = null,
-    onFlowAction: (FlowAction) -> Unit = {},
+    taskUi: PostTaskUi = PostTaskUi(),
+    onFlowAction: (String, FlowAction) -> Unit = { _, _ -> },
+    onFlowSwipe: (String) -> Unit = {},
     imageUrl: String?,
     imageGroup: List<String> = emptyList(),
     onCloseImage: () -> Unit,
@@ -2216,7 +2221,7 @@ fun AppUi(
     }
 
             @Composable
-            fun BoxScope.ReplyChrome(source: PageBlur, contentBackdrop: CouiBackdrop?) {
+            fun BoxScope.ReplyChrome(source: PageBlur, contentBackdrop: CouiBackdrop?, replyBusy: Boolean) {
                 // 页面点击展开过渡还在跑时先不画悬浮按钮，避免材质首帧在按钮位置闪一块白底；
                 // 过渡结束后再让按钮从底部往上滑入，而不是直接跳出来。
                 val navTransition = LocalNavAnimatedContentScope.current.transition
@@ -2246,12 +2251,24 @@ fun AppUi(
                             targetOffsetY = { it }
                         ) + fadeOut(tween(160))
                     ) {
-                        CouiActionFab(
-                            onClick = { onReply() },
-                            backdrop = contentBackdrop,
-                            contentDescription = "回复"
-                        ) {
-                            IconImg(ReplyVector, 24.dp, colors.onAccent)
+                        if (replyBusy) {
+                            Box(
+                                Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.accent.copy(alpha = 0.45f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Txt("处理中", size = 11.sp, color = colors.onAccent, align = TextAlign.Center)
+                            }
+                        } else {
+                            CouiActionFab(
+                                onClick = { onReply() },
+                                backdrop = contentBackdrop,
+                                contentDescription = "回复"
+                            ) {
+                                IconImg(ReplyVector, 24.dp, colors.onAccent)
+                            }
                         }
                     }
                 }
@@ -2401,7 +2418,11 @@ fun AppUi(
                     )
                     when (page) {
                         AppRoute.Home -> HomeChrome(pageBlur, if (pageBlurOn) contentBackdrop else null, solidNav = !pageBlurOn)
-                        is AppRoute.Thread -> if (!replyOpen) ReplyChrome(pageBlur, if (blurBg) contentBackdrop else null)
+                        is AppRoute.Thread -> if (!replyOpen) ReplyChrome(
+                            pageBlur,
+                            if (blurBg) contentBackdrop else null,
+                            replyBusy = routeTid(page.url) in taskUi.replyBusy
+                        )
                         else -> Unit
                     }
                     if (page is AppRoute.Profile ||
@@ -2749,6 +2770,7 @@ fun AppUi(
                                             ThreadView(
                                                 page = body, loading = ui.loading, onLoad = onLoad, onExternal = onExternal,
                                                 onReply = onReply, onRate = onRate, onVote = onVote, onAttach = onAttach, onImage = onImage,
+                                                rateBusy = routeTid(thread.url) in taskUi.rateBusy,
                                                 listState = threadListState, threadTid = threadTid,
                                                 attachments = attachments, attachLoads = attachLoads, attachTexts = attachTexts,
                                                 attachFocus = attachFocus, onFocusConsumed = onFocusConsumed,
@@ -3163,48 +3185,48 @@ fun AppUi(
                 )
             }
         }
-        // 回复/评分/读取评分页时的状态浮层：与自动任务同款，可左右横划关闭。
-        val activeFlow = taskFlow
-        if (activeFlow != null) {
-            if (activeFlow.result == null) {
-                val taskLift = when {
-                    route is AppRoute.Thread -> 74.dp
-                    showBottomBar && route == AppRoute.Home && !inHistorySelection -> 88.dp
-                    else -> 16.dp
+        // 回复/评分各自一条横幅，叠在底部。滑走只收起进行中的那一条。
+        val shownTasks = taskUi.tasks.filter { !it.hidden }
+        if (shownTasks.isNotEmpty()) {
+            val taskLift = when {
+                route is AppRoute.Thread -> 74.dp
+                showBottomBar && route == AppRoute.Home && !inHistorySelection -> 88.dp
+                else -> 16.dp
+            } + if (dailyRewards.isNotEmpty()) 96.dp else 0.dp
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .zIndex(31f)
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(start = 16.dp, end = 16.dp, bottom = taskLift)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                shownTasks.forEach { task ->
+                    key(task.id) {
+                        TaskFlowBanner(
+                            task = task,
+                            blur = menuBlur,
+                            blurEnabled = blurBg,
+                            onAction = { onFlowAction(task.id, it) },
+                            onSwipeDismiss = { onFlowSwipe(task.id) }
+                        )
+                    }
                 }
-                AnimatedVisibility(
-                    visible = true,
-                    modifier = Modifier.align(Alignment.BottomCenter).zIndex(31f),
-                    enter = slideInVertically(tween(280)) { it } + fadeIn(tween(200)),
-                    exit = fadeOut(tween(140))
-                ) {
-                    TaskFlowBanner(
-                        flow = activeFlow,
-                        lift = taskLift,
-                        blur = menuBlur,
-                        blurEnabled = blurBg,
-                        onSwipeDismiss = { onFlowAction(FlowAction.Dismiss) }
-                    )
-                }
-            } else {
-                TaskFlowResultDialog(
-                    flow = activeFlow,
-                    onAction = onFlowAction
-                )
             }
         }
         if (replyOpen) ReplyDialog(
             replyComposerKey,
             replyDraft,
-            editingReply,
-            taskFlow,
+            taskUi.replyCaption,
             onCancelReply,
             onSendReply,
-            onFlowAction,
             if (blurBg) chromeBackdrop else null
         )
         if (rateOpen) RateDialog(
-            rateDraft, rateFields, taskFlow, onCancelRate, onSendRate, onFlowAction,
+            rateDraft, taskUi.rateCaption, rateFields, onCancelRate, onSendRate,
             if (blurBg) chromeBackdrop else null
         )
         if (imageUrl != null) {
@@ -7801,6 +7823,7 @@ private fun ThreadView(
     onReply: () -> Unit,
     onRate: (String) -> Unit,
     onVote: (ThreadPoll, List<String>, (VoteUi) -> Unit) -> Unit,
+    rateBusy: Boolean = false,
     onAttach: (AttachItem) -> Unit,
     onImage: (String) -> Unit,
     listState: androidx.compose.foundation.lazy.LazyListState,
@@ -8012,12 +8035,21 @@ private fun ThreadView(
                             }
                         }
                         if (post.pid.isNotEmpty()) {
-                            Box(
-                                Modifier
-                                    .padding(end = 6.dp)
-                                    .clip(RoundedCornerShape(0.dp))
-                                    .clickable { onRate(post.pid) }
-                            ) { Txt("评分", size = 12.sp, color = colors.accent) }
+                            if (rateBusy) {
+                                Txt(
+                                    "处理中",
+                                    modifier = Modifier.padding(end = 6.dp),
+                                    size = 12.sp,
+                                    color = colors.onSurfaceVariant
+                                )
+                            } else {
+                                Box(
+                                    Modifier
+                                        .padding(end = 6.dp)
+                                        .clip(RoundedCornerShape(0.dp))
+                                        .clickable { onRate(post.pid) }
+                                ) { Txt("评分", size = 12.sp, color = colors.accent) }
+                            }
                         }
                         if (post.floor.isNotEmpty()) {
                             Box(
@@ -8349,7 +8381,7 @@ private fun CouiMessageField(
 private fun ReplyComposer(
     seed: Int,
     initial: String,
-    editing: Boolean,
+    caption: String,
     onCancel: (String) -> Unit,
     onSend: (String) -> Unit,
     backdrop: CouiBackdrop?
@@ -8399,12 +8431,13 @@ private fun ReplyComposer(
                         indication = null
                     ) { }
             ) {
-                // 普通回复不再在输入栏上方显示标题；只有编辑已有回复时保留状态说明。
-                if (editing) {
+                if (caption.isNotBlank()) {
                     Txt(
-                        "编辑回复",
+                        caption,
                         size = 12.sp,
                         color = colorsForComposerCaption(),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp)
                     )
                 }
@@ -8427,6 +8460,7 @@ private fun colorsForComposerCaption() = CouiTheme.colorScheme.onSurfaceVariant
 @Composable
 private fun RateComposer(
     initial: String,
+    caption: String,
     fields: List<Triple<String, String, String>>,
     onCancel: (String) -> Unit,
     onSend: (String) -> Unit,
@@ -8478,6 +8512,16 @@ private fun RateComposer(
                         indication = null
                     ) { }
             ) {
+                if (caption.isNotBlank()) {
+                    Txt(
+                        caption,
+                        size = 12.sp,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp)
+                    )
+                }
                 if (fields.isNotEmpty()) {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -8536,45 +8580,38 @@ private fun RatingChip(text: String, backdrop: CouiBackdrop?) {
 private fun ReplyDialog(
     seed: Int,
     initial: String,
-    editing: Boolean,
-    flow: TaskFlow?,
+    caption: String,
     onCancel: (String) -> Unit,
     onSend: (String) -> Unit,
-    onAction: (FlowAction) -> Unit,
     backdrop: CouiBackdrop?
 ) {
-    // 任务流进行中与失败结果分别由根层底部浮层、COUI 多操作弹窗展示；
-    // 这里只在没有任务流时显示输入栏（「返回修改」清掉任务流后会回到输入栏）。
-    if (flow == null) {
-        ReplyComposer(seed, initial, editing, onCancel, onSend, backdrop)
-    }
+    ReplyComposer(seed, initial, caption, onCancel, onSend, backdrop)
 }
 
 @Composable
 private fun RateDialog(
     initial: String,
+    caption: String,
     fields: List<Triple<String, String, String>>,
-    flow: TaskFlow?,
     onCancel: (String) -> Unit,
     onSend: (String) -> Unit,
-    onAction: (FlowAction) -> Unit,
     backdrop: CouiBackdrop?
 ) {
-    // 读取评分页与提交评分的状态统一走根层底部浮层；失败走 COUI 多操作弹窗。
-    if (flow == null) {
-        RateComposer(initial, fields, onCancel, onSend, backdrop)
-    }
+    RateComposer(initial, caption, fields, onCancel, onSend, backdrop)
 }
 
-/** 回复/评分/读取评分页的状态浮层：外观与横划关闭手势沿用自动任务底部横幅。 */
+/** 回复/评分的状态横幅。进行中和失败都在这里，可左右滑。失败时的按钮也在横幅里。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TaskFlowBanner(
-    flow: TaskFlow,
-    lift: Dp,
+    task: PostTask,
     blur: PageBlur?,
     blurEnabled: Boolean,
+    onAction: (FlowAction) -> Unit,
     onSwipeDismiss: () -> Unit
 ) {
+    val flow = task.flow
+    val kindLabel = if (task.kind == PostTaskKind.Reply) "回复" else "评分"
     val colors = CouiTheme.colorScheme
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
@@ -8582,13 +8619,11 @@ private fun TaskFlowBanner(
     Column(
         Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(start = 16.dp, end = 16.dp, bottom = lift)
             .graphicsLayer {
                 translationX = offset.value
                 alpha = (1f - kotlin.math.abs(offset.value) / 420f).coerceIn(0.15f, 1f)
             }
-            .pointerInput(flow) {
+            .pointerInput(task.id) {
                 val threshold = 72.dp.toPx()
                 detectHorizontalDragGestures(
                     onDragCancel = {
@@ -8628,7 +8663,15 @@ private fun TaskFlowBanner(
             )
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        flow.steps.forEachIndexed { index, step ->
+        Txt(
+            kindLabel + " · " + task.title.ifBlank { "帖子" },
+            size = 12.sp,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(4.dp))
+        flow.steps.forEach { step ->
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -8651,6 +8694,42 @@ private fun TaskFlowBanner(
                         Spacer(Modifier.height(1.dp))
                         Txt(step.detail, size = 12.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f)
                     }
+                }
+            }
+        }
+        val result = flow.result
+        if (result != null) {
+            Spacer(Modifier.height(6.dp))
+            Txt(
+                result.title,
+                size = 14.sp,
+                weight = FontWeight.Bold,
+                color = when (result.mark) {
+                    StepMark.Failed -> Color(0xFFE25C4A)
+                    StepMark.Warn -> Color(0xFFC48A2A)
+                    else -> colors.onSurface
+                }
+            )
+            Spacer(Modifier.height(2.dp))
+            Txt(result.message, size = 12.sp, color = colors.onSurface, lineHeight = 1.4f)
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val tertiary = result.tertiary
+                if (!tertiary.isNullOrBlank()) {
+                    Pill(tertiary, { onAction(result.tertiaryAction) }, primary = false, tonal = true)
+                }
+                val secondary = result.secondary
+                if (!secondary.isNullOrBlank()) {
+                    Pill(secondary, { onAction(result.secondaryAction) }, primary = false, tonal = true)
+                }
+                Pill(result.primary, { onAction(result.action) }, primary = true)
+                val trailing = result.trailing
+                if (!trailing.isNullOrBlank()) {
+                    Pill(trailing, { onAction(result.trailingAction) }, primary = false, tonal = true)
                 }
             }
         }
@@ -8683,41 +8762,6 @@ private fun LoginExpiredDialog(onLogin: () -> Unit, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = "登录状态已失效",
         message = "站点那边的登录有效期到了，需要重新登录一次才能继续回复、评分和下载附件。",
-        actionRows = rows,
-        dark = dark,
-        backdrop = windowBackdrop,
-        material = material,
-    )
-}
-
-/** 提交失败/被拒时的 COUI 原生多操作弹窗（竖排操作按钮，沿用库里的 Dialog 与材质）。 */
-@Composable
-private fun TaskFlowResultDialog(flow: TaskFlow, onAction: (FlowAction) -> Unit) {
-    val result = flow.result ?: return
-    val colors = CouiTheme.colorScheme
-    val dark = colors.onSurface.luminance() > 0.5f
-    val windowBackdrop = rememberCouiWindowBackdrop()
-    val material = if (glassAllowed() && windowBackdrop != null) {
-        CouiDialogDefaults.material(dark)
-    } else null
-    val rows = mutableListOf<List<CouiDialogAction>>()
-    fun add(text: String?, action: FlowAction, primary: Boolean = false) {
-        if (text.isNullOrBlank()) return
-        rows.add(listOf(CouiDialogAction(
-            text = text,
-            onClick = { onAction(action) },
-            style = if (primary) CouiDialogActionStyle.Primary else CouiDialogActionStyle.Secondary,
-            colors = if (primary) CouiDialogDefaults.primaryActionColors(colors.accent) else null
-        )))
-    }
-    add(result.primary, result.action, primary = true)
-    add(result.secondary, result.secondaryAction)
-    add(result.tertiary, result.tertiaryAction)
-    add(result.trailing, result.trailingAction)
-    com.itos.coui.dialog.Dialog(
-        onDismissRequest = { onAction(FlowAction.Dismiss) },
-        title = result.title,
-        message = result.message,
         actionRows = rows,
         dark = dark,
         backdrop = windowBackdrop,

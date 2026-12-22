@@ -142,10 +142,11 @@ class ThreadViewModel : ViewModel() {
     var rateReasonName: String? = null
     var rateSourceHtml: String? = null
     var ratePid: String? = null
-    var taskFlow by mutableStateOf<TaskFlow?>(null)
+    /** 进行中的回复和评分。按帖子各自保留，离开页面也不清掉。 */
+    var postTasks by mutableStateOf<List<PostTask>>(emptyList())
 }
 
-/** 回复、评分这种要分几步才知道结果的操作，步骤和结局都留在同一个窗口里。 */
+/** 回复、评分要分几步才知道结果。步骤和需要处理的结果都留在对应帖子的横幅里。 */
 enum class StepMark { Pending, Running, Done, Warn, Failed }
 
 enum class FlowAction { Dismiss, Edit, EditPrevious, RetryReply, RecheckReply, RetryRate, Login }
@@ -201,6 +202,48 @@ data class TaskFlow(
 
     fun withResult(result: FlowResult): TaskFlow = copy(result = result, cancelable = true)
 }
+
+enum class PostTaskKind { Reply, Rate }
+
+/**
+ * 绑定到某一篇帖子的回复或评分。
+ * 翻页、返回、打开别的帖子都不取消；横幅被滑走时只是先收起。
+ */
+data class PostTask(
+    val id: String,
+    val tid: String,
+    val url: String,
+    val title: String,
+    val kind: PostTaskKind,
+    val flow: TaskFlow,
+    val body: String = "",
+    val pid: String? = null,
+    val pageCount: Int = 1,
+    val lastPageUrl: String? = null,
+    val rewardTime: String = "",
+    val siteNote: String = "",
+    val gen: Int = 0,
+    /** 进行中被滑走。出现需要点按钮的结果时会重新显示。 */
+    val hidden: Boolean = false
+) {
+    fun withFlow(flow: TaskFlow): PostTask = copy(
+        flow = flow,
+        hidden = if (flow.result != null) false else hidden
+    )
+}
+
+fun replyTaskId(tid: String) = "reply:$tid"
+
+fun rateTaskId(tid: String) = "rate:$tid"
+
+/** 传给界面的回复/评分横幅状态，收成一份，避免把组合函数撑得过大。 */
+data class PostTaskUi(
+    val tasks: List<PostTask> = emptyList(),
+    val replyBusy: Set<String> = emptySet(),
+    val rateBusy: Set<String> = emptySet(),
+    val replyCaption: String = "",
+    val rateCaption: String = ""
+)
 
 /**
  * 某一个页面自己的加载状态。键是 [pageKey]，不是「首页 / 版块 / 帖子」这种类别。

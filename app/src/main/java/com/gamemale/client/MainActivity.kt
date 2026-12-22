@@ -359,12 +359,33 @@ class MainActivity : ComponentActivity() {
     private var rateFields: List<Triple<String, String, String>>
         get() = threadVm.rateFields
         set(value) { threadVm.rateFields = value }
-    private var taskFlow: TaskFlow?
-        get() = threadVm.taskFlow
-        set(value) { threadVm.taskFlow = value }
-    private var replyBody: String = ""
-    private var replySiteNote: String = ""
-    private var rateReasonDraft: String = ""
+    private var postTasks: List<PostTask>
+        get() = threadVm.postTasks
+        set(value) { threadVm.postTasks = value }
+
+    /** 表单和页面快照不放进横幅状态，避免每次进度更新都拷贝整页 HTML。 */
+    private class TaskBag {
+        var html: String = ""
+        var editForm: FormDef? = null
+        var rateForm: FormDef? = null
+        var rateReasonName: String? = null
+        var rateFields: List<Triple<String, String, String>> = emptyList()
+        var rateSourceHtml: String? = null
+        var ownReplyGen: Int = 0
+    }
+
+    private val taskBags = HashMap<String, TaskBag>()
+
+    private data class ComposerBind(
+        val tid: String,
+        val url: String,
+        val title: String,
+        val pid: String? = null
+    )
+
+    /** 当前输入栏要提交到的帖子。人可以已经离开这篇帖。 */
+    private var replyBind: ComposerBind? = null
+    private var rateBind: ComposerBind? = null
     /** 回复正文按 tid 暂存，评分理由按 tid+pid。只在内存里，离开该帖才清。 */
     private val replyDrafts = HashMap<String, String>()
     private val rateDrafts = HashMap<String, String>()
@@ -374,8 +395,6 @@ class MainActivity : ComponentActivity() {
     private var editingReply by mutableStateOf(false)
     private var replyPrefill = ""
     private var editForm: FormDef? = null
-    private var ownReplyGen = 0
-    private var rateLoadGen = 0
     private var loginName: String?
         get() = accountVm.loginName
         set(value) { accountVm.loginName = value }
@@ -826,14 +845,7 @@ class MainActivity : ComponentActivity() {
                     onAddAccount = { addAccount() },
                     onCloseAccounts = { accountsOpen = false },
                     onAvatar = { },
-                    onReply = {
-                        closeToken++
-                        skipReplySave = false
-                        editingReply = false
-                        editForm = null
-                        replyComposerKey = 0
-                        replyOpen = true
-                    },
+                    onReply = { openReplyComposer() },
                     onRate = { pid -> openRate(pid) },
                     onVote = { poll, ids, done -> sendVote(poll, ids, done) },
                     onAttach = { at -> openAttach(at) },
@@ -842,14 +854,12 @@ class MainActivity : ComponentActivity() {
                         imageUrl = url
                     },
                     replyOpen = replyOpen,
-                    replyDraft = if (editingReply) replyPrefill else draftTid()?.let { replyDrafts[it] }.orEmpty(),
+                    replyDraft = if (editingReply) replyPrefill else replyBind?.tid?.let { replyDrafts[it] }.orEmpty(),
                     replyComposerKey = replyComposerKey,
-                    editingReply = editingReply,
                     onCancelReply = { text ->
                         if (!editingReply) saveReplyDraft(text)
                         editingReply = false
                         editForm = null
-                        ownReplyGen++
                         dismissReply()
                     },
                     onSendReply = { text -> sendReply(text) },
@@ -861,8 +871,9 @@ class MainActivity : ComponentActivity() {
                     rateDraft = rateDraftNow(),
                     rateFields = rateFields,
                     onSendRate = { reason -> sendRate(reason) },
-                    taskFlow = taskFlow,
-                    onFlowAction = { onFlowAction(it) },
+                    taskUi = currentTaskUi(),
+                    onFlowAction = ::onFlowAction,
+                    onFlowSwipe = ::hideTask,
                     imageUrl = imageUrl,
                     imageGroup = imageGroup,
                     onCloseImage = { imageUrl = null; imageGroup = emptyList() },
@@ -2507,6 +2518,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * 按回复或评分绑定的地址取最新正文。
+     * 人还停在这一页时才写回界面；已经翻页或离开时，不改当前正在看的内容。
+     */
+    private fun fetchThreadHtml(url: String, onDone: (String?) -> Unit) {
+        fetcher.fetch(url, fresh = true) { r ->
+            runOnUiThread {
+                val html = r.getOrNull()
+                if (!html.isNullOrBlank() && showingThread(url) && looksLikeThread(html)) {
+                    applyVisibleThread(url, html)
+                }
+                onDone(html?.takeIf { it.isNotBlank() })
+            }
+        }
+    }
+
+    private fun applyVisibleThread(url: String, html: String) {
+        if (!showingThread(url)) return
+        val keep = threadFor(url) ?: threadPage
+        runCatching {
+            refreshLogin(html)
+            val parsed = Site.parseThread(html)
+            if (parsed.posts.isEmpty() || Site.threadMissing(html)) {
+                if (keep != null) showThread(url, keep)
+                return
+            }
+            showThread(url, parsed)
+            lastHtml = html
+            val tid = tidOf(url)
+            if (tid != null) {
+                rememberThreadHtml(tid, html)
+                cache.save(tid, parsed.subject, parsed.lastEdit, html)
+            }
+            editPage(url) { it.copy(error = null, loading = false, refreshing = false) }
+            rememberThread(url, parsed)
+            refreshCacheStats()
+            prefetchThreadImages(parsed)
+        }.onFailure {
+            if (keep != null) showThread(url, keep)
+        }
+    }
+
     private fun openForum(item: ForumItem) {
         routes.push(AppRoute.Forum(item.url, item.name))
         forumPage = null
@@ -3568,35 +3621,20 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 回复结果以“页面上真的有这条回复”为准，不依赖站点返回值文案。
-     * 核对走独立 HTTP，不改底部帖子页；先按回复前已知最后一页取内容，
-     * 未命中且分页增加后再取新最后一页。
+     * 核对走独立 HTTP，只读这条回复绑定的帖子，不看用户现在停在哪一页。
      */
-    private fun verifyReply(text: String, alreadyReplied: Boolean = false) {
-        val url = (routes.top as? AppRoute.Thread)?.url
-        if (url == null) {
-            taskFlow = taskFlow
-                ?.finishRunning(StepMark.Warn, "当前不在帖子页")
-                ?.withResult(FlowResult(
-                    title = "回复已提交",
-                    message = "当前不在该帖子页。返回帖子后刷新即可查看。",
-                    mark = StepMark.Warn,
-                    primary = "知道了",
-                    action = FlowAction.Dismiss
-                ))
-            return
-        }
-        val probe = text.trim().take(12)
-        val known = threadPage
-        val knownCount = (known?.pageCount ?: 1).coerceAtLeast(1)
-        val lastUrl = known?.pages?.lastOrNull()?.second
-            ?: threadPageUrl(url, knownCount)
-        val rewardTid = threadTid()
-        val rewardTime = known?.posts?.firstOrNull { it.floor.contains("楼主") }?.time.orEmpty()
-        taskFlow = taskFlow?.runningDetail("读取第 " + knownCount + " 页")
-        Diag.log("reply", "核对开始 knownCount=" + knownCount + " last=" + lastUrl)
+    private fun verifyReply(id: String, gen: Int, alreadyReplied: Boolean = false) {
+        val bound = task(id)?.takeIf { it.gen == gen } ?: return
+        val probe = bound.body.trim().take(12)
+        val knownCount = bound.pageCount.coerceAtLeast(1)
+        val lastUrl = bound.lastPageUrl ?: threadPageUrl(bound.url, knownCount)
+        val rewardTid = bound.tid
+        val rewardTime = bound.rewardTime
+        patchTask(id, gen) { it.withFlow(it.flow.runningDetail("读取第 " + knownCount + " 页")) }
+        Diag.log("reply", "核对开始 tid=" + bound.tid + " knownCount=" + knownCount + " last=" + lastUrl)
         Thread {
             val outcome = runCatching {
-                verifyReplyOffUi(url, lastUrl, knownCount, probe)
+                verifyReplyOffUi(id, gen, bound.url, lastUrl, knownCount, probe)
             }.getOrElse { VerifyOutcome.Failed(it.message ?: "网络异常") }
             val rewardNote = if (outcome is VerifyOutcome.Found && !alreadyReplied) {
                 runCatching { noteReplyReward(rewardTid, rewardTime) }.getOrElse {
@@ -3605,13 +3643,13 @@ class MainActivity : ComponentActivity() {
                 }
             } else ""
             runOnUiThread {
+                if (task(id)?.gen != gen) return@runOnUiThread
                 when (outcome) {
-                    VerifyOutcome.NeedLogin -> failNeedLogin()
-                    is VerifyOutcome.Found -> finishReplyCheck(true, alreadyReplied, outcome.detail, rewardNote)
-                    is VerifyOutcome.Miss -> finishReplyCheck(false, alreadyReplied, outcome.detail)
-                    is VerifyOutcome.Failed -> taskFlow = taskFlow
-                        ?.finishRunning(StepMark.Warn, outcome.detail)
-                        ?.withResult(FlowResult(
+                    VerifyOutcome.NeedLogin -> failNeedLogin(id, gen)
+                    is VerifyOutcome.Found -> finishReplyCheck(id, gen, true, alreadyReplied, outcome.detail, rewardNote)
+                    is VerifyOutcome.Miss -> finishReplyCheck(id, gen, false, alreadyReplied, outcome.detail)
+                    is VerifyOutcome.Failed -> patchTask(id, gen) {
+                        it.withFlow(it.flow.finishRunning(StepMark.Warn, outcome.detail).withResult(FlowResult(
                             title = "核对未完成",
                             message = "没有读到可核对的页面：" + outcome.detail + "。可以处理或返回。",
                             mark = StepMark.Warn,
@@ -3623,7 +3661,8 @@ class MainActivity : ComponentActivity() {
                             tertiaryAction = FlowAction.Edit,
                             trailing = "关闭",
                             trailingAction = FlowAction.Dismiss
-                        ))
+                        )))
+                    }
                 }
             }
         }.start()
@@ -3636,8 +3675,10 @@ class MainActivity : ComponentActivity() {
         data object NeedLogin : VerifyOutcome()
     }
 
-    /** 后台取帖，不写入 threadPage / lastHtml，避免底部窗口翻页。 */
+    /** 后台取帖，不写入 threadPage / lastHtml，避免把用户正在看的页面翻走。 */
     private fun verifyReplyOffUi(
+        id: String,
+        gen: Int,
         baseUrl: String,
         lastUrl: String,
         knownCount: Int,
@@ -3655,9 +3696,11 @@ class MainActivity : ComponentActivity() {
         if (freshCount > knownCount) {
             val nextUrl = first.pages.lastOrNull()?.second ?: threadPageUrl(baseUrl, freshCount)
             main.post {
-                taskFlow = taskFlow?.runningDetail(
-                    "分页增至 " + freshCount + "，改取第 " + freshCount + " 页"
-                )
+                patchTask(id, gen) {
+                    it.withFlow(it.flow.runningDetail(
+                        "分页增至 " + freshCount + "，改取第 " + freshCount + " 页"
+                    ))
+                }
             }
             Diag.log("reply", "分页增加 " + knownCount + "->" + freshCount + " 再取 " + nextUrl)
             val html2 = httpGet(desktopThreadUrl(nextUrl), "reply")
@@ -3749,43 +3792,37 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun finishReplyCheck(
+        id: String,
+        gen: Int,
         found: Boolean,
         alreadyReplied: Boolean,
         detail: String = "",
         rewardNote: String = ""
     ) {
+        val task = task(id)?.takeIf { it.gen == gen } ?: return
         Diag.log("reply", "核对结束 found=" + found + " already=" + alreadyReplied + " " + detail)
         if (found) {
-            replyTextSatisfied()
-            taskFlow = taskFlow
-                ?.finishRunning(StepMark.Done, detail.ifBlank {
-                    if (alreadyReplied) "最后一页已找到该回复" else "最后一页已找到本次回复"
-                })
-                ?.copy(cancelable = true)
-            succeedAndClose((if (alreadyReplied) "已有回帖" else "回复成功") + rewardNote, reply = true)
+            editPage(task.url) { it.copy(refreshing = false) }
+            succeedTask(id, gen, (if (alreadyReplied) "已有回帖" else "回复成功") + rewardNote)
         } else {
-            val site = replySiteNote.takeIf { it.isNotBlank() }?.let { "返回：$it。" }.orEmpty()
-            taskFlow = taskFlow
-                ?.finishRunning(StepMark.Warn, detail.ifBlank { "最后一页未找到本次回复" })
-                ?.withResult(FlowResult(
-                    title = "尚未核对到",
-                    message = site + "最后一页没有匹配到本次回复。可以继续刷新，或返回修改、重新提交。",
-                    mark = StepMark.Warn,
-                    primary = "刷新",
-                    action = FlowAction.RecheckReply,
-                    secondary = "重试提交",
-                    secondaryAction = FlowAction.RetryReply,
-                    tertiary = "返回修改",
-                    tertiaryAction = FlowAction.Edit,
-                    trailing = "关闭",
-                    trailingAction = FlowAction.Dismiss
-                ))
+            val site = task.siteNote.takeIf { it.isNotBlank() }?.let { "返回：$it。" }.orEmpty()
+            patchTask(id, gen) {
+                it.withFlow(it.flow.finishRunning(StepMark.Warn, detail.ifBlank { "最后一页未找到本次回复" })
+                    .withResult(FlowResult(
+                        title = "尚未核对到",
+                        message = site + "最后一页没有匹配到本次回复。可以继续刷新，或返回修改、重新提交。",
+                        mark = StepMark.Warn,
+                        primary = "刷新",
+                        action = FlowAction.RecheckReply,
+                        secondary = "重试提交",
+                        secondaryAction = FlowAction.RetryReply,
+                        tertiary = "返回修改",
+                        tertiaryAction = FlowAction.Edit,
+                        trailing = "关闭",
+                        trailingAction = FlowAction.Dismiss
+                    )))
+            }
         }
-    }
-
-    private fun replyTextSatisfied() {
-        val url = (routes.top as? AppRoute.Thread)?.url ?: return
-        editPage(url) { it.copy(refreshing = false) }
     }
 
     private fun refreshCacheStats() {
@@ -5638,6 +5675,10 @@ class MainActivity : ComponentActivity() {
     private fun rateDraftKey(tid: String, pid: String) = tid + "\u0000" + pid
 
     private fun rateDraftNow(): String {
+        val bind = rateBind
+        if (bind != null && !bind.pid.isNullOrBlank()) {
+            return rateDrafts[rateDraftKey(bind.tid, bind.pid)].orEmpty()
+        }
         val tid = draftTid() ?: return ""
         val pid = ratePid ?: return ""
         return rateDrafts[rateDraftKey(tid, pid)].orEmpty()
@@ -5648,7 +5689,7 @@ class MainActivity : ComponentActivity() {
             skipReplySave = false
             return
         }
-        val tid = draftTid() ?: return
+        val tid = replyBind?.tid ?: draftTid() ?: return
         val body = text.trim()
         if (body.isEmpty()) replyDrafts.remove(tid) else replyDrafts[tid] = body
     }
@@ -5658,8 +5699,8 @@ class MainActivity : ComponentActivity() {
             skipRateSave = false
             return
         }
-        val tid = draftTid() ?: return
-        val pid = ratePid ?: return
+        val tid = rateBind?.tid ?: draftTid() ?: return
+        val pid = rateBind?.pid ?: ratePid ?: return
         val key = rateDraftKey(tid, pid)
         val body = reason.trim()
         if (body.isEmpty()) rateDrafts.remove(key) else rateDrafts[key] = body
@@ -5678,157 +5719,298 @@ class MainActivity : ComponentActivity() {
         else -> ""
     }
 
-    private var closeToken = 0
+    private fun task(id: String): PostTask? = postTasks.find { it.id == id }
 
-    /** 成功后立刻提示，稍候关掉窗口。失败和需要重试的结果不走这里。 */
-    private fun succeedAndClose(message: String, reply: Boolean) {
-        toast(message)
-        draftTid()?.let { fetcher.markThreadFresh(it) }
-        if (reply) {
-            draftTid()?.let { replyDrafts.remove(it) }
-            skipReplySave = true
-        } else {
-            val tid = draftTid()
-            val pid = ratePid
-            if (tid != null && pid != null) rateDrafts.remove(rateDraftKey(tid, pid))
-            skipRateSave = true
+    private fun bag(id: String): TaskBag = taskBags.getOrPut(id) { TaskBag() }
+
+    private fun putTask(task: PostTask) {
+        postTasks = postTasks.filter { it.id != task.id } + task
+    }
+
+    private fun patchTask(id: String, gen: Int, block: (PostTask) -> PostTask): PostTask? {
+        val cur = postTasks.find { it.id == id && it.gen == gen } ?: return null
+        val next = block(cur)
+        postTasks = postTasks.map { if (it.id == id && it.gen == gen) next else it }
+        return next
+    }
+
+    private fun dropTask(id: String, gen: Int? = null, keepBag: Boolean = false) {
+        val cur = postTasks.find { it.id == id }
+        if (cur != null) {
+            if (gen != null && cur.gen != gen) return
+            postTasks = postTasks.filter { it.id != id }
         }
-        val token = ++closeToken
-        main.postDelayed({
-            if (token != closeToken) return@postDelayed
-            taskFlow = null
-            if (reply) {
+        if (!keepBag) taskBags.remove(id)
+    }
+
+    /** 进行中滑走只收起。已经有结果时，滑走等于关掉这一条。 */
+    private fun hideTask(id: String) {
+        val cur = task(id) ?: return
+        if (cur.flow.result != null) {
+            onFlowAction(id, FlowAction.Dismiss)
+            return
+        }
+        patchTask(id, cur.gen) { it.copy(hidden = true) }
+    }
+
+    /** 栈顶是帖子就用它；设置或附件盖在帖子上时仍算这篇。 */
+    private fun threadBind(): ComposerBind? {
+        val route = (routes.top as? AppRoute.Thread)
+            ?: routes.stack().asReversed().firstOrNull { it is AppRoute.Thread } as? AppRoute.Thread
+            ?: return null
+        val tid = tidOf(route.url) ?: return null
+        val title = threadFor(route.url)?.subject?.takeIf { it.isNotBlank() }
+            ?: route.title.ifBlank { "帖子" }
+        return ComposerBind(tid, route.url, title)
+    }
+
+    private fun viewingTid(): String? = (routes.top as? AppRoute.Thread)?.url?.let { tidOf(it) }
+
+    private fun openReplyComposer() {
+        val bind = threadBind() ?: return
+        if (postTasks.any { it.tid == bind.tid && it.kind == PostTaskKind.Reply }) return
+        skipReplySave = false
+        editingReply = false
+        editForm = null
+        replyComposerKey++
+        replyBind = bind
+        replyOpen = true
+    }
+
+    private fun currentTaskUi(): PostTaskUi {
+        var replyBusy: Set<String> = emptySet()
+        var rateBusy: Set<String> = emptySet()
+        for (task in postTasks) {
+            if (task.kind == PostTaskKind.Reply) replyBusy = replyBusy + task.tid
+            else rateBusy = rateBusy + task.tid
+        }
+        return PostTaskUi(
+            tasks = postTasks,
+            replyBusy = replyBusy,
+            rateBusy = rateBusy,
+            replyCaption = replyCaption(),
+            rateCaption = rateCaption()
+        )
+    }
+
+    private fun replyCaption(): String {
+        val bind = replyBind ?: return ""
+        val away = viewingTid() != bind.tid
+        return when {
+            editingReply && away -> "编辑回复 · " + bind.title
+            editingReply -> "编辑回复"
+            away -> "回复 · " + bind.title
+            else -> ""
+        }
+    }
+
+    private fun rateCaption(): String {
+        val bind = rateBind ?: return ""
+        return if (viewingTid() != bind.tid) "评分 · " + bind.title else ""
+    }
+
+    /** 成功只 toast，横幅马上收掉。人不在原帖也不跳回去。 */
+    private fun succeedTask(id: String, gen: Int, message: String) {
+        val task = task(id)?.takeIf { it.gen == gen } ?: return
+        toast(message)
+        fetcher.markThreadFresh(task.tid)
+        if (task.kind == PostTaskKind.Reply) {
+            replyDrafts.remove(task.tid)
+            if (replyBind?.tid == task.tid) {
+                skipReplySave = true
                 replyOpen = false
-            } else {
-                rateLoadGen++
-                rateOpen = false
+                editingReply = false
+                editForm = null
+                replyBind = null
             }
-        }, 300)
+        } else {
+            val pid = task.pid
+            if (pid != null) rateDrafts.remove(rateDraftKey(task.tid, pid))
+            if (rateBind?.tid == task.tid) {
+                skipRateSave = true
+                rateOpen = false
+                rateBind = null
+            }
+        }
+        dropTask(id, gen)
     }
 
     private fun dismissReply() {
-        if (taskFlow?.locked == true) return
-        closeToken++
         replyOpen = false
-        taskFlow = null
     }
 
     private fun dismissRate() {
-        if (taskFlow?.locked == true) return
-        closeToken++
-        rateLoadGen++
         rateOpen = false
-        taskFlow = null
     }
 
-    private fun closeTask(backToEdit: Boolean) {
-        closeToken++
-        taskFlow = null
-        if (!backToEdit) {
-            replyOpen = false
-            rateOpen = false
-        }
-    }
-
-    private fun onFlowAction(action: FlowAction) {
+    private fun onFlowAction(id: String, action: FlowAction) {
+        val task = task(id) ?: return
         when (action) {
-            FlowAction.Dismiss -> closeTask(backToEdit = false)
-            FlowAction.Edit -> closeTask(backToEdit = true)
-            FlowAction.EditPrevious -> openPreviousReply()
-            FlowAction.RetryReply -> sendReply(replyBody)
-            FlowAction.RecheckReply -> {
-                taskFlow = taskFlow
-                    ?.copy(result = null, cancelable = false)
-                    ?.let { flow ->
-                        val steps = flow.steps.map { step ->
-                            when (step.title) {
-                                "核对回复" -> step.copy(
-                                    mark = StepMark.Running,
-                                    detail = "按当前最后一页重新核对"
-                                )
-                                else -> step.copy(mark = StepMark.Done)
-                            }
-                        }
-                        flow.copy(steps = steps)
-                    }
-                verifyReply(replyBody, replySiteNote.contains("已回复"))
+            FlowAction.Dismiss -> dropTask(id)
+            FlowAction.Edit -> openTaskComposer(task)
+            FlowAction.EditPrevious -> openPreviousFromTask(task)
+            FlowAction.RetryReply -> {
+                val restarted = task.copy(
+                    gen = task.gen + 1,
+                    hidden = false,
+                    siteNote = "",
+                    flow = TaskFlow(replySteps())
+                )
+                putTask(restarted)
+                replyBind = ComposerBind(task.tid, task.url, task.title)
+                refreshThenSubmit(restarted)
             }
-            FlowAction.RetryRate -> sendRate(rateReasonDraft)
+            FlowAction.RecheckReply -> {
+                val steps = task.flow.steps.map { step ->
+                    when (step.title) {
+                        "核对回复" -> step.copy(mark = StepMark.Running, detail = "按当前最后一页重新核对")
+                        else -> step.copy(mark = StepMark.Done)
+                    }
+                }
+                patchTask(id, task.gen) {
+                    it.withFlow(it.flow.copy(steps = steps, result = null, cancelable = false))
+                }
+                verifyReply(id, task.gen, task.siteNote.contains("已回复"))
+            }
+            FlowAction.RetryRate -> retryRate(task)
             FlowAction.Login -> {
-                closeTask(backToEdit = false)
+                dropTask(id)
                 openLogin()
             }
         }
     }
 
-    private fun beginReplyFlow() {
-        taskFlow = TaskFlow(listOf(
-            FlowStep("刷新帖子", StepMark.Running, "先获取最新页面"),
-            FlowStep("提交回复", StepMark.Pending, "提交到刷新后的帖子"),
-            FlowStep("等待更新", StepMark.Pending, "等待约1秒"),
-            FlowStep("核对回复", StepMark.Pending, "按当前最后一页核对本次回复")
-        ))
+    private fun openTaskComposer(task: PostTask) {
+        if (task.kind == PostTaskKind.Reply) {
+            replyBind = ComposerBind(task.tid, task.url, task.title)
+            replyDrafts[task.tid] = task.body
+            val form = taskBags[task.id]?.editForm
+            editingReply = form != null
+            editForm = form
+            replyPrefill = form?.get("message") ?: task.body
+            replyComposerKey++
+            dropTask(task.id)
+            replyOpen = true
+        } else {
+            if (!presentRateComposer(task)) return
+            dropTask(task.id, keepBag = true)
+        }
+    }
+
+    private fun openPreviousFromTask(task: PostTask) {
+        val form = taskBags[task.id]?.editForm ?: return
+        replyPrefill = form.get("message").orEmpty()
+        editForm = form
+        editingReply = true
+        replyBind = ComposerBind(task.tid, task.url, task.title)
+        replyComposerKey++
+        dropTask(task.id)
+        replyOpen = true
+    }
+
+    private fun replySteps() = listOf(
+        FlowStep("刷新帖子", StepMark.Running, "先获取最新页面"),
+        FlowStep("提交回复", StepMark.Pending, "提交到刷新后的帖子"),
+        FlowStep("等待更新", StepMark.Pending, "等待约1秒"),
+        FlowStep("核对回复", StepMark.Pending, "按当前最后一页核对本次回复")
+    )
+
+    private fun startReplyTask(bind: ComposerBind, text: String, editing: Boolean): PostTask {
+        val id = replyTaskId(bind.tid)
+        val page = threadFor(bind.url)
+        val nextGen = (task(id)?.gen ?: 0) + 1
+        val created = PostTask(
+            id = id,
+            tid = bind.tid,
+            url = bind.url,
+            title = page?.subject?.takeIf { it.isNotBlank() } ?: bind.title,
+            kind = PostTaskKind.Reply,
+            flow = TaskFlow(
+                if (editing) listOf(FlowStep("提交修改", StepMark.Running, "正在保存之前的回复"))
+                else replySteps()
+            ),
+            body = text,
+            pageCount = (page?.pageCount ?: 1).coerceAtLeast(1),
+            lastPageUrl = page?.pages?.lastOrNull()?.second,
+            rewardTime = page?.posts?.firstOrNull { it.floor.contains("楼主") }?.time.orEmpty(),
+            gen = nextGen
+        )
+        val stored = bag(id)
+        stored.editForm = if (editing) editForm else null
+        stored.html = ""
+        putTask(created)
+        replyDrafts[bind.tid] = text
+        return created
     }
 
     /** 第一次提交没有及时回来时，单独开一步再送一次，不和上一次等待混在一起。 */
-    private fun noteSubmitRetry() {
+    private fun noteSubmitRetry(id: String, gen: Int) {
         Diag.log("reply", "第一次提交没有及时回来，准备换方式再送一次")
-        val flow = taskFlow ?: return
-        val steps = flow.steps.toMutableList()
-        val running = steps.indexOfFirst { it.mark == StepMark.Running }
-        if (running >= 0) {
-            steps[running] = steps[running].copy(mark = StepMark.Done, detail = "第一次没有及时响应")
+        patchTask(id, gen) { task ->
+            val steps = task.flow.steps.toMutableList()
+            val running = steps.indexOfFirst { it.mark == StepMark.Running }
+            if (running >= 0) {
+                steps[running] = steps[running].copy(mark = StepMark.Done, detail = "第一次没有及时响应")
+            }
+            steps.add(
+                (running + 1).coerceAtLeast(0),
+                FlowStep("再提交一次", StepMark.Running, "改用另一种方式送到站点")
+            )
+            task.withFlow(task.flow.copy(steps = steps))
         }
-        steps.add((running + 1).coerceAtLeast(0), FlowStep("再提交一次", StepMark.Running, "改用另一种方式送到站点"))
-        taskFlow = flow.copy(steps = steps)
     }
 
-    private fun continueReply(ok: Boolean, detail: String) {
+    private fun continueReply(id: String, gen: Int, ok: Boolean, detail: String) {
+        if (task(id)?.gen != gen) return
         if (!ok && isLoginExpired(detail)) {
-            failNeedLogin()
+            failNeedLogin(id, gen)
             return
         }
         val alreadyReplied = detail.contains("已经回复过")
         Diag.log("reply", "站点已返回 ok=" + ok + " already=" + alreadyReplied + " detail=" + detail)
         if (alreadyReplied) {
-            showAlreadyReplied(detail.ifBlank { "已经回复过本帖" })
+            showAlreadyReplied(id, gen, detail.ifBlank { "已经回复过本帖" })
             return
         }
         if (!ok) {
             val reason = detail.ifBlank { "站点未说明原因" }
-            replySiteNote = reason
-            taskFlow = taskFlow
-                ?.finishRunning(StepMark.Failed, reason)
-                ?.withResult(FlowResult(
-                    title = "回复未被站点接受",
-                    message = reason + "\n内容仍保留，可稍后重试。",
-                    mark = StepMark.Failed,
-                    primary = "取消",
-                    action = FlowAction.Dismiss,
-                    secondary = "重试提交",
-                    secondaryAction = FlowAction.RetryReply,
-                    tertiary = "返回修改",
-                    tertiaryAction = FlowAction.Edit
-                ))
+            patchTask(id, gen) {
+                it.copy(siteNote = reason).withFlow(
+                    it.flow.finishRunning(StepMark.Failed, reason).withResult(FlowResult(
+                        title = "回复未被站点接受",
+                        message = reason + "\n内容仍保留，可稍后重试。",
+                        mark = StepMark.Failed,
+                        primary = "取消",
+                        action = FlowAction.Dismiss,
+                        secondary = "重试提交",
+                        secondaryAction = FlowAction.RetryReply,
+                        tertiary = "返回修改",
+                        tertiaryAction = FlowAction.Edit
+                    ))
+                )
+            }
             return
         }
-        replySiteNote = ""
-        taskFlow = taskFlow
-            ?.finishRunning(StepMark.Done, "站点已收下")
-            ?.startNext("等待约1秒")
-        // 新分页有时要过一会儿才建好，这段等待单独占一步
+        patchTask(id, gen) {
+            it.copy(siteNote = "").withFlow(
+                it.flow.finishRunning(StepMark.Done, "站点已收下").startNext("等待约1秒")
+            )
+        }
         main.postDelayed({
-            taskFlow = taskFlow
-                ?.finishRunning(StepMark.Done, "等待完毕")
-                ?.startNext("按当前最后一页核对本次回复")
-            verifyReply(replyBody, false)
+            if (task(id)?.gen != gen) return@postDelayed
+            patchTask(id, gen) {
+                it.withFlow(
+                    it.flow.finishRunning(StepMark.Done, "等待完毕")
+                        .startNext("按当前最后一页核对本次回复")
+                )
+            }
+            verifyReply(id, gen, false)
         }, 1000)
     }
 
-    private fun replyNotSent(message: String) {
-        taskFlow = taskFlow
-            ?.finishRunning(StepMark.Failed, "没有送到站点")
-            ?.withResult(FlowResult(
+    private fun replyNotSent(id: String, gen: Int, message: String) {
+        patchTask(id, gen) {
+            it.withFlow(it.flow.finishRunning(StepMark.Failed, "没有送到站点").withResult(FlowResult(
                 title = "回复没有发出去",
                 message = "提交中断：" + message.ifBlank { "超时" } + "。写下的内容还在，可以再试一次。",
                 mark = StepMark.Failed,
@@ -5836,26 +6018,31 @@ class MainActivity : ComponentActivity() {
                 action = FlowAction.RetryReply,
                 secondary = "返回修改",
                 secondaryAction = FlowAction.Edit
-            ))
+            )))
+        }
     }
 
     /** 「已经回复过」只提供取消；找到自己的原回复后，再补上编辑。 */
-    private fun showAlreadyReplied(reason: String) {
-        replySiteNote = reason
-        editForm = null
-        val gen = ++ownReplyGen
-        taskFlow = taskFlow
-            ?.finishRunning(StepMark.Failed, reason)
-            ?.withResult(alreadyRepliedResult(reason, edit = false))
-        val tid = threadTid()
+    private fun showAlreadyReplied(id: String, gen: Int, reason: String) {
+        val posted = patchTask(id, gen) {
+            it.copy(siteNote = reason).withFlow(
+                it.flow.finishRunning(StepMark.Failed, reason)
+                    .withResult(alreadyRepliedResult(reason, edit = false))
+            )
+        } ?: return
         val uid = currentAccountId
-        if (tid == null || uid.isNullOrBlank()) return
+        if (uid.isNullOrBlank()) return
+        val watch = ++bag(id).ownReplyGen
+        val htmlFallback = bag(id).html
         Thread {
-            val ready = runCatching { loadPreviousReply(tid, uid) }.getOrNull()
+            val ready = runCatching { loadPreviousReply(posted.tid, uid, htmlFallback) }.getOrNull()
             runOnUiThread {
-                if (gen != ownReplyGen || ready == null) return@runOnUiThread
-                editForm = ready
-                taskFlow = taskFlow?.copy(result = alreadyRepliedResult(reason, edit = true))
+                val stored = taskBags[id] ?: return@runOnUiThread
+                if (watch != stored.ownReplyGen || task(id)?.gen != gen || ready == null) return@runOnUiThread
+                stored.editForm = ready
+                patchTask(id, gen) {
+                    it.withFlow(it.flow.copy(result = alreadyRepliedResult(reason, edit = true)))
+                }
             }
         }.start()
     }
@@ -5871,14 +6058,14 @@ class MainActivity : ComponentActivity() {
     )
 
     /** 用「只看该作者」定位自己的回帖，再打开编辑表单。找不到就只留取消。 */
-    private fun loadPreviousReply(tid: String, uid: String): FormDef? {
+    private fun loadPreviousReply(tid: String, uid: String, htmlFallback: String): FormDef? {
         val pageUrl = SITE + "forum.php?mod=viewthread&tid=" + tid + "&authorid=" + uid + "&page=1"
         val pageHtml = httpGet(desktopThreadUrl(pageUrl), "reply")
         val pid = Regex("action=edit&(?:amp;)?[^\"']*pid=(\\d+)").findAll(pageHtml)
             .map { it.groupValues[1] }
             .lastOrNull()
             ?: return null
-        val fid = Site.parseFid(pageHtml) ?: Site.parseFid(lastHtml) ?: return null
+        val fid = Site.parseFid(pageHtml) ?: Site.parseFid(htmlFallback) ?: return null
         val editUrl = SITE + "forum.php?mod=post&action=edit&fid=" + fid + "&tid=" + tid + "&pid=" + pid
         val editHtml = httpGet(desktopThreadUrl(editUrl), "reply")
         val form = Site.parseForm(editHtml, "#postform")
@@ -5892,42 +6079,42 @@ class MainActivity : ComponentActivity() {
         return form
     }
 
-    private fun openPreviousReply() {
-        val form = editForm ?: return
-        replyPrefill = form.get("message").orEmpty()
-        editingReply = true
-        replyComposerKey++
-        closeTask(backToEdit = true)
-    }
-
-    private fun sendEdit(text: String) {
+    private fun sendEdit(bind: ComposerBind, text: String) {
         val form = editForm ?: return
         form.set("message", text)
-        replyBody = text
-        taskFlow = TaskFlow(listOf(FlowStep("提交修改", StepMark.Running, "正在保存之前的回复")))
+        val created = startReplyTask(bind, text, editing = true)
+        val id = created.id
+        val gen = created.gen
+        replyOpen = false
         submit(
             form,
             pageFirst = false,
             dumpKind = "edit",
             onFallback = { },
             onXml = { ok, detail ->
+                if (task(id)?.gen != gen) return@submit
                 if (ok) {
                     editForm = null
                     editingReply = false
                     replyComposerKey = 0
-                    succeedAndClose("已更新之前的回复", reply = true)
+                    succeedTask(id, gen, "已更新之前的回复")
                 } else {
-                    continueReply(ok, detail)
+                    continueReply(id, gen, ok, detail)
                 }
             },
-            onFailed = { replyNotSent(it) }
+            onFailed = { replyNotSent(id, gen, it) }
         )
     }
 
-    /** 回复：用页面里的 #fastpostform 字段，补上 message 后 POST（带 inajax=1 拿纯文本结果） */
+    /** 回复发到输入栏绑定的那篇帖子，不跟用户当前停在哪一页走。 */
     private fun sendReply(text: String) {
-        if (editForm != null) {
-            sendEdit(text)
+        val bind = replyBind ?: threadBind() ?: run {
+            toast("没有找到要回复的帖子")
+            return
+        }
+        replyBind = bind
+        if (editForm != null && editingReply) {
+            sendEdit(bind, text)
             return
         }
         prefetchToken++
@@ -5940,15 +6127,19 @@ class MainActivity : ComponentActivity() {
             toast("回复内容不能为空")
             return
         }
-        replyBody = text
-        beginReplyFlow()
-        // 先刷新帖子，用刷新后的页面提交回复，避免旧页面里的 formhash/会话与站点不同步导致回复异常。
-        reload { refreshed ->
-            if (taskFlow == null) return@reload
-            if (!refreshed) {
-                taskFlow = taskFlow
-                    ?.finishRunning(StepMark.Failed, "刷新失败")
-                    ?.withResult(FlowResult(
+        val task = startReplyTask(bind, text, editing = false)
+        replyOpen = false
+        refreshThenSubmit(task)
+    }
+
+    private fun refreshThenSubmit(origin: PostTask) {
+        val id = origin.id
+        val gen = origin.gen
+        fetchThreadHtml(origin.url) { html ->
+            if (task(id)?.gen != gen) return@fetchThreadHtml
+            if (html.isNullOrBlank() || !looksLikeThread(html)) {
+                patchTask(id, gen) {
+                    it.withFlow(it.flow.finishRunning(StepMark.Failed, "刷新失败").withResult(FlowResult(
                         title = "回复没有发出去",
                         message = "没能先刷新帖子，回复尚未提交。内容还在，可以再试一次。",
                         mark = StepMark.Failed,
@@ -5956,23 +6147,41 @@ class MainActivity : ComponentActivity() {
                         action = FlowAction.RetryReply,
                         secondary = "返回修改",
                         secondaryAction = FlowAction.Edit
-                    ))
-                return@reload
+                    )))
+                }
+                return@fetchThreadHtml
             }
-            taskFlow = taskFlow
-                ?.finishRunning(StepMark.Done, "已获取最新页面")
-                ?.startNext("正在提交到刷新后的帖子")
-            submitReplyOnFreshPage(text)
+            bag(id).html = html
+            val parsed = runCatching { Site.parseThread(html) }.getOrNull()
+            patchTask(id, gen) { current ->
+                val counted = if (parsed != null && parsed.posts.isNotEmpty()) {
+                    current.copy(
+                        title = parsed.subject.ifBlank { current.title },
+                        pageCount = parsed.pageCount.coerceAtLeast(1),
+                        lastPageUrl = parsed.pages.lastOrNull()?.second ?: current.lastPageUrl,
+                        rewardTime = current.rewardTime.ifBlank {
+                            parsed.posts.firstOrNull { post -> post.floor.contains("楼主") }?.time.orEmpty()
+                        }
+                    )
+                } else current
+                counted.withFlow(
+                    counted.flow.finishRunning(StepMark.Done, "已获取最新页面")
+                        .startNext("正在提交到刷新后的帖子")
+                )
+            }
+            submitReplyOnFreshPage(id, gen, html)
         }
     }
 
-    /** 用刷新后的 lastHtml 里的 #fastpostform 提交回复。 */
-    private fun submitReplyOnFreshPage(text: String) {
-        val form = Site.parseForm(lastHtml, "#fastpostform")
+    /** 用这次刷新到的页面提交回复，不读当前屏幕上的 lastHtml。 */
+    private fun submitReplyOnFreshPage(id: String, gen: Int, html: String) {
+        val bound = task(id)?.takeIf { it.gen == gen } ?: return
+        val text = bound.body
+        val form = Site.parseForm(html, "#fastpostform")
         Diag.log(
             "reply",
             "提交开始 textLen=" + text.length + " 有快速回复框=" + (form != null) +
-                " tid=" + threadTid() + " lastHtml=" + lastHtml.length
+                " tid=" + bound.tid + " html=" + html.length
         )
         if (form != null) {
             form.set("message", text)
@@ -5981,29 +6190,29 @@ class MainActivity : ComponentActivity() {
                 form,
                 pageFirst = true,
                 dumpKind = "reply",
-                onFallback = { noteSubmitRetry() },
-                onXml = { ok, detail -> continueReply(ok, detail) },
-                onFailed = { replyNotSent(it) }
+                onFallback = { noteSubmitRetry(id, gen) },
+                onXml = { ok, detail -> continueReply(id, gen, ok, detail) },
+                onFailed = { replyNotSent(id, gen, it) }
             )
             return
         }
-        // 页面里没有快速回复框时，用 formhash + tid 自己拼一次提交
-        val tid = threadTid()
-        val formhash = Site.parseFormhash(lastHtml)
-        if (tid == null || formhash == null) {
-            taskFlow = taskFlow?.finishRunning(StepMark.Failed, "缺少会话信息")?.withResult(FlowResult(
-                title = "回复没有发出去",
-                message = "页面上没有回复所需的会话信息。重新登录后再试一次。",
-                mark = StepMark.Failed,
-                primary = "去登录",
-                action = FlowAction.Login,
-                secondary = "返回修改",
-                secondaryAction = FlowAction.Edit
-            ))
+        val formhash = Site.parseFormhash(html)
+        if (formhash == null) {
+            patchTask(id, gen) {
+                it.withFlow(it.flow.finishRunning(StepMark.Failed, "缺少会话信息").withResult(FlowResult(
+                    title = "回复没有发出去",
+                    message = "页面上没有回复所需的会话信息。重新登录后再试一次。",
+                    mark = StepMark.Failed,
+                    primary = "去登录",
+                    action = FlowAction.Login,
+                    secondary = "返回修改",
+                    secondaryAction = FlowAction.Edit
+                )))
+            }
             return
         }
-        val fid = Site.parseFid(lastHtml).orEmpty()
-        val url = SITE + "forum.php?mod=post&action=reply&fid=" + fid + "&tid=" + tid +
+        val fid = Site.parseFid(html).orEmpty()
+        val url = SITE + "forum.php?mod=post&action=reply&fid=" + fid + "&tid=" + bound.tid +
             "&extra=&replysubmit=yes&infloat=yes&handlekey=fastpost&inajax=1"
         val fields = listOf(
             "formhash" to formhash,
@@ -6017,11 +6226,12 @@ class MainActivity : ComponentActivity() {
             java.net.URLEncoder.encode(k, "UTF-8") + "=" + java.net.URLEncoder.encode(v, "UTF-8")
         }) { r ->
             runOnUiThread {
+                if (task(id)?.gen != gen) return@runOnUiThread
                 r.onSuccess { xml ->
-                    acceptSubmit("reply", xml) { ok, detail -> continueReply(ok, detail) }
+                    acceptSubmit("reply", xml) { ok, detail -> continueReply(id, gen, ok, detail) }
                 }.onFailure {
                     dumpText("submit-reply-timeout", it.message.orEmpty())
-                    replyNotSent(it.message ?: "超时")
+                    replyNotSent(id, gen, it.message ?: "超时")
                 }
             }
         }
@@ -6077,29 +6287,31 @@ class MainActivity : ComponentActivity() {
         return marks.any { text.contains(it) }
     }
 
-    /** Cookie 过期：留在当前窗口里说明，并给出重新登录。窗口还没开时才用系统对话框。 */
-    private fun failNeedLogin() {
+    /** Cookie 过期：写进对应横幅。没有进行中的回复或评分时，才用登录弹窗。 */
+    private fun failNeedLogin(taskId: String? = null, gen: Int? = null) {
         loggedIn = false
         persistLoginState()
         refreshExchangeState()
         Diag.log("login", "提交时发现登录已失效")
-        val flow = taskFlow
-        if (flow == null) {
+        val current = taskId?.let { task(it) }?.takeIf { gen == null || it.gen == gen }
+        if (current == null) {
             busy = false
             replyOpen = false
             rateOpen = false
             loginExpiredAsk = true
             return
         }
-        taskFlow = flow.finishRunning(StepMark.Failed, "登录已失效").withResult(FlowResult(
-            title = "需要重新登录",
-            message = "站点那边的登录有效期到了。重新登录后可以再发一次。",
-            mark = StepMark.Failed,
-            primary = "去登录",
-            action = FlowAction.Login,
-            secondary = "稍后",
-            secondaryAction = FlowAction.Dismiss
-        ))
+        patchTask(current.id, current.gen) {
+            it.withFlow(it.flow.finishRunning(StepMark.Failed, "登录已失效").withResult(FlowResult(
+                title = "需要重新登录",
+                message = "站点那边的登录有效期到了。重新登录后可以再发一次。",
+                mark = StepMark.Failed,
+                primary = "去登录",
+                action = FlowAction.Login,
+                secondary = "稍后",
+                secondaryAction = FlowAction.Dismiss
+            )))
+        }
     }
 
     /**
@@ -6144,96 +6356,158 @@ class MainActivity : ComponentActivity() {
         set(value) { threadVm.ratePid = value }
 
     private fun openRate(pid: String) {
-        ratePid = pid
+        val bind = threadBind() ?: run { toast("拿不到帖子 ID"); return }
+        if (postTasks.any { it.tid == bind.tid && it.kind == PostTaskKind.Rate }) return
+        beginRateLoad(bind, pid)
+    }
+
+    private fun beginRateLoad(bind: ComposerBind, pid: String) {
         if (!loggedIn) {
             toast("当前会话没有登录，请先登录再评分")
             openLogin()
             return
         }
-        val tid = threadTid() ?: run { toast("拿不到帖子 ID"); return }
-        val urls = listOf(
-            SITE + "forum.php?mod=misc&action=rate&tid=" + tid + "&pid=" + pid + "&infloat=yes&handlekey=rate",
-            SITE + "forum.php?mod=misc&action=rate&tid=" + tid + "&pid=" + pid,
-            SITE + "forum.php?mod=misc&action=rate&tid=" + tid + "&pid=" + pid + "&infloat=yes&handlekey=rate&inajax=1"
+        val id = rateTaskId(bind.tid)
+        val gen = (task(id)?.gen ?: 0) + 1
+        val task = PostTask(
+            id = id,
+            tid = bind.tid,
+            url = bind.url,
+            title = bind.title,
+            kind = PostTaskKind.Rate,
+            pid = pid,
+            gen = gen,
+            flow = TaskFlow(
+                steps = listOf(FlowStep("读取评分项", StepMark.Running, "正在打开评分页")),
+                cancelable = true
+            )
         )
+        val stored = bag(id)
+        stored.html = if (showingThread(bind.url)) lastHtml else ""
+        stored.rateForm = null
+        putTask(task)
         skipRateSave = false
-        rateOpen = true
-        closeToken++
-        val gen = ++rateLoadGen
-        taskFlow = TaskFlow(
-            steps = listOf(FlowStep("读取评分项", StepMark.Running, "正在打开评分页")),
-            cancelable = true
+        val urls = listOf(
+            SITE + "forum.php?mod=misc&action=rate&tid=" + bind.tid + "&pid=" + pid + "&infloat=yes&handlekey=rate",
+            SITE + "forum.php?mod=misc&action=rate&tid=" + bind.tid + "&pid=" + pid,
+            SITE + "forum.php?mod=misc&action=rate&tid=" + bind.tid + "&pid=" + pid + "&infloat=yes&handlekey=rate&inajax=1"
         )
-        tryRate(urls, 0, gen)
+        tryRate(id, gen, urls, 0)
     }
 
-    private fun tryRate(urls: List<String>, index: Int, gen: Int) {
-        if (gen != rateLoadGen || !rateOpen) return
+    private fun tryRate(id: String, gen: Int, urls: List<String>, index: Int) {
+        val current = task(id)?.takeIf { it.gen == gen } ?: return
         prefetchToken++
         if (index >= urls.size) {
-            // 评分页解析不到时，按本站真实表单结构直接拼一份可提交的表单（不再跳网页）
-            val tid = threadTid()
-            val pid = ratePid
-            val hash = lastHtml.let { Site.parseFormhash(it) }
-            if (tid == null || pid == null || hash == null) {
-                taskFlow = taskFlow?.finishRunning(StepMark.Failed, "没有读到评分项")?.withResult(FlowResult(
-                    title = "打不开评分",
-                    message = if (hash == null) "页面上没有会话信息，重新登录后再试。" else "没有拿到这层楼的评分信息。",
-                    mark = StepMark.Failed,
-                    primary = if (hash == null) "去登录" else "关闭",
-                    action = if (hash == null) FlowAction.Login else FlowAction.Dismiss
-                ))
+            val hash = Site.parseFormhash(bag(id).html.ifBlank { lastHtml })
+            val pid = current.pid
+            if (pid == null || hash == null) {
+                patchTask(id, gen) {
+                    it.withFlow(it.flow.finishRunning(StepMark.Failed, "没有读到评分项").withResult(FlowResult(
+                        title = "打不开评分",
+                        message = if (hash == null) "页面上没有会话信息，重新登录后再试。" else "没有拿到这层楼的评分信息。",
+                        mark = StepMark.Failed,
+                        primary = if (hash == null) "去登录" else "关闭",
+                        action = if (hash == null) FlowAction.Login else FlowAction.Dismiss
+                    )))
+                }
                 return
             }
-            rateFormDef = FormDef(
+            val stored = bag(id)
+            stored.rateForm = FormDef(
                 SITE + "forum.php?mod=misc&action=rate&ratesubmit=yes&infloat=yes&handlekey=rate",
                 mutableListOf(
                     "formhash" to hash,
-                    "tid" to tid,
+                    "tid" to current.tid,
                     "pid" to pid,
-                    "referer" to (navUrl()),
+                    "referer" to current.url,
                     "handlekey" to "rate"
                 )
             )
-            rateReasonName = "reason"
-            rateFields = listOf(
+            stored.rateReasonName = "reason"
+            stored.rateFields = listOf(
                 Triple("score3", "血液", "3"),
                 Triple("score4", "追随", "1"),
                 Triple("score8", "堕落", "1")
             )
-            taskFlow = null
+            val ready = task(id)?.takeIf { it.gen == gen } ?: return
+            presentRateComposer(ready)
+            dropTask(id, gen, keepBag = true)
             return
         }
-        if (index > 0) taskFlow = taskFlow?.runningDetail("这一页没有评分表，正在再找")
+        if (index > 0) {
+            patchTask(id, gen) { it.withFlow(it.flow.runningDetail("这一页没有评分表，正在再找")) }
+        }
         fetcher.fetch(urls[index]) { r ->
             runOnUiThread {
-                if (gen != rateLoadGen || !rateOpen) return@runOnUiThread
+                if (task(id)?.gen != gen) return@runOnUiThread
                 r.onSuccess { raw ->
                     val html = Site.unwrapCdata(raw)
                     val sels = listOf("#rateform", "form[name=rateform]", "#fwin_rate form", "form[action*=rate]")
                     val form = Site.parseFormAny(html, sels)
                     if (form == null) {
-                        tryRate(urls, index + 1, gen)
+                        tryRate(id, gen, urls, index + 1)
                         return@onSuccess
                     }
-                    rateFormDef = form
-                    rateSourceHtml = html
-                    rateReasonName = sels.firstNotNullOfOrNull { Site.textareaName(html, it) }
-                    rateFields = sels.firstNotNullOfOrNull { s2 ->
+                    val stored = bag(id)
+                    stored.rateForm = form
+                    stored.rateSourceHtml = html
+                    stored.rateReasonName = sels.firstNotNullOfOrNull { Site.textareaName(html, it) }
+                    stored.rateFields = sels.firstNotNullOfOrNull { s2 ->
                         Site.scoreOptions(html, s2).ifEmpty { null }
                     } ?: emptyList()
-                    taskFlow = null
-                }.onFailure { tryRate(urls, index + 1, gen) }
+                    val ready = task(id)?.takeIf { it.gen == gen } ?: return@onSuccess
+                    presentRateComposer(ready)
+                    dropTask(id, gen, keepBag = true)
+                }.onFailure { tryRate(id, gen, urls, index + 1) }
             }
         }
     }
 
+    /** 评分项读好后立刻打开输入栏，人在不在原帖都一样。 */
+    private fun presentRateComposer(task: PostTask): Boolean {
+        val stored = taskBags[task.id] ?: return false
+        val form = stored.rateForm ?: return false
+        rateBind = ComposerBind(task.tid, task.url, task.title, task.pid)
+        ratePid = task.pid
+        rateFormDef = form
+        rateReasonName = stored.rateReasonName
+        rateFields = stored.rateFields
+        rateSourceHtml = stored.rateSourceHtml
+        val pid = task.pid
+        if (pid != null && task.body.isNotBlank()) {
+            rateDrafts[rateDraftKey(task.tid, pid)] = task.body
+        }
+        rateOpen = true
+        return true
+    }
+
+    private fun retryRate(current: PostTask) {
+        val stored = taskBags[current.id]
+        if (stored?.rateForm == null) {
+            val pid = current.pid ?: return
+            dropTask(current.id)
+            beginRateLoad(ComposerBind(current.tid, current.url, current.title, pid), pid)
+            return
+        }
+        rateBind = ComposerBind(current.tid, current.url, current.title, current.pid)
+        ratePid = current.pid
+        rateFormDef = stored.rateForm
+        rateReasonName = stored.rateReasonName
+        rateFields = stored.rateFields
+        rateSourceHtml = stored.rateSourceHtml
+        sendRate(current.body)
+    }
+
     private fun sendRate(reason: String) {
-        val form = rateFormDef ?: return
-        rateReasonDraft = reason
-        rateReasonName?.let { form.set(it, reason) }
-        // 每个分值字段只取“数值最大且非空”的那一档，避免把空值/请选择提交上去
-        for ((name, opts) in rateFields.groupBy { it.first }) {
+        val bind = rateBind ?: return
+        val id = rateTaskId(bind.tid)
+        val stored = taskBags[id]
+        val form = stored?.rateForm ?: rateFormDef ?: return
+        val fields = stored?.rateFields ?: rateFields
+        val reasonName = stored?.rateReasonName ?: rateReasonName
+        reasonName?.let { form.set(it, reason) }
+        for ((name, opts) in fields.groupBy { it.first }) {
             val best = opts
                 .filter { it.third.isNotBlank() && it.third != "0" }
                 .maxByOrNull { it.third.toIntOrNull() ?: Int.MIN_VALUE }
@@ -6242,53 +6516,66 @@ class MainActivity : ComponentActivity() {
         if (form.action.contains("action=rate") && !form.action.contains("ratesubmit=yes")) {
             form.action = form.action + (if (form.action.contains("?")) "&" else "?") + "ratesubmit=yes"
         }
-        taskFlow = TaskFlow(listOf(
-            FlowStep("提交评分", StepMark.Running, "正在把分数送到站点"),
-            FlowStep("刷新帖子", StepMark.Pending, "记下之后再打开帖子，确认分数已经写上")
-        ))
+        val gen = (task(id)?.gen ?: 0) + 1
+        val posted = PostTask(
+            id = id,
+            tid = bind.tid,
+            url = bind.url,
+            title = bind.title,
+            kind = PostTaskKind.Rate,
+            pid = bind.pid,
+            body = reason,
+            gen = gen,
+            flow = TaskFlow(listOf(
+                FlowStep("提交评分", StepMark.Running, "正在把分数送到站点"),
+                FlowStep("刷新帖子", StepMark.Pending, "记下之后再打开帖子，确认分数已经写上")
+            ))
+        )
+        if (stored != null) {
+            stored.rateForm = form
+            rateSourceHtml = stored.rateSourceHtml
+        }
+        val pid = bind.pid
+        if (pid != null) rateDrafts[rateDraftKey(bind.tid, pid)] = reason
+        putTask(posted)
+        rateOpen = false
         submit(
             form,
             pageFirst = false,
             dumpKind = "rate",
-            onFallback = { taskFlow = taskFlow?.runningDetail("站点没有及时响应，正在再试一次") },
+            onFallback = {
+                patchTask(id, gen) { it.withFlow(it.flow.runningDetail("站点没有及时响应，正在再试一次")) }
+            },
             onXml = { ok, detail ->
+                if (task(id)?.gen != gen) return@submit
                 if (!ok && isLoginExpired(detail)) {
-                    failNeedLogin()
+                    failNeedLogin(id, gen)
                     return@submit
                 }
                 if (!ok) {
-                    taskFlow = taskFlow
-                        ?.finishRunning(StepMark.Failed, detail.ifBlank { "站点没有收下" })
-                        ?.withResult(FlowResult(
-                            title = "评分没有记下",
-                            message = detail.ifBlank { "站点拒绝了这次评分。" },
-                            mark = StepMark.Failed,
-                            primary = "返回修改",
-                            action = FlowAction.Edit
-                        ))
+                    patchTask(id, gen) {
+                        it.withFlow(it.flow.finishRunning(StepMark.Failed, detail.ifBlank { "站点没有收下" })
+                            .withResult(FlowResult(
+                                title = "评分没有记下",
+                                message = detail.ifBlank { "站点拒绝了这次评分。" },
+                                mark = StepMark.Failed,
+                                primary = "返回修改",
+                                action = FlowAction.Edit
+                            )))
+                    }
                     return@submit
                 }
-                taskFlow = taskFlow
-                    ?.finishRunning(StepMark.Done, "站点已收下")
-                    ?.startNext("正在重新打开帖子")
-                reload { refreshed ->
-                    if (refreshed) {
-                        taskFlow = taskFlow
-                            ?.finishRunning(StepMark.Done, "帖子已更新")
-                            ?.copy(cancelable = true)
-                        succeedAndClose("评分成功", reply = false)
-                    } else {
-                        taskFlow = taskFlow
-                            ?.finishRunning(StepMark.Warn, "帖子暂时没刷新出来")
-                            ?.copy(cancelable = true)
-                        succeedAndClose("评分已提交", reply = false)
-                    }
+                patchTask(id, gen) {
+                    it.withFlow(it.flow.finishRunning(StepMark.Done, "站点已收下").startNext("正在重新打开帖子"))
+                }
+                fetchThreadHtml(bind.url) { html ->
+                    if (task(id)?.gen != gen) return@fetchThreadHtml
+                    succeedTask(id, gen, if (!html.isNullOrBlank() && looksLikeThread(html)) "评分成功" else "评分已提交")
                 }
             },
             onFailed = { message ->
-                taskFlow = taskFlow
-                    ?.finishRunning(StepMark.Failed, "没有送到站点")
-                    ?.withResult(FlowResult(
+                patchTask(id, gen) {
+                    it.withFlow(it.flow.finishRunning(StepMark.Failed, "没有送到站点").withResult(FlowResult(
                         title = "评分没有发出去",
                         message = "提交中断：" + message.ifBlank { "超时" } + "。可以再试一次。",
                         mark = StepMark.Failed,
@@ -6296,7 +6583,8 @@ class MainActivity : ComponentActivity() {
                         action = FlowAction.RetryRate,
                         secondary = "返回修改",
                         secondaryAction = FlowAction.Edit
-                    ))
+                    )))
+                }
             }
         )
     }
