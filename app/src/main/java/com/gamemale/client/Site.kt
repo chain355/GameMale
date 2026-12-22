@@ -9,9 +9,9 @@ const val SITE = "https://www.gamemale.com/"
 
 /**
  * 底部导航直达版块：按发布时间倒序（不是最后回复）。
- * 列表走手机模板（mobile=yes）才能拿到每帖头像。电脑 UA 即使带这个参数也会被
- * 转到 misc.php?mod=mobile，所以只能交给本来就是手机 UA 的 WebView。
- * 详情不带 mobile=，Fetcher 会补 mobile=no，继续用电脑模板取预览图。
+ * 列表地址仍带 mobile=yes，方便沿用原来的路由和快照键；直连取页时会改成
+ * mobile=no，因为电脑 UA 带 mobile=yes 会被转到 misc.php?mod=mobile。
+ * 详情不带 mobile=，取页时补 mobile=no，继续用电脑模板。
  */
 const val ANIME_URL =
     SITE + "forum.php?mod=forumdisplay&fid=150&filter=dateline&orderby=dateline&typeid=831&mobile=yes"
@@ -520,7 +520,8 @@ object Site {
             html.contains("cf-browser-verification") ||
             html.contains("验证组件") ||
             html.contains("Just a moment") ||
-            html.contains("Verifying you are human")
+            html.contains("Verifying you are human") ||
+            (html.length < 20_000 && (html.contains("请稍候") || html.contains("turnstile")))
 
     /**
      * 购买页/购买返回页上站点给的提示语（权限不足、金币不足、不能购买自己附件等）。
@@ -944,7 +945,10 @@ object Site {
                     thumbs = collectThumbs(tr),
                     authorUid = Regex("space-uid-(\\d+)").find(
                         tr.selectFirst("td.by a[href*=space-uid]")?.absUrl("href").orEmpty()
-                    )?.groupValues?.get(1).orEmpty()
+                    )?.groupValues?.get(1).orEmpty(),
+                    avatar = Regex("space-uid-(\\d+)").find(
+                        tr.selectFirst("td.by a[href*=space-uid]")?.absUrl("href").orEmpty()
+                    )?.groupValues?.get(1)?.let { avatarUrl(it) }.orEmpty()
                 )
             )
         }

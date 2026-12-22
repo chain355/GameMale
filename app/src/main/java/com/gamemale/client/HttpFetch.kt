@@ -16,18 +16,28 @@ internal fun mergeDesktopCookie(raw: String?): String {
 }
 
 /**
+ * 直连取页时钉在电脑模板。
+ * 电脑 UA 带 mobile=yes 会被站点转到 misc.php?mod=mobile，所以列表也改成 mobile=no。
+ */
+internal fun desktopFetchUrl(url: String): String {
+    if (!url.contains("gamemale.com")) return url
+    val rewritten = url.replace("mobile=yes", "mobile=no")
+    if (rewritten.contains("mobile=")) return rewritten
+    val sep = if (rewritten.contains("?")) "&" else "?"
+    return rewritten + sep + "mobile=no"
+}
+
+/**
  * 直连模拟请求：不经过隐藏 WebView，直接按浏览器的方式构造 HTTP 请求。
  *
- * 适用场景是接口式动作（每日签到、抽卡、打招呼、表态这类 GET/POST）：
- * 每个请求独立构造、独立连接，不存在 WebView 单实例排队时的串页问题，
- * 速度也快得多。登录 Cookie 每次请求现从 CookieManager 取（账号切换后即时生效），
+ * 打开帖子、版块列表、搜索、评分页这类只读页面，以及每日签到、抽卡、打招呼、
+ * 表态这类接口，都走这里。登录 Cookie 每次请求现从 CookieManager 取，
  * 站点回写的 Set-Cookie 同步回 CookieManager，和 WebView 保持同一份会话。
  *
- * 打开帖子、版块列表仍走 Fetcher 的 WebView：那边要靠真实页面环境
- * 过 Cloudflare 验证和等脚本把 DOM 补齐。预览图预取改走这里，
- * 和打开帖子并行，互不抢那一个隐藏 WebView。
+ * 登录页、Cloudflare 验证页，以及回复/评分/投票这类要靠页内表单的提交，
+ * 仍留给 WebView。直连若拿到验证页，由调用方回退到隐藏 WebView。
  *
- * 所有请求在单条后台线程上串行执行，避免同一时刻对站点并发轰炸；
+ * 预取、日常任务走单线程队列；打开页面走另一条短队列，避免被预览图预取堵住。
  * 回调统一切回主线程。
  */
 object HttpFetch {
@@ -36,6 +46,9 @@ object HttpFetch {
     private val pool = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gm-http").apply { isDaemon = true }
     }
+    private val pagePool = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "gm-http-page").apply { isDaemon = true }
+    }
 
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
@@ -43,6 +56,14 @@ object HttpFetch {
 
     fun get(url: String, referer: String = SITE, cb: (Result<String>) -> Unit) {
         request("GET", url, null, referer, cb)
+    }
+
+    /** 打开帖子/列表等前台页面：独立队列，并允许把 403 验证页正文交回去。 */
+    fun getPage(url: String, fresh: Boolean = false, referer: String = SITE, cb: (Result<String>) -> Unit) {
+        request(
+            "GET", desktopFetchUrl(url), null, referer, cb,
+            pool = pagePool, fresh = fresh, keepErrorBody = true
+        )
     }
 
     fun postForm(url: String, body: String, referer: String = SITE, cb: (Result<String>) -> Unit) {
@@ -54,11 +75,14 @@ object HttpFetch {
         url: String,
         body: String?,
         referer: String,
-        cb: (Result<String>) -> Unit
+        cb: (Result<String>) -> Unit,
+        pool: java.util.concurrent.ExecutorService = this.pool,
+        fresh: Boolean = false,
+        keepErrorBody: Boolean = false
     ) {
         pool.execute {
             val started = System.currentTimeMillis()
-            val result = runCatching { execute(method, url, body, referer) }
+            val result = runCatching { execute(method, url, body, referer, fresh, keepErrorBody) }
             val ms = System.currentTimeMillis() - started
             result.onSuccess { (code, text, hops) ->
                 Diag.log(
@@ -77,7 +101,14 @@ object HttpFetch {
      * GET 手动跟随跳转，避免被悄悄转到手机版。POST 不跟随。
      * 日志只记状态码、长度和跳转次数，不记 Cookie 和正文。
      */
-    private fun execute(method: String, url: String, body: String?, referer: String): Triple<Int, String, Int> {
+    private fun execute(
+        method: String,
+        url: String,
+        body: String?,
+        referer: String,
+        fresh: Boolean = false,
+        keepErrorBody: Boolean = false
+    ): Triple<Int, String, Int> {
         var current = url
         var currentMethod = method
         var currentBody = body
@@ -86,7 +117,7 @@ object HttpFetch {
         var hops = 0
         for (hop in 0 until 6) {
             hops = hop
-            val conn = open(current, currentMethod, currentBody, referer)
+            val conn = open(current, currentMethod, currentBody, referer, fresh)
             if (currentBody != null) {
                 conn.outputStream.use { it.write(currentBody.toByteArray(Charsets.UTF_8)) }
             }
@@ -101,11 +132,19 @@ object HttpFetch {
             currentMethod = "GET"
             currentBody = null
         }
-        if (code !in 200..299) throw IOException("HTTP " + code)
+        if (code !in 200..299 && !(keepErrorBody && text.isNotBlank())) {
+            throw IOException("HTTP " + code)
+        }
         return Triple(code, text, hops)
     }
 
-    private fun open(url: String, method: String, body: String?, referer: String): HttpURLConnection {
+    private fun open(
+        url: String,
+        method: String,
+        body: String?,
+        referer: String,
+        fresh: Boolean = false
+    ): HttpURLConnection {
         return (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false
@@ -116,6 +155,10 @@ object HttpFetch {
             setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9")
             setRequestProperty("Cookie", mergeDesktopCookie(CookieManager.getInstance().getCookie(SITE)))
+            if (fresh) {
+                useCaches = false
+                setRequestProperty("Cache-Control", "no-cache")
+            }
             if (method == "POST") {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")

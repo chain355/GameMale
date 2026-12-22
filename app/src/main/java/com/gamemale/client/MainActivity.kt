@@ -1440,7 +1440,7 @@ class MainActivity : ComponentActivity() {
                 doneOne()
                 continue
             }
-            fetcher.fetch(u, force) { r ->
+            fetchPage(u, force) { r ->
                 runOnUiThread {
                     if (gen != aggGen) return@runOnUiThread
                     r.onSuccess { html ->
@@ -1555,7 +1555,7 @@ class MainActivity : ComponentActivity() {
 
     private fun loadHome() {
         val url = if (homeAlt) SITE else SITE + "forum.php"
-        fetcher.fetch(url) { r ->
+        fetchPage(url) { r ->
             runOnUiThread {
                 r.onSuccess { html ->
                     lastHtml = html
@@ -2041,6 +2041,32 @@ class MainActivity : ComponentActivity() {
         return mobileListUrl(withSort)
     }
 
+    /**
+     * 只读页面走直连 HTTP。验证页、登录失效后的挑战页再回退隐藏 WebView。
+     * 回复/评分/投票提交仍走页内表单，不经过这里。
+     */
+    private fun fetchPage(url: String, fresh: Boolean = false, cb: (Result<String>) -> Unit) {
+        HttpFetch.getPage(url, fresh) { r ->
+            val html = r.getOrNull()
+            val challenge = html != null && Site.isChallengeHtml(html)
+            if (challenge || r.isFailure) {
+                if (loginPage) {
+                    cb(r)
+                    return@getPage
+                }
+                Diag.log(
+                    "http",
+                    (if (challenge) "直连遇到验证页" else "直连失败") +
+                        "，回退 WebView url=" + url +
+                        (r.exceptionOrNull()?.message?.let { " err=$it" } ?: "")
+                )
+                fetcher.fetch(url, fresh, cb)
+                return@getPage
+            }
+            cb(r)
+        }
+    }
+
     private fun load(rawUrl: String, fresh: Boolean = false) {
         val url = normalizedListUrl(rawUrl)
         // 同一地址 600ms 内只发一次，fresh 也不例外：刷新按钮连点、页面状态回写
@@ -2067,7 +2093,7 @@ class MainActivity : ComponentActivity() {
             loadedForumUrl = url
             loadedForumTitle = forumTitle()
         }
-        runCatching { fetcher.fetch(url, fresh) { r ->
+        runCatching { fetchPage(url, fresh) { r ->
             runOnUiThread {
                 editPage(url) { it.copy(loading = false) }
                 r.onSuccess { html ->
@@ -2369,7 +2395,7 @@ class MainActivity : ComponentActivity() {
         val refreshKey = if (quiet) null else "refresh:" + pageKey(url) + ":" + System.nanoTime()
         if (refreshKey != null) threadVm.refreshKey = refreshKey
         val keep = threadPage
-        fetcher.fetch(url, fresh = true) { r ->
+        fetchPage(url, fresh = true) { r ->
             runOnUiThread {
               try {
                 r.onSuccess { html ->
@@ -2514,7 +2540,7 @@ class MainActivity : ComponentActivity() {
                 val refreshKey = "reload:" + pageKey(n.url) + ":" + System.nanoTime()
                 threadVm.refreshKey = refreshKey
                 // 评分/回复后刷新正文：失败时保留当前页面，不要变成“加载失败”
-                fetcher.fetch(n.url, fresh = true) { r ->
+                fetchPage(n.url, fresh = true) { r ->
                     runOnUiThread {
                       try {
                         var ok = false
@@ -2571,7 +2597,7 @@ class MainActivity : ComponentActivity() {
      * 人还停在这一页时才写回界面；已经翻页或离开时，不改当前正在看的内容。
      */
     private fun fetchThreadHtml(url: String, onDone: (String?) -> Unit) {
-        fetcher.fetch(url, fresh = true) { r ->
+        fetchPage(url, fresh = true) { r ->
             runOnUiThread {
                 val html = r.getOrNull()
                 if (!html.isNullOrBlank() && showingThread(url) && looksLikeThread(html)) {
@@ -2911,7 +2937,7 @@ class MainActivity : ComponentActivity() {
             }
         } else null
         begin(url)
-        fetcher.fetch(url) { r ->
+        fetchPage(url) { r ->
             runOnUiThread {
               try {
                 editPage(url) { it.copy(loading = false) }
@@ -3523,7 +3549,7 @@ class MainActivity : ComponentActivity() {
 
     /** 后台核对：复用已解析的旧正文；网络返回的大 HTML 也不在 UI 线程解析。 */
     private fun verifyThreadLater(url: String, old: ThreadPage) {
-        fetcher.fetch(url) { r ->
+        fetchPage(url) { r ->
             runOnUiThread {
                 r.onSuccess { html ->
                     if (!looksLikeThread(html)) return@onSuccess
@@ -3593,7 +3619,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun fetchForumForRefresh(url: String, attempt: Int) {
-        fetcher.fetch(url) { r ->
+        fetchPage(url) { r ->
             runOnUiThread {
                 r.onSuccess { html ->
                     runCatching {
@@ -6737,9 +6763,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (index > 0) {
-            patchTask(id, gen) { it.withFlow(it.flow.runningDetail("这一页没有评分表，正在再找")) }
+            patchTask(id, gen) { it.withFlow(it.flow.runningDetail("这一页没有评分表，正在寻找")) }
         }
-        fetcher.fetch(urls[index]) { r ->
+        fetchPage(urls[index]) { r ->
             runOnUiThread {
                 if (task(id)?.gen != gen) return@runOnUiThread
                 r.onSuccess { raw ->
