@@ -97,7 +97,10 @@ import androidx.compose.foundation.layout.tappableElement
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -284,6 +287,10 @@ import com.itos.coui.button.CouiButtonColors
 import com.itos.coui.button.CouiButtonDefaults
 import com.itos.coui.button.CouiButtonStyle
 import com.itos.coui.icon.Icon as CouiIcon
+import com.itos.coui.layout.CouiPageDefaults
+import com.itos.coui.layout.Divider as CouiDivider
+import com.itos.coui.layout.Group as CouiGroup
+import com.itos.coui.layout.Item as CouiItem
 import com.itos.coui.text.CouiTextKind
 import com.itos.coui.theme.LocalCouiTextStyle
 import com.itos.coui.text.Text as CouiText
@@ -2074,7 +2081,7 @@ fun AppUi(
                 val items = listOf(
                     CouiNavigationItem("关注", CouiIcons.Outlined.Favorite, CouiIcons.Filled.Favorite),
                     CouiNavigationItem("发现", HomeVector, HomeVector),
-                    CouiNavigationItem("我", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
+                    CouiNavigationItem("我的", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
                 )
                 // 手势观察层必须包住原生导航条：6.3.3 恢复单栏时漏掉这层，
                 // 结果原生 onSelection 还能切页，但单击回顶/双击刷新/长按已读全部收不到。
@@ -2132,7 +2139,7 @@ fun AppUi(
                 val navItems = listOf(
                     Triple("关注", CouiIcons.Outlined.Favorite, CouiIcons.Filled.Favorite),
                     Triple("发现", HomeVector, HomeVector),
-                    Triple("我", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
+                    Triple("我的", CouiIcons.Filled.UserCircle, CouiIcons.Filled.UserCircle),
                 )
                 Row(
                     Modifier
@@ -2337,7 +2344,7 @@ fun AppUi(
                         else -> when {
                             watchSelecting -> "已选择 " + watchSelectionCount + " 项"
                             historySelecting -> "已选择 " + historySelectionCount + " 项"
-                            else -> "我"
+                            else -> "我的"
                         }
                     }
                     AppRoute.Settings -> "设置"
@@ -2357,7 +2364,8 @@ fun AppUi(
                 // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
                 val inPlace = nav.arrivalOf(page) == NavArrival.InPlace
-                val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting
+                val largeTopBar = overlay.largeTitleEnabled &&
+                    (page is AppRoute.Home || page is AppRoute.Settings) && !selecting
                 // 折叠状态放在每个页面自己的组合里，既按 tab 保留，也不会被 AppUi 超大组合 lambda 捕获后撑爆方法参数上限。
                 val homeLargeBars = if (page is AppRoute.Home) rememberLargeTopBarBehaviors() else null
                 val settingsLargeBar = if (page is AppRoute.Settings) {
@@ -2399,16 +2407,21 @@ fun AppUi(
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .then(
-                                if (largeTopBar && largeBehavior != null)
-                                    Modifier.largeBarContentShift(largeBehavior)
-                                        .nestedScroll(largeBehavior.nestedScrollConnection)
-                                else Modifier
-                            )
                             .then(if (pageBlurOn) Modifier.capturePageBlur(pageBlur) else Modifier)
                     ) {
-                        Box(Modifier.fillMaxSize().background(colors.background))
-                        content()
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (largeTopBar && largeBehavior != null)
+                                        Modifier.largeBarContentShift(largeBehavior)
+                                            .nestedScroll(largeBehavior.nestedScrollConnection)
+                                    else Modifier
+                                )
+                        ) {
+                            Box(Modifier.fillMaxSize().background(colors.background))
+                            content()
+                        }
                     }
                     TopBar(
                         selectionMode = selecting,
@@ -2434,6 +2447,7 @@ fun AppUi(
                         loggedIn = loggedIn,
                         avatarUrl = avatarUrl,
                         avatarInert = page is AppRoute.Settings || page == AppRoute.Attachments,
+                        showAvatar = page !is AppRoute.Settings,
                         onShare = onShare,
                         onDump = onDump,
                         title = title,
@@ -2911,6 +2925,8 @@ fun AppUi(
                                     onSetHighContrast = onSetHighContrast,
                                     navIconOnly = overlay.navIconOnly,
                                     onSetNavIconOnly = overlay.onSetNavIconOnly,
+                                    largeTitleEnabled = overlay.largeTitleEnabled,
+                                    onSetLargeTitleEnabled = overlay.onSetLargeTitleEnabled,
                                     autoSignEnabled = autoSignEnabled,
                                     autoAwardEnabled = autoAwardEnabled,
                                     autoSpaceEnabled = autoSpaceEnabled,
@@ -3952,6 +3968,7 @@ private fun TopBar(
     loggedIn: Boolean = false,
     avatarUrl: String?,
     avatarInert: Boolean = false,
+    showAvatar: Boolean = true,
     showSettings: Boolean = false,
     onAvatar: () -> Unit = {},
     onBack: () -> Unit,
@@ -4075,7 +4092,7 @@ private fun TopBar(
                                 color = colors.onSurface
                             )
                         }
-                    } else {
+                    } else if (showAvatar) {
                         CouiTopAppBarButton(
                             modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
                                 .markSpot("settings"),
@@ -4142,7 +4159,7 @@ private fun TopBar(
                             color = colors.onSurface
                         )
                     }
-                } else {
+                } else if (showAvatar) {
                     CouiTopAppBarButton(
                         modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
                             .markSpot("settings"),
@@ -4211,7 +4228,7 @@ private fun TopBar(
                         backdrop = backdrop,
                         blurPx = 0f,
                     )
-                } else {
+                } else if (showAvatar) {
                     Box(
                         Modifier
                             .size(40.dp)
@@ -4264,7 +4281,7 @@ private fun TopBar(
                     onSelectAll,
                     backdrop = null
                 )
-            } else {
+            } else if (showAvatar) {
                 Box(
                     Modifier
                         .size(40.dp)
@@ -4770,36 +4787,51 @@ private fun SettingsChoiceRow(
     title: String,
     value: String,
     open: Boolean,
+    desc: String? = null,
+    edgeTop: Boolean = false,
+    edgeBottom: Boolean = false,
     onOpen: (androidx.compose.ui.geometry.Rect, com.itos.coui.menu.CouiMenuAnchor) -> Unit
 ) {
-    val colors = CouiTheme.colorScheme
+    val colors = CouiPageDefaults.themeColors()
     val menuAnchor = rememberCouiMenuAnchor()
     var bounds by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 34.dp)
-            .clip(RoundedCornerShape(12.dp))
+    val extra = 2.dp
+    CouiItem(
+        modifier = Modifier
+            .defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + if (edgeTop || edgeBottom) extra else 0.dp)
             .couiMenuAnchor(menuAnchor)
-            .onGloballyPositioned { bounds = it.boundsInRoot() }
-            .clickable(
-                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                indication = null
-            ) {
-                menuAnchor.open {
-                    if (bounds != androidx.compose.ui.geometry.Rect.Zero) onOpen(bounds, menuAnchor)
-                }
+            .onGloballyPositioned { bounds = it.boundsInRoot() },
+        contentPadding = PaddingValues(
+            start = CouiPageDefaults.rowPadding,
+            top = CouiPageDefaults.contentPadding + if (edgeTop) extra else 0.dp,
+            end = CouiPageDefaults.rowPadding,
+            bottom = CouiPageDefaults.contentPadding + if (edgeBottom) extra else 0.dp
+        ),
+        onClick = {
+            menuAnchor.open {
+                if (bounds != androidx.compose.ui.geometry.Rect.Zero) onOpen(bounds, menuAnchor)
             }
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Txt(title, size = 14.sp, weight = FontWeight.Bold, color = colors.onSurface, modifier = Modifier.weight(1f))
-        Txt(value, size = 13.sp, color = colors.onSurfaceVariant, maxLines = 1)
-        Spacer(Modifier.width(6.dp))
-        IconPopup(
-            if (open) colors.accent else colors.onSurfaceVariant.copy(alpha = 0.42f)
-        )
-    }
+        },
+        title = { CouiText(text = title, kind = CouiTextKind.ItemTitle, color = colors.title) },
+        summary = desc?.takeIf { it.isNotBlank() }?.let { text ->
+            { CouiText(text = text, kind = CouiTextKind.ItemSummary, color = colors.summary) }
+        },
+        trailing = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CouiText(
+                    text = value,
+                    kind = CouiTextKind.ItemValue,
+                    color = colors.summary,
+                    textAlign = TextAlign.End,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 162.dp).padding(start = 16.dp)
+                )
+                Spacer(Modifier.width(2.dp))
+                IconPopup(if (open) colors.accent else colors.summary.copy(alpha = 0.42f))
+            }
+        }
+    )
 }
 
 @Composable
@@ -6024,33 +6056,40 @@ private fun FollowSwitchButton(
     // 文字拿不到时退到第一项，避免过渡瞬间闪回「关注」。
     val current = follows.getOrNull(followIndex) ?: follows.firstOrNull()
     Row(
-        modifier = Modifier
-            .wrapContentWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable { anchor.open { open = true } }
-            .couiMenuAnchor(anchor)
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (large) {
-            BasicText(
-                current?.name ?: "关注",
-                style = LocalCouiTextStyle.current.copy(color = colors.onSurface),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        } else {
-            Txt(
-                current?.name ?: "关注",
-                size = 17.sp,
-                weight = FontWeight.SemiBold,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Row(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { anchor.open { open = true } }
+                .couiMenuAnchor(anchor)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (large) {
+                BasicText(
+                    current?.name ?: "关注",
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = LocalCouiTextStyle.current.copy(color = colors.onSurface),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Txt(
+                    current?.name ?: "关注",
+                    modifier = Modifier.weight(1f, fill = false),
+                    size = 17.sp,
+                    weight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            IconImg(CouiIcons.Filled.Popup, if (large) 18.dp else 14.dp, colors.onSurfaceVariant)
         }
-        Spacer(Modifier.width(4.dp))
-        IconImg(CouiIcons.Filled.Popup, if (large) 18.dp else 14.dp, colors.onSurfaceVariant)
     }
     CouiMenu(
         expanded = open,
@@ -9884,6 +9923,8 @@ private fun SettingsView(
     onSetHighContrast: (Boolean) -> Unit = {},
     navIconOnly: Boolean = false,
     onSetNavIconOnly: (Boolean) -> Unit = {},
+    largeTitleEnabled: Boolean = false,
+    onSetLargeTitleEnabled: (Boolean) -> Unit = {},
     autoSignEnabled: Boolean = false,
     autoAwardEnabled: Boolean = false,
     autoSpaceEnabled: Boolean = false,
@@ -9937,37 +9978,14 @@ private fun SettingsView(
     onOpenMenu: (SettingsMenuState) -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
-    @Composable
-    fun section(title: String? = null, content: @Composable () -> Unit) {
-        Column(Modifier.fillMaxWidth()) {
-            if (title != null) {
-                Txt(
-                    title,
-                    size = 13.sp,
-                    weight = FontWeight.SemiBold,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 8.dp)
-                )
-            }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(colors.card)
-                    .padding(14.dp)
-            ) {
-                content()
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-    }
+    val pageColors = CouiPageDefaults.themeColors()
 
     var clearAsk by remember { mutableStateOf(false) }
     var importAsk by remember { mutableStateOf(false) }
     var followSheet by remember { mutableStateOf(false) }
     var autoSheet by remember { mutableStateOf(false) }
 
-    /** 同一张卡片里的一个「标题 + 当前值 + 选择菜单」行；卡片外框由 section 统一提供。 */
+    /** 分组内统一的「标题 + 当前值 + 选择菜单」行。 */
     @Composable
     fun choiceItem(
         title: String,
@@ -9976,135 +9994,67 @@ private fun SettingsView(
         selected: Int,
         desc: String? = null,
         labelScales: List<Float>? = null,
+        edgeTop: Boolean = false,
+        edgeBottom: Boolean = false,
         onPick: (Int) -> Unit
     ) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-            SettingsChoiceRow(
-                title = title,
-                value = value,
-                open = false
-            ) { anchor, couiAnchor ->
-                onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales, couiAnchor))
-            }
-            if (!desc.isNullOrBlank()) {
-                Txt(
-                    desc,
-                    size = 11.sp,
-                    color = colors.onSurfaceVariant,
-                    lineHeight = 1.5f,
-                    modifier = Modifier.padding(top = 2.dp)
-                )
-            }
+        SettingsChoiceRow(
+            title = title,
+            value = value,
+            open = false,
+            desc = desc,
+            edgeTop = edgeTop,
+            edgeBottom = edgeBottom
+        ) { anchor, couiAnchor ->
+            onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales, couiAnchor))
         }
     }
 
-    /** 卡片内行与行之间的极细分隔线：亮色浅灰、深色高对比度深灰、深色关高对比度沿用主题描边。 */
-    @Composable
-    fun itemSplit() {
-        val dark = colors.onSurface.luminance() > 0.5f
-        val line = when {
-            !dark -> LightDivider
-            highContrast -> DarkDivider
-            else -> colors.outlineVariant.copy(alpha = 0.55f)
-        }
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 2.dp)
-                .height(0.6.dp)
-                .background(line)
-        )
-    }
     LazyColumn(
         Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp + LocalBarInset.current, bottom = 100.dp),
+        contentPadding = PaddingValues(top = LocalBarInset.current, bottom = 40.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item {
-            section("账号") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onAccounts() }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconImg(CouiIcons.Filled.Users, 20.dp, colors.onSurface)
-                    Spacer(Modifier.width(12.dp))
-                    Txt("账号管理", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
+            CouiGroup(title = "账号", colors = pageColors) {
+                SettingsItemRow(
+                    title = "账号管理",
+                    icon = { IconImg(CouiIcons.Filled.Users, 20.dp, pageColors.title) },
+                    onClick = onAccounts
+                )
             }
         }
         item {
-            section {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { followSheet = true }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconImg(CouiIcons.Filled.Favorite, 20.dp, colors.onSurface)
-                    Spacer(Modifier.width(12.dp))
-                    Txt("关注管理", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                    Txt(
-                        "${follows.count { it.kind != FollowStore.KIND_ALL }} 项",
-                        size = 12.sp, color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
+            CouiGroup(colors = pageColors) {
+                SettingsItemRow(
+                    title = "关注管理",
+                    value = "${follows.count { it.kind != FollowStore.KIND_ALL }} 项",
+                    icon = { IconImg(CouiIcons.Filled.Favorite, 20.dp, pageColors.title) },
+                    onClick = { followSheet = true }
+                )
             }
         }
         item {
-            section("内容偏好") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenContentPref(0) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconNoEntry(20.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Txt("屏蔽词/用户", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                    Txt(
-                        if (blockedWords.isEmpty() && blockedUsers.isEmpty()) "未设置"
-                        else "${blockedWords.size} 词 · ${blockedUsers.size} 用户",
-                        size = 12.sp, color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
-                itemSplit()
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenContentPref(1) }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconImg(CouiIcons.Outlined.Album, 20.dp, colors.onSurface)
-                    Spacer(Modifier.width(12.dp))
-                    Txt("特别关注", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                    Txt(
-                        if (watchWords.isEmpty()) "未设置" else "${watchWords.size} 个",
-                        size = 12.sp, color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(6.dp))
-                Txt(
-                    "支持正则匹配标题；屏蔽词会隐藏帖子和收藏，屏蔽用户会隐藏其主题并折叠回复；关注词标题前加 ✨。",
-                    size = 11.sp,
-                    color = colors.onSurfaceVariant,
-                    lineHeight = 1.5f
+            CouiGroup(
+                title = "内容偏好",
+                footer = "支持正则匹配标题；屏蔽词会隐藏帖子和收藏，屏蔽用户会隐藏其主题并折叠回复；关注词标题前加 ✨。",
+                colors = pageColors
+            ) {
+                SettingsItemRow(
+                    title = "屏蔽词/用户",
+                    value = if (blockedWords.isEmpty() && blockedUsers.isEmpty()) "未设置"
+                    else "${blockedWords.size} 词 · ${blockedUsers.size} 用户",
+                    icon = { IconNoEntry(20.dp) },
+                    onClick = { onOpenContentPref(0) },
+                    edgeTop = true
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "特别关注",
+                    value = if (watchWords.isEmpty()) "未设置" else "${watchWords.size} 个",
+                    icon = { IconImg(CouiIcons.Outlined.Album, 20.dp, pageColors.title) },
+                    onClick = { onOpenContentPref(1) },
+                    edgeBottom = true
                 )
             }
         }
@@ -10113,25 +10063,13 @@ private fun SettingsView(
                 autoSignEnabled, autoAwardEnabled, autoSpaceEnabled,
                 autoPokeEnabled, autoStanceEnabled, autoExchangeEnabled
             ).count { it }
-            section {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { autoSheet = true }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconImg(CouiIcons.Outlined.Setting, 20.dp, colors.onSurface)
-                    Spacer(Modifier.width(12.dp))
-                    Txt("自动任务", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                    Txt(
-                        if (autoOn == 0) "未开启" else "已开启 $autoOn 项",
-                        size = 12.sp, color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
+            CouiGroup(colors = pageColors) {
+                SettingsItemRow(
+                    title = "自动任务",
+                    value = if (autoOn == 0) "未开启" else "已开启 $autoOn 项",
+                    icon = { IconImg(CouiIcons.Outlined.Setting, 20.dp, pageColors.title) },
+                    onClick = { autoSheet = true }
+                )
             }
         }
         item {
@@ -10140,15 +10078,16 @@ private fun SettingsView(
             val scales = listOf(1.0f to "标准", 1.12f to "较大", 1.24f to "大", 1.36f to "特大")
             val scaleSelected = scales.indexOfFirst { kotlin.math.abs(fontScale - it.first) < 0.02f }
                 .coerceAtLeast(0)
-            section("界面设置") {
+            CouiGroup(title = "界面设置", colors = pageColors) {
                 choiceItem(
                     title = "界面风格",
                     value = if (blurBg) "COUI 模糊背景" else "经典纯色",
                     options = listOf("COUI 模糊背景", "经典纯色"),
                     selected = if (blurBg) 0 else 1,
-                    desc = "模糊背景开销略高；卡顿时可切回纯色。"
+                    desc = "模糊背景开销略高；卡顿时可切回纯色。",
+                    edgeTop = true
                 ) { i -> onSetBlurBg(i == 0) }
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
                 choiceItem(
                     title = "底栏样式",
                     value = if (navIconOnly) "纯图标" else "图标 + 文字",
@@ -10156,7 +10095,15 @@ private fun SettingsView(
                     selected = if (navIconOnly) 1 else 0,
                     desc = "纯图标隐藏底栏文字，仅保留 26dp 图标，标题仍用于无障碍朗读。"
                 ) { i -> onSetNavIconOnly(i == 1) }
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
+                ToggleRow(
+                    title = "无极标题",
+                    desc = if (largeTitleEnabled) "使用 COUI 原生大标题顶栏，滚动时收起为小标题"
+                    else "沿用 7.12.1 的紧凑顶栏样式",
+                    checked = largeTitleEnabled,
+                    onCheckedChange = onSetLargeTitleEnabled
+                )
+                CouiDivider(color = pageColors.divider)
                 choiceItem(
                     title = "深色模式",
                     value = themeOptions[themeSelected],
@@ -10165,7 +10112,7 @@ private fun SettingsView(
                 ) { onSetThemeMode(it) }
                 // 浅色模式下没有对比度问题，开关只在深色/跟随系统时出现
                 if (themeMode != 2) {
-                    itemSplit()
+                    CouiDivider(color = pageColors.divider)
                     ToggleRow(
                         title = "高对比度模式",
                         desc = if (highContrast) "接近纯黑的强对比深色界面"
@@ -10174,110 +10121,82 @@ private fun SettingsView(
                         onCheckedChange = onSetHighContrast
                     )
                 }
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
                 choiceItem(
                     title = "字体大小",
                     value = scales[scaleSelected].second,
                     options = scales.map { it.second },
                     selected = scaleSelected,
                     desc = "正文、标题和按钮会一起放大。",
-                    labelScales = scales.map { it.first }
+                    labelScales = scales.map { it.first },
+                    edgeBottom = true
                 ) { i -> onSetFontScale(scales[i].first) }
             }
         }
         item {
-            section("附件管理") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .markSpot("attachments")
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onOpenAttachManager() }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FileTypeIcon("file", 20.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Txt("已下载附件", size = 14.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                    Txt(
-                        if (attachmentCount == 0) "暂无" else "$attachmentCount 个",
-                        size = 12.sp, color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(4.dp))
-                Txt(
-                    "保存在 App 私有目录，清除数据会一并删除。",
-                    size = 11.sp,
-                    color = colors.onSurfaceVariant
+            CouiGroup(
+                title = "附件管理",
+                footer = "保存在 App 私有目录，清除数据会一并删除。",
+                colors = pageColors
+            ) {
+                SettingsItemRow(
+                    title = "已下载附件",
+                    value = if (attachmentCount == 0) "暂无" else "$attachmentCount 个",
+                    icon = { FileTypeIcon("file", 20.dp) },
+                    onClick = onOpenAttachManager,
+                    modifier = Modifier.markSpot("attachments")
                 )
             }
         }
         item {
-            section("数据管理") {
-                // 数据导入导出放在模块最前面：整包备份，不含账号与帖子缓存。
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onExportData() }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconImg(CouiIcons.Outlined.Album, 20.dp, colors.onSurface)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Txt("导出数据", size = 14.sp, color = colors.onSurface)
-                        Txt(
-                            "关注、浏览记录、收藏、设置、附件等，不含账号与帖子缓存",
-                            size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f
-                        )
-                    }
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
-                itemSplit()
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { importAsk = true }
-                        .padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconImg(CouiIcons.Filled.Favorite, 20.dp, colors.onSurface)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Txt("导入数据", size = 14.sp, color = colors.onSurface)
-                        Txt(
-                            "从导出的备份 zip 恢复，会覆盖当前对应的数据",
-                            size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f
-                        )
-                    }
-                    IconImg(CouiIcons.Filled.Next, 18.dp, colors.onSurfaceVariant)
-                }
-                Spacer(Modifier.height(10.dp))
-                val mb = (cacheBytes / 1024.0 / 1024.0)
-                Txt(
-                    "已用 %.1f MB（含浏览记录 / 附件）· %d 篇帖子".format(mb, cacheCount),
-                    size = 13.sp,
-                    color = colors.onSurface
+            CouiGroup(
+                title = "数据管理",
+                footer = "关注、浏览记录、收藏、设置、附件等会打包备份，不含账号与帖子缓存。",
+                colors = pageColors
+            ) {
+                SettingsItemRow(
+                    title = "导出数据",
+                    icon = { IconImg(CouiIcons.Outlined.Album, 20.dp, pageColors.title) },
+                    onClick = onExportData,
+                    edgeTop = true
                 )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "导入数据",
+                    summary = "从导出的备份 zip 恢复，会覆盖当前对应的数据",
+                    icon = { IconImg(CouiIcons.Filled.Favorite, 20.dp, pageColors.title) },
+                    onClick = { importAsk = true },
+                    edgeBottom = true
+                )
+            }
+        }
+        item {
+            val mb = (cacheBytes / 1024.0 / 1024.0)
+            val limits = listOf(100, 300, 500, 1000)
+            val selected = limits.indexOf(cacheMb).coerceAtLeast(0)
+            val usage = buildString {
+                append("已用 %.1f MB（含浏览记录 / 附件）· %d 篇帖子".format(mb, cacheCount))
                 if (attachmentCount > 0) {
-                    Spacer(Modifier.height(2.dp))
-                    Txt(
-                        "其中已下载附件 %d 个，附件也算在存储上限内".format(attachmentCount),
-                        size = 12.sp,
-                        color = colors.onSurfaceVariant
-                    )
+                    append("\n其中已下载附件 %d 个，附件也算在存储上限内".format(attachmentCount))
                 }
-                Spacer(Modifier.height(10.dp))
-                val limits = listOf(100, 300, 500, 1000)
-                val selected = limits.indexOf(cacheMb).coerceAtLeast(0)
+            }
+            CouiGroup(
+                title = "存储空间",
+                footer = "缓存、图片、快照、记录和附件都计入容量；清理会删除附件并再次确认，记录请在记录页清空。",
+                colors = pageColors
+            ) {
+                SettingsItemRow(
+                    title = "已用空间",
+                    summary = usage,
+                    showChevron = false,
+                    edgeTop = true
+                )
+                CouiDivider(color = pageColors.divider)
                 SettingsChoiceRow(
                     title = "存储上限",
                     value = "${limits[selected]} MB",
-                    open = false
+                    open = false,
+                    edgeBottom = true
                 ) { anchor, couiAnchor ->
                     onOpenMenu(
                         SettingsMenuState(
@@ -10287,13 +10206,14 @@ private fun SettingsView(
                         )
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                Txt(
-                    "缓存、图片、快照、记录和附件都计入容量；清理会删除附件并再次确认，记录请在记录页清空。",
-                    size = 12.sp,
-                    color = colors.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
+            }
+        }
+        item {
+            CouiGroup(
+                title = "诊断日志",
+                footer = "加载异常时导出日志排查；不含账号密码。",
+                colors = pageColors
+            ) {
                 SettingsChoiceRow(
                     title = "导出诊断日志",
                     value = if (logExportDirName.isNotBlank()) "导出到" + logExportDirName else "选择导出目标",
@@ -10323,106 +10243,108 @@ private fun SettingsView(
                         )
                     )
                 }
-                Txt(
-                    "加载异常时导出日志排查；不含账号密码。",
-                    size = 12.sp,
-                    color = colors.onSurfaceVariant,
-                    lineHeight = 1.5f
-                )
-                Spacer(Modifier.height(12.dp))
-                // 清理是不可逆动作，放模块最底部并单独用警示色标出来。
-                val warnRed = Color(0xFFE5484D)
-                CouiButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { clearAsk = true },
-                    backdrop = null,
-                    dark = CouiTheme.isDark,
-                    style = CouiButtonStyle.Secondary,
-                    themeTint = warnRed,
-                    colors = CouiButtonDefaults.secondaryColors(CouiTheme.isDark)
-                ) {
-                    CouiText(
-                        text = "清除全部缓存",
-                        kind = CouiTextKind.Button,
-                        color = warnRed
-                    )
+            }
+        }
+        item {
+            // 清理是不可逆动作，单独一张卡片并用警示色标出来。
+            val warnRed = Color(0xFFE5484D)
+            CouiGroup(colors = pageColors) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    CouiButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { clearAsk = true },
+                        backdrop = null,
+                        dark = CouiTheme.isDark,
+                        style = CouiButtonStyle.Secondary,
+                        themeTint = warnRed,
+                        colors = CouiButtonDefaults.secondaryColors(CouiTheme.isDark)
+                    ) {
+                        CouiText(
+                            text = "清除全部缓存",
+                            kind = CouiTextKind.Button,
+                            color = warnRed
+                        )
+                    }
                 }
             }
         }
         item {
-            section("关于") {
-                Txt(
-                    if (appVersion.isBlank()) "GameMale 客户端" else "GameMale 客户端 $appVersion",
-                    size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface
+            CouiGroup(
+                title = "关于",
+                footer = "非官方 Android 客户端，数据来自 gamemale.com。\n首页默认进入兽人漫与兽人向游戏分类。",
+                colors = pageColors
+            ) {
+                SettingsItemRow(
+                    title = if (appVersion.isBlank()) "GameMale 客户端" else "GameMale 客户端 $appVersion",
+                    showChevron = false,
+                    edgeTop = true
                 )
-                Spacer(Modifier.height(6.dp))
-                Txt(
-                    "非官方 Android 客户端，数据来自 gamemale.com。",
-                    size = 12.sp,
-                    color = colors.onSurfaceVariant,
-                    lineHeight = 1.55f
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "项目发起人",
+                    value = "chain355",
+                    showChevron = false
                 )
-                Spacer(Modifier.height(6.dp))
-                Txt(
-                    "首页默认进入兽人漫与兽人向游戏分类。",
-                    size = 12.sp,
-                    color = colors.onSurfaceVariant,
-                    lineHeight = 1.55f
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "功能代码编写",
+                    showChevron = false,
+                    trailing = {
+                        Row(
+                            modifier = Modifier.padding(start = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CouiText(text = "豆包、", kind = CouiTextKind.ItemValue, color = pageColors.summary)
+                            CouiText(
+                                text = "orz12",
+                                kind = CouiTextKind.ItemValue,
+                                color = pageColors.accent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onExternal("https://github.com/orz12") }
+                                    .padding(horizontal = 2.dp, vertical = 4.dp)
+                            )
+                        }
+                    },
+                    edgeBottom = true
                 )
-                Spacer(Modifier.height(10.dp))
-                Txt("开发人员", size = 13.sp, weight = FontWeight.SemiBold, color = colors.onSurface)
-                Spacer(Modifier.height(4.dp))
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Txt("项目发起人", modifier = Modifier.weight(1f), size = 12.sp, color = colors.onSurfaceVariant)
-                    Txt("chain355", size = 12.sp, color = colors.onSurface)
-                }
-                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Txt("功能代码编写", modifier = Modifier.weight(1f), size = 12.sp, color = colors.onSurfaceVariant)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Txt("豆包、", size = 12.sp, color = colors.onSurface)
-                        Txt(
-                            "orz12",
-                            size = 12.sp,
-                            color = colors.accent,
-                            decoration = TextDecoration.Underline,
-                            modifier = Modifier.clickable { onExternal("https://github.com/orz12") }
+                CouiDivider(color = pageColors.divider)
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Pill("开源地址 · chain355/GameMale",
+                        { onExternal("https://github.com/chain355/GameMale") }, primary = true, fillWidth = true)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Pill(
+                            "访问站点",
+                            { onExternal("https://www.gamemale.com/") },
+                            primary = false,
+                            tonal = true,
+                            fillWidth = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Pill(
+                            "特色功能",
+                            onOpenFeatures,
+                            primary = false,
+                            tonal = true,
+                            fillWidth = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Pill(
+                            "更新日志",
+                            onOpenChangelog,
+                            primary = false,
+                            tonal = true,
+                            fillWidth = true,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Pill("开源地址 · chain355/GameMale",
-                    { onExternal("https://github.com/chain355/GameMale") }, primary = true, fillWidth = true)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Pill(
-                        "访问站点",
-                        { onExternal("https://www.gamemale.com/") },
-                        primary = false,
-                        tonal = true,
-                        fillWidth = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Pill(
-                        "特色功能",
-                        onOpenFeatures,
-                        primary = false,
-                        tonal = true,
-                        fillWidth = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Pill(
-                        "更新日志",
-                        onOpenChangelog,
-                        primary = false,
-                        tonal = true,
-                        fillWidth = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
             }
         }
     }
@@ -10497,7 +10419,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoSign,
                     onLink = onOpenSign
                 )
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
                 AutoTaskRow(
                     title = "自动抽卡",
                     desc = "每日首次启动时自动抽卡",
@@ -10506,7 +10428,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoAward,
                     onLink = onOpenAward
                 )
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
                 AutoTaskRow(
                     title = "自动访问空间",
                     desc = "每日首次启动时访问 3 个用户空间",
@@ -10515,7 +10437,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoSpace,
                     onLink = onOpenSpace
                 )
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
                 AutoTaskRow(
                     title = "自动打招呼",
                     desc = "每日首次启动时给 3 位用户打招呼",
@@ -10524,7 +10446,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoPoke,
                     onLink = onOpenPoke
                 )
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
                 AutoTaskRow(
                     title = "自动表态日志",
                     desc = "每日首次启动时给 10 篇日志表态",
@@ -10533,7 +10455,7 @@ private fun SettingsView(
                     onCheckedChange = onSetAutoStance,
                     onLink = onOpenStance
                 )
-                itemSplit()
+                CouiDivider(color = pageColors.divider)
                 AutoTaskRow(
                     title = "自动祭献",
                     desc = "抽卡和表态之后，将血液兑换为旅程",
@@ -10568,40 +10490,123 @@ private val LightDivider = Color(0xFFE6E7EA)
 /** 深色高对比度模式的分隔线：深灰，既不在纯黑底上发白刺眼，也保持清晰可见。 */
 private val DarkDivider = Color(0xFF3A3D42)
 
-/** 设置页的「标题 + 说明 + 原生开关」行，整行可点。 */
+/** 统一的 COUI 设置行：图标、标题、摘要、右侧值与箭头都沿用 Group/Item 的尺寸规范。 */
+@Composable
+private fun SettingsItemRow(
+    title: String,
+    modifier: Modifier = Modifier,
+    summary: String? = null,
+    value: String? = null,
+    icon: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    showChevron: Boolean = onClick != null,
+    edgeTop: Boolean = false,
+    edgeBottom: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val colors = CouiPageDefaults.themeColors()
+    val extra = 2.dp
+    CouiItem(
+        modifier = modifier.defaultMinSize(
+            minHeight = CouiPageDefaults.rowMinHeight + if (edgeTop || edgeBottom) extra else 0.dp
+        ),
+        icon = icon,
+        onClick = onClick,
+        contentPadding = PaddingValues(
+            start = CouiPageDefaults.rowPadding,
+            top = CouiPageDefaults.contentPadding + if (edgeTop) extra else 0.dp,
+            end = CouiPageDefaults.rowPadding,
+            bottom = CouiPageDefaults.contentPadding + if (edgeBottom) extra else 0.dp
+        ),
+        title = { CouiText(text = title, kind = CouiTextKind.ItemTitle, color = colors.title) },
+        summary = summary?.takeIf { it.isNotBlank() }?.let { text ->
+            { CouiText(text = text, kind = CouiTextKind.ItemSummary, color = colors.summary) }
+        },
+        trailing = {
+            if (trailing != null) {
+                trailing()
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!value.isNullOrEmpty()) {
+                        CouiText(
+                            text = value,
+                            kind = CouiTextKind.ItemValue,
+                            color = colors.summary,
+                            textAlign = TextAlign.End,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 162.dp).padding(start = 16.dp)
+                        )
+                    }
+                    if (showChevron) {
+                        Spacer(Modifier.width(4.dp))
+                        IconImg(
+                            CouiIcons.Filled.Next,
+                            18.dp,
+                            if (CouiTheme.isDark) Color.White.copy(alpha = 0.30f)
+                            else Color.Black.copy(alpha = 0.26f)
+                        )
+                    }
+                }
+            }
+        }
+    )
+}
+
+/** 设置页的「标题 + 说明 + 原生开关」行；整行承担开关语义与点击。 */
 @Composable
 private fun ToggleRow(
     title: String,
     desc: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    edgeTop: Boolean = false,
+    edgeBottom: Boolean = false,
 ) {
-    val colors = CouiTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Txt(title, size = 14.sp, color = colors.onSurface)
-            Spacer(Modifier.height(2.dp))
-            Txt(desc, size = 11.sp, color = colors.onSurfaceVariant, lineHeight = 1.4f)
+    val pageColors = CouiPageDefaults.themeColors()
+    val dark = CouiTheme.isDark
+    val source = remember { MutableInteractionSource() }
+    val extra = 2.dp
+    CouiItem(
+        modifier = Modifier
+            .defaultMinSize(minHeight = CouiPageDefaults.rowMinHeight + if (edgeTop || edgeBottom) extra else 0.dp)
+            .couiButtonFeedback(dark, source, true, list = true)
+            .toggleable(checked, source, null, true, Role.Switch, onCheckedChange),
+        contentPadding = PaddingValues(
+            start = CouiPageDefaults.rowPadding,
+            top = CouiPageDefaults.contentPadding + if (edgeTop) extra else 0.dp,
+            end = CouiPageDefaults.rowPadding,
+            bottom = CouiPageDefaults.contentPadding + if (edgeBottom) extra else 0.dp
+        ),
+        title = { CouiText(text = title, kind = CouiTextKind.ItemTitle, color = pageColors.title) },
+        summary = desc.takeIf { it.isNotBlank() }?.let { text ->
+            { CouiText(text = text, kind = CouiTextKind.ItemSummary, color = pageColors.summary) }
+        },
+        trailing = {
+            CouiSwitch(
+                checked = checked,
+                onCheckedChange = null,
+                interactionSource = source,
+                onDragCheckedChange = onCheckedChange
+            )
         }
-        Spacer(Modifier.width(12.dp))
-        CouiSwitch(checked, onCheckedChange)
-    }
+    )
 }
 
 /** COUI 原生开关；尺寸、按压与拖动反馈由组件统一。 */
 @Composable
-internal fun CouiSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)? = null) {
+internal fun CouiSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
+    interactionSource: MutableInteractionSource? = null,
+    onDragCheckedChange: ((Boolean) -> Unit)? = onCheckedChange
+) {
     CouiNativeSwitch(
         checked = checked,
         onCheckedChange = onCheckedChange,
-        dark = CouiTheme.colorScheme.onSurface.luminance() > 0.5f
+        dark = CouiTheme.colorScheme.onSurface.luminance() > 0.5f,
+        interactionSource = interactionSource,
+        onDragCheckedChange = onDragCheckedChange
     )
 }
 

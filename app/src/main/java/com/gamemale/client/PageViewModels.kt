@@ -315,6 +315,8 @@ class SettingsViewModel : ViewModel() {
     var blurBg by mutableStateOf(true)
     /** 底栏纯图标模式：隐藏标签，仅保留 26.dp 图标与无障碍标题。 */
     var navIconOnly by mutableStateOf(false)
+    /** 大标题模式：关闭时沿用 7.12.1 的紧凑顶栏，开启才使用 COUI LargeTopAppBar。 */
+    var largeTitleEnabled by mutableStateOf(false)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)
     var cacheCount by mutableStateOf(0)
