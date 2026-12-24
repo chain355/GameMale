@@ -13,7 +13,9 @@ object HistoryStore {
         val tid: Long,
         val title: String,
         val url: String,
-        val ts: Long
+        val ts: Long,
+        /** 帖子原有标签（分类标签等），用于在收藏/浏览记录列表标题上方显示 */
+        val tag: String = ""
     )
 
     private fun file(ctx: Context) = File(ctx.filesDir, "history.json")
@@ -32,7 +34,7 @@ object HistoryStore {
                 val tid = o.optLong("tid", 0)
                 val url = o.optString("url", "")
                 if (tid <= 0 || url.isBlank()) continue
-                out.add(Entry(tid, o.optString("title", ""), url, o.optLong("ts", 0)))
+                out.add(Entry(tid, o.optString("title", ""), url, o.optLong("ts", 0), o.optString("tag", "")))
             }
             out
         }.getOrDefault(emptyList())
@@ -49,7 +51,7 @@ object HistoryStore {
                 val tid = o.optLong("tid", 0)
                 val url = o.optString("url", "")
                 if (tid <= 0 || url.isBlank()) null
-                else Entry(tid, o.optString("title", ""), url, o.optLong("ts", 0))
+                else Entry(tid, o.optString("title", ""), url, o.optLong("ts", 0), o.optString("tag", ""))
             }
         }.getOrDefault(emptyList())
         if (extra.isEmpty()) return main
@@ -77,6 +79,7 @@ object HistoryStore {
                         .put("title", e.title)
                         .put("url", e.url)
                         .put("ts", e.ts)
+                        .put("tag", e.tag)
                 )
             }
             // 先写临时文件再改名：进程在写一半被杀，也不会把整张表截断成空文件
@@ -96,20 +99,22 @@ object HistoryStore {
         save(ctx, list)
     }
 
-    /** 记一条（同 tid 去重后置顶），返回最新列表 */
-    fun record(ctx: Context, tid: Long, title: String, url: String): List<Entry> {
+    /** 记一条（同 tid 去重后置顶），返回最新列表；tag 为空时沿用旧标签 */
+    fun record(ctx: Context, tid: Long, title: String, url: String, tag: String = ""): List<Entry> {
         val now = System.currentTimeMillis()
         val cur = load(ctx)
         val old = cur.firstOrNull { it.tid == tid }
         // 错误页 / 占位标题不能覆盖已经修好的真实标题
         val resolved = HistoryTitle.resolve(title, old?.title)
+        val resolvedTag = tag.trim().ifEmpty { old?.tag.orEmpty() }
         val merged = ArrayList<Entry>(cur.size + 1)
         merged.add(
             Entry(
                 tid = tid,
                 title = resolved,
                 url = url,
-                ts = now
+                ts = now,
+                tag = resolvedTag
             )
         )
         for (e in cur) if (e.tid != tid) merged.add(e)
@@ -121,6 +126,7 @@ object HistoryStore {
                 .put("title", resolved)
                 .put("url", url)
                 .put("ts", now)
+                .put("tag", resolvedTag)
                 .toString() + "\n")
         }
         Diag.log("history", "record tid=" + tid + " title=" + resolved + " total=" + capped.size)
@@ -151,6 +157,27 @@ object HistoryStore {
             Diag.log("history", "修复标题 " + changed + " 条")
         }
         return fixed
+    }
+
+    /** 用缓存里的帖子分类标签回填旧条目（只补空白标签，不动时间与顺序） */
+    fun retagMany(ctx: Context, fixes: Map<Long, String>): List<Entry> {
+        if (fixes.isEmpty()) return load(ctx)
+        val cur = load(ctx)
+        var changed = 0
+        val next = cur.map { e ->
+            val tag = fixes[e.tid]?.trim().orEmpty()
+            if (e.tag.isBlank() && tag.isNotEmpty()) {
+                changed++
+                e.copy(tag = tag)
+            } else e
+        }
+        if (changed > 0) {
+            save(ctx, next)
+            // 主表已压实并带标签，旧日志不能再把空白标签并回来
+            runCatching { journal(ctx).delete() }
+            Diag.log("history", "回填标签 " + changed + " 条")
+        }
+        return next
     }
 
     /** 批量删除（选择模式用） */

@@ -2,20 +2,23 @@ package com.gamemale.client
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import com.itos.coui.theme.CouiColorScheme
 
 /**
  * 跟随系统取色（Android 12+ 的 Monet 调色板）。
  *
- * 取 system_accent1_500 作为强调色，并用它给背景、容器做极浅的染色，
- * 保持 ColorOS 的“凝光”质感；系统没有提供调色板时回退到 COUI 的默认蓝。
+ * 仍用于给帖子页 WebView 注入强调色；App 自身的页面与卡片底色改为由
+ * [buildMaterialColorScheme] 生成 Material 3 色彩角色后交给 COUI 的
+ * `CouiMaterial3Style` 消费。
  */
 fun systemAccent(context: Context): Color? = try {
     Color(context.getColor(android.R.color.system_accent1_500))
@@ -23,63 +26,57 @@ fun systemAccent(context: Context): Color? = try {
     null
 }
 
-fun accentOnColor(accent: Color): Color =
-    if (accent.luminance() > 0.55f) Color(0xFF101010) else Color.White
-
-fun buildScheme(context: Context, dark: Boolean, highContrast: Boolean = true): CouiColorScheme {
-    // 没有 Monet 调色板时沿用 COUI 默认蓝，但仍然要套用下面按对比度分支的底色。
-    val accent = systemAccent(context) ?: Color(0xFF0A59F7)
-    val neutral = try {
-        Color(context.getColor(android.R.color.system_neutral2_500))
-    } catch (e: Throwable) {
-        Color(0xFF808080)
+/**
+ * 由系统动态色板生成 Material 3 配色。
+ *
+ * 亮色、普通深色与 COUI Demo 保持一致：页面底色落在 `background`（取
+ * `surfaceContainer`），分组卡片落在 COUI 的 `container/card` 角色，即
+ * Material 3 的 `surfaceBright`，这样浅色下卡片比页面更亮、深色下层次也更明确。
+ * 高对比度深色仍基于同一动态色板，但把页面压到最暗的 `surfaceContainerLowest`、
+ * 正文提到纯白、次级文字与分隔线提亮，卡片使用 `surfaceContainerHigh`，避免整屏
+ * 灰蒙蒙的同时保持 Material 的色相与色彩角色。
+ */
+fun buildMaterialColorScheme(
+    context: Context,
+    dark: Boolean,
+    highContrast: Boolean = true
+): ColorScheme {
+    val base = runCatching {
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    }.getOrElse {
+        if (dark) darkColorScheme() else lightColorScheme()
     }
-
-    return if (dark && !highContrast) {
-        // 高对比度关闭：改用 Material 深色中性色阶。底色从接近纯黑抬到深灰，
-        // 正文也从 90% 白降到柔白，整屏明暗差收窄，夜里看不那么扎眼。
-        CouiColorScheme(
-            accent = accent,
-            onAccent = accentOnColor(accent),
-            surface = Color(0xFF1E1F22),
-            container = Color(0xFF2A2C30),
-            onSurface = Color(0xFFDCDDE0),
-            onSurfaceVariant = Color(0xFF9AA0A6),
-            outlineVariant = Color(0xFF3A3D42),
-            background = Color(0xFF232427),
-            card = Color(0xFF282A2E)
-        )
-    } else if (dark) {
-        CouiColorScheme(
-            accent = accent,
-            onAccent = accentOnColor(accent),
-            surface = Color(0xFF191A1C),
-            container = Color(0xFF2A2C30),
-            onSurface = Color(0xE6FFFFFF),
-            onSurfaceVariant = Color(0x8AFFFFFF),
-            outlineVariant = Color(0x2EFFFFFF),
-            background = lerp(Color.Black, neutral, 0.12f),
-            card = Color(0x14FFFFFF)
-        )
-    } else {
-        CouiColorScheme(
-            accent = accent,
-            onAccent = accentOnColor(accent),
-            surface = Color.White,
-            container = Color.White,
-            onSurface = Color(0xFF1B1C1E),
-            onSurfaceVariant = Color(0x99000000),
-            outlineVariant = Color(0x1F000000),
-            background = lerp(Color(0xFFF4F4F6), neutral, 0.10f),
-            card = Color.White
+    if (!dark || !highContrast) {
+        return base.copy(
+            surface = base.surfaceContainer,
+            background = base.surfaceContainer
         )
     }
+    return base.copy(
+        primary = base.primaryFixed,
+        onPrimary = base.onPrimaryFixed,
+        inversePrimary = base.primary,
+        background = base.surfaceContainerLowest,
+        onBackground = Color.White,
+        surface = base.surfaceContainer,
+        onSurface = Color.White,
+        onSurfaceVariant = base.onSurface,
+        outline = base.onSurfaceVariant,
+        outlineVariant = base.outline,
+        surfaceBright = base.surfaceContainerHigh,
+        surfaceDim = base.surfaceContainerLowest,
+        surfaceContainerLowest = base.surfaceContainerLowest,
+        surfaceContainerLow = base.surfaceContainerLow,
+        surfaceContainer = base.surfaceContainer,
+        surfaceContainerHigh = base.surfaceContainerHigh,
+        surfaceContainerHighest = base.surfaceContainerHighest
+    )
 }
 
 @Composable
-fun rememberScheme(dark: Boolean, highContrast: Boolean = true): CouiColorScheme {
+fun rememberScheme(dark: Boolean, highContrast: Boolean = true): ColorScheme {
     val context = LocalContext.current
-    return remember(dark, highContrast) { buildScheme(context, dark, highContrast) }
+    return remember(dark, highContrast) { buildMaterialColorScheme(context, dark, highContrast) }
 }
 
 /**

@@ -16,8 +16,8 @@ android {
         applicationId = "com.gamemale.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 225
-        versionName = "7.12.6"
+        versionCode = 227
+        versionName = "7.12.8"
     }
 
     buildFeatures {
@@ -55,6 +55,7 @@ dependencies {
 
     // COUI-Kit：ColorOS 17 风格组件与凝光视效
     implementation("io.github.itoseo:coui:$couiVersion")
+    implementation("io.github.itoseo:coui-material3:$couiVersion")
     implementation("io.github.itoseo:coui-icons:$couiVersion")
 
     implementation(platform("androidx.compose:compose-bom-alpha:2026.08.01"))

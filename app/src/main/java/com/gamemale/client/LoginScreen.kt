@@ -75,6 +75,7 @@ import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.menu.CouiMenuItem
 import com.itos.coui.menu.Menu as CouiMenu
+import com.itos.coui.menu.ProvideCouiMenuBackdrop
 import com.itos.coui.menu.couiMenuAnchor
 import com.itos.coui.menu.rememberCouiMenuAnchor
 import com.itos.coui.textfield.UnderlinedTextField
@@ -112,6 +113,10 @@ internal fun LoginDialog(
         // 必须在 Dialog 内容里取 LocalView：Dialog 外拿到的是 Activity 的 ComposeView，
         // parent 链上没有 DialogWindowProvider，之前那处设置等于空操作。
         DialogStatusBarAppearance(darkMode)
+        // 登录页是独立 Dialog 窗口，内部安全提问菜单必须在弹窗内容上建立自己的窗口源，
+        // 不能采样 Activity 根窗口（否则菜单会模糊到登录弹窗背后的页面）。
+        ProvideCouiMenuBackdrop { dialogSource ->
+        Box(Modifier.fillMaxSize().then(dialogSource)) {
         if (ui.native) {
             NativeLoginPage(web, ui, onClose, onUseWeb, onSubmit, onRefreshCode, onRetry)
         } else {
@@ -135,6 +140,8 @@ internal fun LoginDialog(
                     done = onDone,
                 )
             }
+        }
+        }
         }
     }
 }
@@ -620,14 +627,15 @@ private fun LoginQuestionPicker(
         expanded = open,
         onDismissRequest = { open = false },
         items = questions.map { (id, text) ->
-            CouiMenuItem(value = id, text = text)
+            CouiMenuItem(value = id, text = text, selected = id == selected)
         },
         onItemClick = { item ->
             onSelect(item.value)
             open = false
         },
         anchor = anchor,
-        offset = DpOffset(x = 0.dp, y = 8.dp)
+        offset = DpOffset(x = 0.dp, y = 8.dp),
+        showSelectionCheckmark = false
     )
 }
 

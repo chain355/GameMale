@@ -236,6 +236,26 @@ class ThreadCache(ctx: Context) {
     /** 索引里保存的标题，不读整页 HTML，可用来快速修复浏览记录标题 */
     fun title(tid: String): String? = index[tid]?.title?.takeIf { it.isNotBlank() }
 
+    /** 从缓存 HTML 开头提取帖子分类标签（只读到 </h1> 附近），供旧收藏/浏览记录回填 */
+    fun tag(tid: String): String? {
+        val f = fileOf(tid)
+        if (!f.exists()) return null
+        val html = runCatching {
+            f.inputStream().bufferedReader(Charsets.UTF_8).use { br ->
+                val sb = StringBuilder()
+                val buf = CharArray(4096)
+                while (sb.length < 96_000) {
+                    val n = br.read(buf)
+                    if (n <= 0) break
+                    sb.append(buf, 0, n)
+                    if (sb.indexOf("</h1>") >= 0) break
+                }
+                sb.toString()
+            }
+        }.getOrNull() ?: return null
+        return Site.tagFromThreadHtml(html)?.takeIf { it.isNotBlank() }
+    }
+
     fun totalBytes(): Long = index.values.sumOf { it.bytes } + runCatching { indexFile.length() }.getOrDefault(0L) +
         ImageStore.totalBytes()
 

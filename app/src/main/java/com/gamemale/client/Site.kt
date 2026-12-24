@@ -1018,6 +1018,11 @@ object Site {
                 ?: continue
             val subject = li.selectFirst("h3.threadSubject")?.text()?.trim().orEmpty()
             if (subject.isEmpty()) continue
+            // 移动版部分模板会在标题附近保留 typeid 分类链接，能取到就补上原标签
+            val typeName = li.selectFirst("a[href*=typeid=]")?.text()?.trim()
+                ?.removeSurrounding("[", "]")
+                ?.removeSurrounding("【", "】")
+                ?.takeIf { it.isNotEmpty() }
             val avatar = li.selectFirst(".h_avatar img")?.let { img ->
                 listOf("src", "data-src").firstNotNullOfOrNull { key ->
                     img.absUrl(key).takeIf { it.startsWith("http") }
@@ -1033,7 +1038,7 @@ object Site {
                     tid = tid,
                     title = subject,
                     url = SITE + "thread-$tid-1-1.html",
-                    typeName = null,
+                    typeName = typeName,
                     author = li.selectFirst(".threadListTit h4")?.ownText()?.trim().orEmpty(),
                     date = date,
                     replies = li.selectFirst(".replies")?.text()?.trim().orEmpty(),
@@ -1080,6 +1085,15 @@ object Site {
         "(?:[a-z0-9][a-z0-9_-]*\\.)+(?:com|net|org|io|me|cc|tv|cn|jp|us|uk|de|fr|ru|xyz|top|link|app|dev|gg|info|biz|kr|tw|hk|co)" +
         "(?:/[^\\s<>\"'（）()【】，。、；]*)?"
     )
+
+    private val THREAD_TYPE_TAG_RE = Regex(
+        """<h1[^>]*class\s*=\s*["'][^"']*\bts\b[^"']*["'][^>]*>[\s\S]{0,600}?<a[^>]*href\s*=\s*["'][^"']*typeid=[^"']*["'][^>]*>\s*[\[【]([^\]】]+)[\]】]""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** 从帖子页 HTML 开头提取原有分类标签（轻量正则，不解析整页；供旧收藏/浏览记录回填） */
+    fun tagFromThreadHtml(html: String): String? =
+        THREAD_TYPE_TAG_RE.find(html)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
 
     /** 帖子页：标题、楼层、附件、评分、分页 */
     fun parseThread(html: String): ThreadPage {

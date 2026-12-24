@@ -1983,13 +1983,13 @@ fun AppUi(
         topMenuOpen = false
         settingsMenuHost.state = null
     }
-    // 关掉磨砂时不把整窗录进离屏层：采样源直接不挂，菜单和弹窗退回纯色底。
-    val windowGlass = blurBg
+    // 窗口采样源始终挂载：所有页面级 COUI 菜单和材质弹窗统一从根部拿真实窗口源，
+    // 不随“COUI 模糊背景”开关卸载，避免菜单出现空源或退回纯色材质。
     ProvideCouiMenuBackdrop { windowBackdropModifier ->
     Box(
         Modifier
             .fillMaxSize()
-            .then(if (windowGlass) windowBackdropModifier else Modifier)
+            .then(windowBackdropModifier)
             .background(colors.background)
     ) {
         val barH = WindowInsets.systemBars.asPaddingValues().calculateTopPadding() + 56.dp
@@ -2233,7 +2233,8 @@ fun AppUi(
                 }
             },
             anchor = navRelay.searchAnchor,
-            offset = DpOffset(0.dp, 8.dp)
+            offset = DpOffset(0.dp, 8.dp),
+            showSelectionCheckmark = false
         )
     }
 
@@ -2624,7 +2625,7 @@ fun AppUi(
                                                     showFollow = false,
                                                     readTids = readTids,
                                                     isMyPage = true,
-                                                    watchEntries = watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts) },
+                                                    watchEntries = watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts, it.tag) },
                                                     historyEntries = history,
                                                     watchListState = watchListState,
                                                     historyListState = historyListState,
@@ -4346,7 +4347,8 @@ private fun AvatarMenu(
         items = menuItems,
         onItemClick = onPick,
         anchor = anchor,
-        offset = DpOffset(x = 0.dp, y = 8.dp)
+        offset = DpOffset(x = 0.dp, y = 8.dp),
+        showSelectionCheckmark = false
     )
 }
 
@@ -4982,7 +4984,8 @@ private fun SettingsMenuOverlay(
                 st.onPick(picked.value)
             },
             anchor = st.couiAnchor,
-            offset = DpOffset(x = 0.dp, y = 8.dp)
+            offset = DpOffset(x = 0.dp, y = 8.dp),
+            showSelectionCheckmark = false
         )
         return
     }
@@ -5813,7 +5816,7 @@ private fun HistoryView(
                         onThumbNeeded(
                             ThreadItem(
                                 tid = e.tid.toString(), title = e.title, url = e.url,
-                                typeName = null, author = "", date = "", replies = "", views = "",
+                                typeName = e.tag.takeIf { it.isNotBlank() }, author = "", date = "", replies = "", views = "",
                                 sticky = false
                             )
                         )
@@ -5843,10 +5846,16 @@ private fun HistoryView(
                         }
                     ) {
                         Column {
+                            val shownTags = threadTagsOf(e.tag)
+                            if (shownTags.isNotEmpty()) {
+                                ThreadTagRow(shownTags)
+                                Spacer(Modifier.height(6.dp))
+                            }
                             val shownTitle = e.title.takeIf(HistoryTitle::usable) ?: "帖子 " + e.tid
                             Txt(
                                 (if (ContentPrefs.hit(shownTitle, watch)) "✨ " else "") +
                                     shownTitle,
+                                modifier = Modifier.fillMaxWidth(),
                                 size = 15.sp,
                                 weight = FontWeight.SemiBold,
                                 color = colors.onSurface,
@@ -6142,7 +6151,8 @@ private fun FollowSwitchButton(
             if (idx in follows.indices) onSelect(idx)
         },
         anchor = anchor,
-        offset = DpOffset(0.dp, 8.dp)
+        offset = DpOffset(0.dp, 8.dp),
+        showSelectionCheckmark = false
     )
 }
 
@@ -6390,7 +6400,8 @@ private fun BoardDetailHeader(
                     if (cat != null) onOpenTag(tagTarget(cat))
                 },
                 anchor = moreAnchor,
-                offset = DpOffset(0.dp, 6.dp)
+                offset = DpOffset(0.dp, 6.dp),
+                showSelectionCheckmark = false
             )
         }
     }
@@ -6478,7 +6489,8 @@ private fun ForumSortButton(byReply: Boolean = false, onSort: (Boolean) -> Unit)
             onSort(picked.value)
         },
         anchor = anchor,
-        offset = DpOffset(0.dp, 8.dp)
+        offset = DpOffset(0.dp, 8.dp),
+        showSelectionCheckmark = false
     )
 }
 
@@ -6845,8 +6857,19 @@ private fun DiscoverThreadList(
                     .clickable { onOpenThread(item) }
             ) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    val tags = threadTagsOf(thread.board)
+                    if (tags.isNotEmpty()) {
+                        ThreadTagRow(
+                            tags,
+                            onTagClick = {
+                                if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl, "")
+                            }
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
                     Txt(
                         title,
+                        modifier = Modifier.fillMaxWidth(),
                         size = 15.sp,
                         weight = FontWeight.Medium,
                         maxLines = 2,
@@ -6854,26 +6877,10 @@ private fun DiscoverThreadList(
                         lineHeight = 1.35f,
                         color = colors.onSurface
                     )
-                    if (thread.board.isNotEmpty() || thread.author.isNotEmpty()) {
+                    if (thread.author.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (thread.board.isNotEmpty()) {
-                                Txt(
-                                    thread.board,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl, "")
-                                        }
-                                        .padding(end = 8.dp),
-                                    size = 12.sp,
-                                    color = colors.accent,
-                                    maxLines = 1
-                                )
-                            }
-                            if (thread.author.isNotEmpty()) {
-                                Txt(thread.author, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
-                            }
+                            Txt(thread.author, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
                         }
                     }
                     val gateHint = LocalThreadHint.current(thread.tid)
@@ -7426,6 +7433,58 @@ private fun HomeBoardPage(
     }
 }
 
+/**
+ * 帖子标签收集与去重：
+ * - 完全相同的标签只保留一个；
+ * - 被更长标签包含的短标签省略（如「和谐动漫 - 兽人向」与「兽人向」同时存在时只留前者）；
+ * - 保持原顺序，列表卡片统一显示在标题上方。
+ */
+private fun threadTagsOf(vararg raw: String?): List<String> {
+    val unique = ArrayList<String>()
+    for (r in raw) {
+        val tag = r?.trim().orEmpty()
+        if (tag.isNotEmpty() && tag !in unique) unique.add(tag)
+    }
+    if (unique.size <= 1) return unique
+    return unique.filter { tag ->
+        unique.none { other -> other.length > tag.length && other.contains(tag) }
+    }
+}
+
+@Composable
+private fun ThreadTagRow(
+    tags: List<String>,
+    modifier: Modifier = Modifier,
+    onTagClick: ((String) -> Unit)? = null,
+) {
+    if (tags.isEmpty()) return
+    val colors = CouiTheme.colorScheme
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        tags.forEach { tag ->
+            Box(
+                Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(colors.accent.copy(alpha = 0.14f))
+                    .then(if (onTagClick != null) Modifier.clickable { onTagClick(tag) } else Modifier)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Txt(
+                    tag,
+                    size = 11.sp,
+                    color = colors.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun ForumView(
     page: ForumPage?,
@@ -7583,39 +7642,20 @@ private fun ForumView(
                     boundsKey = if (markBounds) threadBoundsKey(t.url) else null
                 ) {
                     Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (t.board.isNotEmpty()) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(colors.accent.copy(alpha = 0.14f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Txt(t.board, size = 11.sp, color = colors.accent, maxLines = 1)
-                                }
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            if (!t.typeName.isNullOrEmpty()) {
-                                Box(
-                                    Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(colors.accent.copy(alpha = 0.14f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Txt(t.typeName, size = 11.sp, color = colors.accent)
-                                }
-                                Spacer(Modifier.width(6.dp))
-                            }
-                            Txt(
-                                t.title,
-                                modifier = Modifier.weight(1f),
-                                size = 15.sp,
-                                weight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        val tags = threadTagsOf(t.board, t.typeName)
+                        if (tags.isNotEmpty()) {
+                            ThreadTagRow(tags)
+                            Spacer(Modifier.height(6.dp))
                         }
+                        Txt(
+                            t.title,
+                            modifier = Modifier.fillMaxWidth(),
+                            size = 15.sp,
+                            weight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Spacer(Modifier.height(6.dp))
                         val meta = colors.onSurfaceVariant
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -10223,8 +10263,8 @@ private fun SettingsView(
                     CouiDivider(color = pageColors.divider)
                     ToggleRow(
                         title = "高对比度模式",
-                        desc = if (highContrast) "接近纯黑的强对比深色界面"
-                        else "Material 深灰底色，降低屏幕明暗刺激",
+                        desc = if (highContrast) "Material 动态配色：深黑页面、纯白正文与强分隔"
+                        else "Material 动态配色：柔和深灰表面，降低屏幕明暗刺激",
                         checked = highContrast,
                         onCheckedChange = onSetHighContrast,
                         icon = { IconImg(CouiIcons.Filled.Sun, 20.dp, pageColors.title) }
@@ -11659,39 +11699,20 @@ private fun ProfileThreadsPane(
                 boundsKey = threadBoundsKey(t.url)
             ) {
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (t.board.isNotEmpty()) {
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.accent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Txt(t.board, size = 11.sp, color = colors.accent, maxLines = 1)
-                            }
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        if (!t.typeName.isNullOrEmpty()) {
-                            Box(
-                                Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.accent.copy(alpha = 0.14f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Txt(t.typeName, size = 11.sp, color = colors.accent, maxLines = 1)
-                            }
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Txt(
-                            t.title,
-                            modifier = Modifier.weight(1f),
-                            size = 15.sp,
-                            weight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val tags = threadTagsOf(t.board, t.typeName)
+                    if (tags.isNotEmpty()) {
+                        ThreadTagRow(tags)
+                        Spacer(Modifier.height(6.dp))
                     }
+                    Txt(
+                        t.title,
+                        modifier = Modifier.fillMaxWidth(),
+                        size = 15.sp,
+                        weight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Spacer(Modifier.height(6.dp))
                     val meta = listOf(
                         t.date, "回复 ${t.replies}", "查看 ${t.views}"

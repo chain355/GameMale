@@ -37,9 +37,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
-import com.itos.coui.theme.CouiTheme
+import com.itos.coui.theme.LocalCouiDarkTheme
 
 /** 设置/内容偏好/更新日志等浮层状态与回调的聚合，用于给巨型 AppUi 调用瘦身。 */
 data class OverlayDeps(
@@ -635,6 +637,7 @@ class MainActivity : ComponentActivity() {
         cache = ThreadCache(this)
         cacheMb = cache.limitMb
         repairHistoryTitles()
+        backfillEntryTags()
         refreshCacheStats()
         // 版本比对放后台线程，不挡首页首屏
         checkUpgradeLog(prefs)
@@ -689,12 +692,15 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            CouiTheme(
-                darkTheme = darkMode,
-                colorScheme = rememberScheme(darkMode, highContrast)
-            ) {
-                // 关掉磨砂时整棵界面退回半透明纯色，弹窗/悬浮件都不再申请模糊采样
-                CompositionLocalProvider(LocalGlassEnabled provides blurBg) {
+            val scheme = rememberScheme(darkMode, highContrast)
+            MaterialTheme(colorScheme = scheme) {
+                // 让 COUI 的 DefaultTheme 读取 MaterialTheme 的页面底色与卡片色；
+                // 同时显式同步 App 自己的深浅模式与 Material 内容色。
+                CompositionLocalProvider(
+                    LocalCouiDarkTheme provides darkMode,
+                    LocalContentColor provides scheme.onBackground,
+                    LocalGlassEnabled provides blurBg
+                ) {
                 AppUi(
                     nav = navigation,
                     forumPage = forumPage,
@@ -1266,7 +1272,7 @@ class MainActivity : ComponentActivity() {
                         val title = tp.subject.takeIf(HistoryTitle::usable)
                             ?: cur.title.takeIf(HistoryTitle::usable)
                             ?: ""
-                        history = HistoryStore.record(this, tid, title, url)
+                        history = HistoryStore.record(this, tid, title, url, tp.typeName.orEmpty())
                     }
                 }
             }
@@ -2561,7 +2567,8 @@ class MainActivity : ComponentActivity() {
                                     fresh?.let { tp ->
                                         tidOf(n.url)?.toLongOrNull()?.let { tid ->
                                             // 手动刷新出正文同样算成功打开：正常写浏览记录并标已读
-                                            history = HistoryStore.record(this, tid, tp.subject, n.url)
+                                            history = HistoryStore.record(this, tid, tp.subject, n.url, tp.typeName.orEmpty())
+                                            watchLater = WatchStore.retag(this, tid, tp.typeName.orEmpty())
                                             readTids = ReadStore.mark(this, tid)
                                             // 顺手把这篇帖子的首图记成它的预览图，浏览记录/列表都能用
                                             val imgs = tp.posts.flatMap { p ->
@@ -2666,7 +2673,7 @@ class MainActivity : ComponentActivity() {
         val url = (routes.top as? AppRoute.Thread)?.url.orEmpty()
         val saved = watchLater.any { it.tid == tid } || WatchStore.has(this, tid)
         watchLater = if (saved) WatchStore.remove(this, tid)
-        else WatchStore.add(this, tid, title, url)
+        else WatchStore.add(this, tid, title, url, threadPage?.typeName.orEmpty())
         toast(if (saved) "已取消收藏" else "已加入收藏")
     }
 
@@ -3012,6 +3019,29 @@ class MainActivity : ComponentActivity() {
             }.toMap()
             if (fixes.isEmpty()) return
             history = HistoryStore.repairTitles(this, fixes)
+        }
+    }
+
+    /** 用帖子缓存里的原有分类标签，后台回填旧收藏/浏览记录里缺失的标签 */
+    private fun backfillEntryTags() {
+        val need = (history.filter { it.tag.isBlank() }.map { it.tid } +
+            watchLater.filter { it.tag.isBlank() }.map { it.tid }).distinct()
+        if (need.isEmpty()) return
+        parsePool.execute {
+            runCatching {
+                val fixes = LinkedHashMap<Long, String>()
+                for (tid in need) {
+                    val tag = cache.tag(tid.toString()) ?: continue
+                    if (tag.isNotBlank()) fixes[tid] = tag
+                }
+                if (fixes.isEmpty()) return@execute
+                val nextHistory = HistoryStore.retagMany(applicationContext, fixes)
+                val nextWatch = WatchStore.retagMany(applicationContext, fixes)
+                runOnUiThread {
+                    history = nextHistory
+                    watchLater = nextWatch
+                }
+            }
         }
     }
 
@@ -3396,7 +3426,7 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        fun addEntry(tid: Long, rawTitle: String, url: String, source: String) {
+        fun addEntry(tid: Long, rawTitle: String, url: String, source: String, tag: String = "") {
             val title = rawTitle.takeIf { HistoryTitle.usable(it) } ?: "帖子 $tid"
             if (!matches(title)) return
             val thumbs: List<String> = ThumbStore.get(tid.toString()).take(3).map { url ->
@@ -3407,7 +3437,7 @@ class MainActivity : ComponentActivity() {
                     tid = tid.toString(),
                     title = title,
                     url = url,
-                    typeName = null,
+                    typeName = tag.takeIf { it.isNotBlank() },
                     author = "",
                     date = "",
                     replies = "",
@@ -3421,8 +3451,8 @@ class MainActivity : ComponentActivity() {
         }
 
         if (self) {
-            watchLater.forEach { addEntry(it.tid, it.title, it.url, "收藏") }
-            history.forEach { addEntry(it.tid, it.title, it.url, "浏览记录") }
+            watchLater.forEach { addEntry(it.tid, it.title, it.url, "收藏", it.tag) }
+            history.forEach { addEntry(it.tid, it.title, it.url, "浏览记录", it.tag) }
         }
         profileVm.threads?.threads.orEmpty().forEach { t ->
             val title = t.title.takeIf { it.isNotBlank() } ?: return@forEach
@@ -4745,7 +4775,8 @@ class MainActivity : ComponentActivity() {
         val appContext = applicationContext
         parsePool.execute {
             runCatching {
-                val nextHistory = HistoryStore.record(appContext, tidLong, tp.subject, url)
+                val nextHistory = HistoryStore.record(appContext, tidLong, tp.subject, url, tp.typeName.orEmpty())
+                val nextWatch = WatchStore.retag(appContext, tidLong, tp.typeName.orEmpty())
                 val nextRead = ReadStore.mark(appContext, tidLong)
                 val imgs = tp.posts.flatMap { p ->
                     p.blocks.mapNotNull { (it as? Block.Image)?.url }
@@ -4753,6 +4784,7 @@ class MainActivity : ComponentActivity() {
                 if (imgs.isNotEmpty()) ThumbStore.put(tid, imgs.take(3))
                 runOnUiThread {
                     history = nextHistory
+                    watchLater = nextWatch
                     readTids = nextRead
                     // 深链的占位标题、收藏名称仍回到主线程更新 Compose 状态。
                     if (tp.subject.isNotBlank()) syncThreadSubject(url, tp.subject)
@@ -5342,6 +5374,11 @@ class MainActivity : ComponentActivity() {
             val c = WindowCompat.getInsetsController(window, window.decorView)
             c.isAppearanceLightStatusBars = !darkMode
             c.isAppearanceLightNavigationBars = !darkMode
+        }
+        // 窗口背景跟随 Material 页面底色，冷启动、旋转和主题切换时不再露出静态浅色底。
+        runCatching {
+            val bg = buildMaterialColorScheme(this, darkMode, highContrast).background
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(bg.toArgb()))
         }
     }
 

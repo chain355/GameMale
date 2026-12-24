@@ -5,6 +5,8 @@ import android.webkit.CookieManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import okhttp3.OkHttpClient
+import com.itos.coui.material3.CouiMaterial3Style
+import com.itos.coui.theme.Coui
 import android.os.Build
 import java.io.File
 import java.io.PrintWriter
@@ -43,6 +45,8 @@ class App : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        // 让 COUI 组件跟随宿主 MaterialTheme 的动态色与字体角色；必须先于 Compose UI 初始化。
+        Coui.initialize(defaultStyle = CouiMaterial3Style())
         // 先建启动探针：万一后面任何一步崩掉、甚至进程被直接 kill，
         // Download 里也已经有文件，能看到最后走到的阶段。
         runCatching { StartupTrace.begin(this) }
