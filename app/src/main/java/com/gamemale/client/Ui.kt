@@ -86,6 +86,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -119,6 +120,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -141,12 +144,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -319,7 +326,9 @@ import com.itos.coui.messageinput.CouiMessageInputAction
 import com.itos.coui.messageinput.MessageInputBar
 import com.itos.coui.textfield.UnderlinedTextField
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.placeCursorAtEnd
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.ui.text.TextRange
 import com.itos.coui.search.rememberCouiSearchBarState
 import com.itos.coui.switch.Switch as CouiNativeSwitch
 import com.itos.coui.topappbar.TopAppBar as CouiTopAppBar
@@ -1665,6 +1674,7 @@ fun AppUi(
     onVote: (ThreadPoll, List<String>, (VoteUi) -> Unit) -> Unit = { _, _, done -> done(VoteUi.Idle) },
     onAttach: (AttachItem) -> Unit,
     onImage: (String) -> Unit,
+    onFloorSend: (String, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, done -> done(false, "") },
     replyOpen: Boolean,
     replyDraft: String = "",
     replyComposerKey: Int = 0,
@@ -2847,7 +2857,8 @@ fun AppUi(
                                                 onOpenAttachment = onOpenAttachment,
                                                 onCopyText = onCopyText, onFreeCopyText = onFreeCopyText,
                                                 onOpenProfile = overlay.profile.onOpenProfile,
-                                                blockedUsers = overlay.profile.blockedUsers
+                                                blockedUsers = overlay.profile.blockedUsers,
+                                                onFloorSend = onFloorSend
                                             )
                                         }
                                     }
@@ -8289,7 +8300,8 @@ private fun ThreadView(
     onCopyText: (String) -> Unit,
     onFreeCopyText: (String, String) -> Unit,
     onOpenProfile: (String, String) -> Unit = { _, _ -> },
-    blockedUsers: List<BlockedUser> = emptyList()
+    blockedUsers: List<BlockedUser> = emptyList(),
+    onFloorSend: (String, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, done -> done(false, "") },
 ) {
     val colors = CouiTheme.colorScheme
     val attachOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
@@ -8422,6 +8434,13 @@ private fun ThreadView(
                 }
             } else {
             CardBox {
+                val floor = post.floorThread
+                val hasFloorComments = floor?.comments?.isNotEmpty() == true
+                var floorComposing by remember(post.pid) { mutableStateOf(false) }
+                var floorReplyTo by remember(post.pid) { mutableStateOf<FloorComment?>(null) }
+                var floorDraft by remember(post.pid) { mutableStateOf("") }
+                var floorSending by remember(post.pid) { mutableStateOf(false) }
+                var floorNotice by remember(post.pid) { mutableStateOf("") }
                 Column {
                     if (blocked) {
                         Row(
@@ -8485,6 +8504,19 @@ private fun ThreadView(
                                 Txt(post.time, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
                             }
                         }
+                        if (post.pid.isNotEmpty() && floor != null) {
+                            Box(
+                                Modifier
+                                    .padding(end = 6.dp)
+                                    .clip(RoundedCornerShape(0.dp))
+                                    .clickable {
+                                        floorComposing = true
+                                        floorReplyTo = null
+                                        floorDraft = ""
+                                        floorNotice = ""
+                                    }
+                            ) { Txt("回复", size = 12.sp, color = colors.accent) }
+                        }
                         if (post.pid.isNotEmpty()) {
                             if (rateBusy) {
                                 Txt(
@@ -8512,42 +8544,8 @@ private fun ThreadView(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    // 正文
-                    val paragraphs = buildParagraphs(post.blocks)
-                    paragraphs.forEachIndexed { index, item ->
-                        if (index > 0) Spacer(Modifier.height(12.dp))
-                        when (item) {
-                            is Block.Text -> LinkifiedText(
-                                item.text,
-                                size = 15.sp,
-                                color = colors.onSurface,
-                                lineHeight = 1.55f,
-                                onOpen = onExternal
-                            )
-                            is Block.Link -> Txt(
-                                item.text,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onExternal(item.url) }
-                                    .padding(horizontal = 2.dp, vertical = 1.dp),
-                                size = 15.sp,
-                                color = colors.accent,
-                                lineHeight = 1.55f
-                            )
-                            is Block.Image -> {
-                                NetImage(
-                                    url = item.url,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp)
-                                        .clip(RoundedCornerShape(12.dp)),
-                                    onClick = { onImage(item.url) }
-                                )
-                            }
-                            is Block.Spoiler -> SpoilerBox(item, onImage, onExternal)
-                            else -> {}
-                        }
-                    }
+                    // 正文：按论坛 HTML 还原颜色、字号、对齐、引用、表格、列表等
+                    PostBlocks(post.blocks, onImage, onExternal)
                     // 附件
                     if (post.attachments.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
@@ -8661,6 +8659,54 @@ private fun ThreadView(
                             Txt(r.parts.joinToString("  "), size = 12.sp, color = colors.accent)
                         }
                     }
+                    if (floor != null && hasFloorComments) {
+                        Spacer(Modifier.height(10.dp))
+                        FloorBox(
+                            floor = floor,
+                            onOpenProfile = onOpenProfile,
+                            onReply = { c ->
+                                floorComposing = true
+                                floorReplyTo = c
+                                floorDraft = "回复 ${c.author} :"
+                                floorNotice = ""
+                            }
+                        )
+                    }
+                    if (floor != null && floorComposing) {
+                        FloorReplyDialog(
+                            title = floorReplyTo?.author?.let { "回复 $it" } ?: "回复",
+                            draft = floorDraft,
+                            sending = floorSending,
+                            notice = floorNotice,
+                            onDraft = { floorDraft = it },
+                            onCancel = {
+                                if (!floorSending) {
+                                    floorComposing = false
+                                    floorReplyTo = null
+                                    floorDraft = ""
+                                    floorNotice = ""
+                                }
+                            },
+                            onSubmit = {
+                                val text = floorDraft.trim()
+                                if (text.isEmpty()) {
+                                    floorNotice = "先写一句再发表"
+                                } else {
+                                    floorSending = true
+                                    floorNotice = "正在发表…"
+                                    onFloorSend(floor.pid, floorReplyTo?.uid ?: "0", text) { ok, msg ->
+                                        floorSending = false
+                                        floorNotice = msg
+                                        if (ok) {
+                                            floorComposing = false
+                                            floorReplyTo = null
+                                            floorDraft = ""
+                                        }
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
             }
             }
@@ -8669,6 +8715,222 @@ private fun ThreadView(
             item { PagerRow(p.pageNo, p.pageCount, p.pages, onLoad) }
         }
     }
+}
+
+private val FloorTriangleDown: ImageVector by lazy {
+    ImageVector.Builder("FloorTriangleDown", 24.dp, 24.dp, 24f, 24f)
+        .path(fill = SolidColor(Color.White)) {
+            moveTo(6.4f, 9.2f)
+            lineTo(17.6f, 9.2f)
+            lineTo(12f, 16.1f)
+            close()
+        }
+        .build()
+}
+
+private val FloorTriangleUp: ImageVector by lazy {
+    ImageVector.Builder("FloorTriangleUp", 24.dp, 24.dp, 24f, 24f)
+        .path(fill = SolidColor(Color.White)) {
+            moveTo(6.4f, 14.8f)
+            lineTo(17.6f, 14.8f)
+            lineTo(12f, 7.9f)
+            close()
+        }
+        .build()
+}
+
+@Composable
+private fun FloorBox(
+    floor: FloorThread,
+    onOpenProfile: (String, String) -> Unit,
+    onReply: (FloorComment) -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    var open by remember(floor.pid) { mutableStateOf(true) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.onSurface.copy(alpha = 0.045f))
+            .padding(10.dp)
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = floor.comments.isNotEmpty()) { open = !open },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Txt(
+                if (floor.count > 0) "楼中楼 ${floor.count}" else "楼中楼",
+                modifier = Modifier.weight(1f),
+                size = 12.sp,
+                color = colors.onSurfaceVariant
+            )
+            if (floor.comments.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    IconImg(
+                        if (open) FloorTriangleUp else FloorTriangleDown,
+                        16.dp,
+                        colors.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        if (open) {
+            floor.comments.forEach { c ->
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    Spacer(Modifier.width(2.dp))
+                    Box(
+                        Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(colors.onSurface.copy(alpha = 0.08f))
+                            .clickable(enabled = c.uid.isNotBlank()) { onOpenProfile(c.uid, c.author) }
+                    ) {
+                        if (c.avatar.isNotBlank()) {
+                            NetImage(c.avatar, Modifier.fillMaxSize(), crop = true)
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // 左侧只占回复以外的宽度：用户名按文字本身收窄，真的不够才省略。
+                            Row(
+                                Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Txt(
+                                    c.author,
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clickable(enabled = c.uid.isNotBlank()) { onOpenProfile(c.uid, c.author) },
+                                    size = 12.sp,
+                                    weight = FontWeight.Medium,
+                                    color = colors.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (c.time.isNotBlank()) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Txt(c.time, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                                }
+                            }
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onReply(c) }
+                                    .padding(start = 10.dp, top = 2.dp, bottom = 2.dp, end = 4.dp)
+                            ) {
+                                Txt("回复", size = 11.sp, color = colors.accent)
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        if (c.blocks.isNotEmpty()) {
+                            PostBlocks(c.blocks, onImage = {}, onExternal = {}, compact = true)
+                        } else if (c.message.isNotBlank()) {
+                            Txt(c.message, size = 13.sp, color = colors.onSurface, lineHeight = 1.45f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloorReplyDialog(
+    title: String,
+    draft: String,
+    sending: Boolean,
+    notice: String,
+    onDraft: (String) -> Unit,
+    onCancel: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (glassAllowed() && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    val keyboard = LocalSoftwareKeyboardController.current
+    val fieldState = remember {
+        TextFieldState(
+            initialText = draft,
+            initialSelection = TextRange(draft.length)
+        )
+    }
+    LaunchedEffect(fieldState) {
+        snapshotFlow { fieldState.text.toString() }.collect { next ->
+            if (!sending) onDraft(next)
+        }
+    }
+    // 弹窗抢到焦点后，把光标放到预填文字末尾，方便接着写。
+    LaunchedEffect(Unit) {
+        delay(160)
+        fieldState.edit { placeCursorAtEnd() }
+    }
+    fun dismiss() {
+        if (sending) return
+        keyboard?.hide()
+        onCancel()
+    }
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = { dismiss() },
+        title = title,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+        confirmAction = CouiDialogAction(
+            text = if (sending) "发表中" else "发表",
+            onClick = {
+                onDraft(fieldState.text.toString())
+                onSubmit()
+            },
+            enabled = !sending,
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+        ),
+        dismissAction = CouiDialogAction(
+            text = "取消",
+            onClick = { dismiss() },
+            enabled = !sending
+        ),
+        content = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
+            ) {
+                UnderlinedTextField(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp),
+                    state = fieldState,
+                    readOnly = sending,
+                    autoFocus = true,
+                    clearable = false,
+                    minLines = 3,
+                    maxLines = 6,
+                    placeholder = "说点什么…",
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
+                )
+                if (notice.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Txt(notice, size = 12.sp, color = colors.onSurfaceVariant)
+                }
+            }
+        },
+    )
 }
 
 /** 下载进度：COUI 椎光（聚光扫过）动画，扫光颜色跟随系统主题色。 */
@@ -9355,35 +9617,367 @@ private fun SpoilerBox(spoiler: Block.Spoiler, onImage: (String) -> Unit, onExte
         }
         if (open) {
             Spacer(Modifier.height(8.dp))
-            buildParagraphs(spoiler.blocks).forEachIndexed { i, b ->
-                if (i > 0) Spacer(Modifier.height(10.dp))
-                when (b) {
-                    is Block.Text -> LinkifiedText(b.text, size = 15.sp, color = colors.onSurface, lineHeight = 1.55f, onOpen = onExternal)
-                    is Block.Link -> Txt(
-                        b.text,
-                        modifier = Modifier.clip(RoundedCornerShape(6.dp))
-                            .clickable { onExternal(b.url) }
-                            .padding(horizontal = 2.dp, vertical = 1.dp),
-                        size = 15.sp,
-                        color = colors.accent
-                    )
-                    is Block.Image -> NetImage(
-                        url = b.url,
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)),
-                        onClick = { onImage(b.url) }
-                    )
-                    else -> {}
+            PostBlocks(spoiler.blocks, onImage, onExternal)
+        }
+    }
+}
+
+private fun collectImageUrls(blocks: List<Block>): List<String> = PostHtml.imageUrls(blocks)
+
+@Composable
+private fun PostBlocks(
+    blocks: List<Block>,
+    onImage: (String) -> Unit,
+    onExternal: (String) -> Unit,
+    compact: Boolean = false,
+) {
+    val colors = CouiTheme.colorScheme
+    blocks.forEachIndexed { index, item ->
+        if (index > 0) Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
+        when (item) {
+            is Block.Text -> RichPostText(item, onExternal)
+            is Block.Link -> Txt(
+                item.text,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onExternal(item.url) }
+                    .padding(horizontal = 2.dp, vertical = 1.dp),
+                size = 15.sp,
+                color = colors.accent,
+                lineHeight = 1.55f
+            )
+            is Block.Image -> PostImage(item, onImage)
+            is Block.Chip -> PostChip(item, onExternal)
+            is Block.Spoiler -> SpoilerBox(item, onImage, onExternal)
+            is Block.Quote -> QuoteBox(item, onImage, onExternal)
+            is Block.Code -> CodeBox(item.text)
+            is Block.Table -> PostTable(item, onImage, onExternal)
+            is Block.BulletList -> PostList(item, onImage, onExternal)
+            is Block.Notice -> NoticeBox(item, onImage, onExternal)
+            Block.Rule -> Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+                    .height(1.dp)
+                    .background(colors.onSurface.copy(alpha = 0.12f))
+            )
+            Block.Break -> {}
+        }
+    }
+}
+
+@Composable
+private fun RichPostText(block: Block.Text, onOpen: (String) -> Unit, fillWidth: Boolean = true) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val accent = colors.accent
+    val annotated = remember(block, dark, accent, colors.onSurface) {
+        buildPostAnnotated(block, dark, colors.onSurface, accent)
+    }
+    val align = when (block.align) {
+        PostAlign.Center -> TextAlign.Center
+        PostAlign.End -> TextAlign.End
+        PostAlign.Start -> TextAlign.Start
+    }
+    val open = rememberUpdatedState(onOpen)
+    var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    val urls = remember(annotated) {
+        annotated.getStringAnnotations("url", 0, annotated.length)
+    }
+    val inline = remember(block.images) {
+        block.images.associate { img ->
+            img.index.toString() to InlineTextContent(
+                Placeholder(
+                    width = inlineImageSp(img),
+                    height = inlineImageSp(img),
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                )
+            ) {
+                NetImage(
+                    url = img.url,
+                    modifier = Modifier.fillMaxSize(),
+                    onIntrinsicWidth = null
+                )
+            }
+        }
+    }
+    BasicText(
+        text = annotated,
+        inlineContent = inline,
+        modifier = Modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+            .pointerInput(annotated, urls) {
+                if (urls.isEmpty()) return@pointerInput
+                detectTapGestures { pos ->
+                    val l = layout ?: return@detectTapGestures
+                    val offset = l.getOffsetForPosition(pos)
+                    urls.firstOrNull { offset in it.start until it.end }?.let { open.value(it.item) }
+                }
+            },
+        style = TextStyle(
+            color = colors.onSurface,
+            fontSize = 15.sp,
+            lineHeight = 23.sp,
+            textAlign = align
+        ),
+        onTextLayout = { layout = it }
+    )
+}
+
+private fun inlineImageSp(img: InlineImage) = when {
+    img.width in 1..48 -> img.width.sp
+    img.height in 1..48 -> img.height.sp
+    else -> 22.sp
+}
+
+private fun buildPostAnnotated(
+    block: Block.Text,
+    dark: Boolean,
+    fallback: Color,
+    accent: Color,
+): AnnotatedString = buildAnnotatedString {
+    var cursor = 0
+    val spots = block.images.sortedBy { it.index }
+    for (img in spots) {
+        val at = img.index.coerceIn(0, block.text.length)
+        if (at > cursor) append(block.text.substring(cursor, at))
+        if (at < block.text.length && block.text[at] == '\uFFFC') {
+            appendInlineContent(img.index.toString(), "\uFFFC")
+            cursor = at + 1
+        } else {
+            appendInlineContent(img.index.toString(), "\uFFFC")
+            cursor = at
+        }
+    }
+    if (cursor < block.text.length) append(block.text.substring(cursor))
+    for (m in block.marks) {
+        val start = m.start.coerceIn(0, block.text.length)
+        val end = m.end.coerceIn(start, block.text.length)
+        if (start >= end) continue
+        val color = when {
+            m.url.isNotEmpty() -> accent
+            m.color != 0 -> adaptPostColor(m.color, dark, fallback)
+            else -> Color.Unspecified
+        }
+        val bg = if (m.background != 0) Color(m.background) else Color.Unspecified
+        addStyle(
+            SpanStyle(
+                color = color,
+                background = bg,
+                fontWeight = if (m.bold) FontWeight.Bold else null,
+                fontStyle = if (m.italic) FontStyle.Italic else null,
+                fontSize = postFontSize(m.fontSize),
+                textDecoration = when {
+                    m.url.isNotEmpty() || m.underline -> TextDecoration.Underline
+                    m.strike -> TextDecoration.LineThrough
+                    else -> null
+                }
+            ),
+            start,
+            end
+        )
+        if (m.url.isNotEmpty()) {
+            addStringAnnotation("url", m.url, start, end)
+        }
+    }
+}
+
+private fun postFontSize(size: Int) = when (size) {
+    1 -> 12.sp
+    2 -> 13.sp
+    3 -> 15.sp
+    4 -> 17.sp
+    5 -> 20.sp
+    6 -> 24.sp
+    7 -> 28.sp
+    else -> androidx.compose.ui.unit.TextUnit.Unspecified
+}
+
+/** 帖子里常见纯黑/深灰字，深色模式下改跟主题正文色，避免看不见。 */
+private fun adaptPostColor(argb: Int, dark: Boolean, fallback: Color): Color {
+    val c = Color(argb)
+    val lum = c.luminance()
+    if (dark && lum < 0.18f) return fallback
+    if (!dark && lum > 0.88f) return fallback
+    return c
+}
+
+@Composable
+private fun QuoteBox(quote: Block.Quote, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.card)
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(colors.accent.copy(alpha = 0.7f))
+        )
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)) {
+            PostBlocks(quote.blocks, onImage, onExternal, compact = true)
+        }
+    }
+}
+
+@Composable
+private fun CodeBox(text: String) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.card)
+            .padding(12.dp)
+    ) {
+        Txt("代码", size = 11.sp, color = colors.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        BasicText(
+            text = text,
+            style = TextStyle(
+                color = colors.onSurface,
+                fontSize = 13.sp,
+                lineHeight = 20.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        )
+    }
+}
+
+@Composable
+private fun NoticeBox(notice: Block.Notice, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.card)
+            .padding(12.dp)
+    ) {
+        Txt(notice.title, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
+        if (notice.blocks.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            PostBlocks(notice.blocks, onImage, onExternal, compact = true)
+        }
+    }
+}
+
+@Composable
+private fun PostList(list: Block.BulletList, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        list.items.forEachIndexed { i, item ->
+            if (i > 0) Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth()) {
+                Txt(
+                    if (list.ordered) "${i + 1}." else "•",
+                    modifier = Modifier.width(22.dp),
+                    size = 15.sp,
+                    color = colors.onSurface
+                )
+                Column(Modifier.weight(1f)) {
+                    PostBlocks(item, onImage, onExternal, compact = true)
                 }
             }
         }
     }
 }
 
-private fun collectImageUrls(blocks: List<Block>): List<String> = blocks.flatMap { b ->
-    when (b) {
-        is Block.Image -> listOf(b.url)
-        is Block.Spoiler -> collectImageUrls(b.blocks)
-        else -> emptyList()
+@Composable
+private fun PostChip(chip: Block.Chip, onExternal: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val bg = if (chip.background != 0) Color(chip.background) else colors.card
+    val border = if (chip.border != 0) Color(chip.border) else colors.onSurface.copy(alpha = 0.16f)
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (chip.imageUrl.isNotEmpty()) {
+            NetImage(
+                url = chip.imageUrl,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        RichPostText(
+            Block.Text(chip.text, chip.marks),
+            onExternal,
+            fillWidth = false
+        )
+    }
+}
+
+@Composable
+private fun PostImage(item: Block.Image, onImage: (String) -> Unit) {
+    val align = when (item.align) {
+        PostAlign.Center -> Alignment.Center
+        PostAlign.End -> Alignment.CenterEnd
+        PostAlign.Start -> Alignment.CenterStart
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = align) {
+        var intrinsicPx by remember(item.url) { mutableIntStateOf(item.width) }
+        // 网页像素按 dp 显示：原图比正文窄时保持原尺寸，避免小图被拉满后发糊。
+        val natural = if (intrinsicPx > 0) intrinsicPx.dp else maxWidth
+        val showWidth = if (natural < maxWidth) natural else maxWidth
+        NetImage(
+            url = item.url,
+            modifier = Modifier
+                .width(showWidth)
+                .padding(vertical = 4.dp)
+                .clip(RoundedCornerShape(12.dp)),
+            onClick = { onImage(item.url) },
+            onIntrinsicWidth = { intrinsicPx = it }
+        )
+    }
+}
+
+@Composable
+private fun PostTable(table: Block.Table, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val cols = table.rows.maxOfOrNull { it.size } ?: 0
+    if (cols <= 0) return
+    val border = colors.onSurface.copy(alpha = 0.12f)
+    val scroll = rememberScrollState()
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .border(1.dp, border, RoundedCornerShape(12.dp))
+    ) {
+        // 两列尽量铺满；三列以上按最小列宽撑开，表格区域左右滑动对照。
+        val minCell = 112.dp
+        val tableWidth = if (cols <= 2) maxWidth else maxOf(maxWidth, minCell * cols + 16.dp)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll)
+        ) {
+            Column(Modifier.width(tableWidth)) {
+                table.rows.forEachIndexed { r, row ->
+                    if (r > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(border))
+                    Row(
+                        Modifier.fillMaxWidth().padding(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        row.forEachIndexed { c, cell ->
+                            if (c > 0) Spacer(Modifier.width(8.dp))
+                            val weight = cell.widthPercent ?: (100f / cols)
+                            Column(Modifier.weight(weight.coerceAtLeast(1f))) {
+                                PostBlocks(cell.blocks, onImage, onExternal, compact = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -9719,37 +10313,14 @@ private fun ZoomableImage(
     }
 }
 
-private fun buildParagraphs(blocks: List<Block>): List<Block> {
-    val out = ArrayList<Block>()
-    val sb = StringBuilder()
-    fun flush() {
-        val t = sb.toString().trim()
-        if (t.isNotEmpty()) out.add(Block.Text(t))
-        sb.clear()
-    }
-    for (b in blocks) {
-        when (b) {
-            is Block.Text -> {
-                if (sb.isNotEmpty() && sb.endsWith("。").not() && b.text.length > 40) flush()
-                sb.append(b.text).append(' ')
-            }
-            is Block.Image -> { flush(); out.add(b) }
-            is Block.Link -> { flush(); out.add(b) }
-            is Block.Spoiler -> { flush(); out.add(b) }
-            Block.Break -> flush()
-        }
-    }
-    flush()
-    return out
-}
-
 /** 带明显兜底的网络图片：加载中显示占位，成功后自动替换成原图，失败显示可点提示 */
 @Composable
 private fun NetImage(
     url: Any,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    crop: Boolean = false
+    crop: Boolean = false,
+    onIntrinsicWidth: ((Int) -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -9757,11 +10328,18 @@ private fun NetImage(
     var failed by remember(url) { mutableStateOf(false) }
     var retrying by remember(url) { mutableStateOf(false) }
     // 第 0 次正常走缓存；点击失败图后换一个禁用缓存的请求，保证真的重新联网取图
-    val model = remember(url, attempt) {
-        if (attempt == 0) url else coil.request.ImageRequest.Builder(ctx)
+    val model = remember(url, attempt, onIntrinsicWidth != null) {
+        if (attempt == 0 && onIntrinsicWidth == null) url
+        else coil.request.ImageRequest.Builder(ctx)
             .data(url)
-            .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-            .diskCachePolicy(coil.request.CachePolicy.DISABLED)
+            .apply {
+                // 正文小图要按原图像素决定是否放大，不能让 Coil 先按控件宽度解码。
+                if (onIntrinsicWidth != null) size(coil.size.Size.ORIGINAL)
+                if (attempt != 0) {
+                    memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+                    diskCachePolicy(coil.request.CachePolicy.DISABLED)
+                }
+            }
             .build()
     }
     SubcomposeAsyncImage(
@@ -9769,6 +10347,8 @@ private fun NetImage(
         onSuccess = { st ->
             failed = false
             retrying = false
+            val intrinsic = st.result.drawable.intrinsicWidth
+            if (intrinsic > 0) onIntrinsicWidth?.invoke(intrinsic)
             // 远程图加载成功后把字节写进 ImageStore，浏览记录等页面以后就能纯本地读
             if (url is String) {
                 val bmp = (st.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap

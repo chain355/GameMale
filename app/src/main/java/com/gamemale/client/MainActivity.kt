@@ -869,6 +869,7 @@ class MainActivity : ComponentActivity() {
                     onReply = { openReplyComposer() },
                     onRate = { pid -> openRate(pid) },
                     onVote = { poll, ids, done -> sendVote(poll, ids, done) },
+                    onFloorSend = { pid, touid, text, done -> sendFloorComment(pid, touid, text, done) },
                     onAttach = { at -> openAttach(at) },
                     onImage = { url ->
                         imageGroup = previewImagesFor(url)
@@ -2572,7 +2573,7 @@ class MainActivity : ComponentActivity() {
                                             readTids = ReadStore.mark(this, tid)
                                             // 顺手把这篇帖子的首图记成它的预览图，浏览记录/列表都能用
                                             val imgs = tp.posts.flatMap { p ->
-                                                p.blocks.mapNotNull { (it as? Block.Image)?.url }
+                                                PostHtml.imageUrls(p.blocks)
                                             }.distinct()
                                             if (imgs.isNotEmpty()) ThumbStore.put(tid.toString(), imgs.take(3))
                                         }
@@ -3758,7 +3759,7 @@ class MainActivity : ComponentActivity() {
     /** 把帖子正文（含末尾附图）的图片存成本地文件，之后展示和相册都用本地图 */
     private fun prefetchThreadImages(page: ThreadPage) {
         val urls = page.posts.flatMap { p ->
-            p.blocks.mapNotNull { (it as? Block.Image)?.url }
+            PostHtml.imageUrls(p.blocks)
         }.distinct().filter { !ImageStore.hasUrl(it) }
         if (urls.isEmpty()) return
         Thread {
@@ -3932,9 +3933,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun pageHasProbe(page: ThreadPage, probe: String): Boolean =
-        page.posts.any { p ->
-            p.blocks.filterIsInstance<Block.Text>().any { it.text.contains(probe) }
-        }
+        page.posts.any { p -> PostHtml.containsText(p.blocks, probe) }
 
     /** 用 tid 拼出指定页；优先改写当前 thread- 地址里的页码。 */
     private fun threadPageUrl(anyUrl: String, page: Int): String {
@@ -4779,7 +4778,7 @@ class MainActivity : ComponentActivity() {
                 val nextWatch = WatchStore.retag(appContext, tidLong, tp.typeName.orEmpty())
                 val nextRead = ReadStore.mark(appContext, tidLong)
                 val imgs = tp.posts.flatMap { p ->
-                    p.blocks.mapNotNull { (it as? Block.Image)?.url }
+                    PostHtml.imageUrls(p.blocks)
                 }.distinct()
                 if (imgs.isNotEmpty()) ThumbStore.put(tid, imgs.take(3))
                 runOnUiThread {
@@ -6468,6 +6467,67 @@ class MainActivity : ComponentActivity() {
             },
             onFailed = { replyNotSent(id, gen, it) }
         )
+    }
+
+    /** 楼中楼：先刷新帖子拿到新的 formhash，再提交到 dxksst_floor 插件。 */
+    private fun sendFloorComment(pid: String, touid: String, text: String, onDone: (Boolean, String) -> Unit) {
+        if (!loggedIn) {
+            toast("当前会话没有登录，请点右上角账号图标登录后再试")
+            openLogin()
+            onDone(false, "请先登录")
+            return
+        }
+        if (Site.floorMessageWeight(text) < 8) {
+            onDone(false, "请至少输入 8 个字符")
+            return
+        }
+        val bind = threadBind()
+        val url = bind?.url ?: run {
+            onDone(false, "没有找到要回复的帖子")
+            return
+        }
+        fetchThreadHtml(url) { html ->
+            if (html.isNullOrBlank()) {
+                onDone(false, "没能刷新帖子，楼中楼尚未提交")
+                return@fetchThreadHtml
+            }
+            val page = Site.parseThread(html)
+            val floor = page.posts.firstOrNull { it.pid == pid }?.floorThread
+            val formhash = floor?.formhash?.takeIf { it.isNotBlank() } ?: Site.parseFormhash(html)
+            if (formhash.isNullOrBlank()) {
+                onDone(false, "页面上没有楼中楼所需的会话信息")
+                return@fetchThreadHtml
+            }
+            val body = listOf(
+                "formhash" to formhash,
+                "fsubmit" to "true",
+                "pid" to pid,
+                "touid" to touid.ifBlank { "0" },
+                "message" to text
+            ).joinToString("&") { (k, v) ->
+                java.net.URLEncoder.encode(k, "UTF-8") + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+            }
+            val action = SITE + "plugin.php?id=dxksst_floor:ajax&type=reply&inajax=1&ajaxdata=html"
+            Diag.log("floor", "提交 pid=" + pid + " touid=" + touid + " len=" + text.length)
+            HttpFetch.postForm(action, body, url) { r ->
+                runOnUiThread {
+                    r.onSuccess { raw ->
+                        val (ok, msg) = Site.parseFloorReplyResult(raw)
+                        Diag.log("floor", "结果 ok=" + ok + " msg=" + msg + " bytes=" + raw.length)
+                        if (ok) {
+                            fetchThreadHtml(url) { fresh ->
+                                if (!fresh.isNullOrBlank() && looksLikeThread(fresh)) applyVisibleThread(url, fresh)
+                                onDone(true, "已发表")
+                            }
+                        } else {
+                            onDone(false, msg)
+                        }
+                    }.onFailure {
+                        onDone(false, it.message ?: "楼中楼提交失败")
+                    }
+                }
+            }
+        }
     }
 
     /** 回复发到输入栏绑定的那篇帖子，不跟用户当前停在哪一页走。 */

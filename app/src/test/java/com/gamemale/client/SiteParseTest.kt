@@ -207,6 +207,100 @@ class SiteParseTest {
         assertTrue(op.blocks.isNotEmpty())
         assertTrue(op.attachments.isNotEmpty())
         assertTrue(page.pageCount >= 1)
+        assertTrue(op.blocks.any { it is Block.Text && it.align == PostAlign.Center })
+        assertTrue(op.blocks.any { it is Block.Image })
+        assertTrue(op.floorThread != null)
+        assertTrue(op.floorThread!!.formhash.isNotBlank())
+    }
+
+    @Test
+    fun floorCommentsParseFromReplyHtml() {
+        val html = """
+            <div id="postlist">
+            <table class="plhin" id="pid4700741">
+            <tr><td class="plc">
+            <div class="pi"><strong>2楼</strong><div class="authi"><a class="xi2" href="space-uid-1.html">楼主</a><em>2024-12-31 20:00</em></div></div>
+            <table><tr><td class="t_f" id="postmessage_4700741">第一天</td></tr></table>
+            <table><tr><td class="floor_header_left" id="floor_left_4700741">&nbsp;</td>
+            <td><a href="javascript:;"><font id="dxksst_floor_message_4700741">收起</font></a><font>(2)</font></td></tr></table>
+            <div id="dxksst_floor_4700741" class="floor_main">
+              <ul>
+                <li id="dxksst_floor_li_578001"><a href="home.php?mod=space&uid=723150"><em><img class="dxksst_avatar" src="https://www.gamemale.com/uc_server/avatar.php?uid=723150&amp;size=small" alt="咸鱼鱼"> <font>咸鱼鱼</font></em></a><em>:一般来讲安科是骰子自己骰的</em><div align="right"><em>2024-12-31 20:11</em><em><a href="javascript:;" onclick="dxksst_reply(4700741,'咸鱼鱼',723150);">回复</a></em></div></li>
+                <li id="dxksst_floor_li_578007"><a href="home.php?mod=space&uid=703311"><em><img class="dxksst_avatar" src="https://www.gamemale.com/uc_server/avatar.php?uid=703311&amp;size=small" alt="SweetUncle"> <font>SweetUncle</font></em></a><em>:萌新想弱弱问一句怎么roll点呢<img src="https://www.gamemale.com/static/image/smiley/default/dizzy.gif" width="20" height="20" /></em><div align="right"><em>2024-12-31 20:22</em></div></li>
+              </ul>
+            </div>
+            <form id="dxksst_floor_form_4700741" method="post" action="plugin.php?id=dxksst_floor:ajax&amp;type=reply">
+              <input type="hidden" name="formhash" value="4d9f6e74">
+              <input type="hidden" name="pid" value="4700741">
+              <input type="hidden" name="tid" value="151530">
+              <input type="hidden" name="fid" value="125">
+            </form>
+            </td></tr></table>
+            </div>
+        """.trimIndent()
+        val post = Site.parseThread(html).posts.single()
+        val floor = post.floorThread!!
+        assertEquals("4700741", floor.pid)
+        assertEquals("4d9f6e74", floor.formhash)
+        assertEquals(2, floor.count)
+        assertEquals(2, floor.comments.size)
+        assertEquals("咸鱼鱼", floor.comments[0].author)
+        assertEquals("723150", floor.comments[0].uid)
+        assertTrue(floor.comments[0].message.contains("安科"))
+        assertTrue(floor.comments[1].blocks.any { it is Block.Text && it.images.any { img -> img.url.contains("dizzy.gif") } })
+        assertTrue(Site.floorMessageWeight("你好啊") >= 8)
+        assertTrue(Site.parseFloorReplyResult("DXFL_OK|<li>ok</li>").first)
+    }
+
+    @Test
+    fun threadPostKeepsForumFormatting() {
+        val page = Site.parseThread(load("thread-format.html"))
+        val blocks = page.posts.first().blocks
+        val title = blocks.filterIsInstance<Block.Text>().first { it.text.contains("外币支付") }
+        assertEquals(PostAlign.Center, title.align)
+        assertTrue(title.marks.any { it.bold })
+        assertTrue(title.marks.any { it.fontSize == 5 })
+        assertTrue(title.marks.any { it.color == 0xFF1A73E8.toInt() })
+        assertTrue(blocks.any { it is Block.Rule })
+        val quote = blocks.filterIsInstance<Block.Quote>().single()
+        assertTrue(PostHtml.containsText(quote.blocks, "写在最前"))
+        assertTrue(quote.blocks.filterIsInstance<Block.Text>().any { t ->
+            t.marks.any { it.underline } && t.marks.any { it.background == 0xFFFEF3C7.toInt() }
+        })
+        val tables = blocks.filterIsInstance<Block.Table>()
+        assertEquals(2, tables.size)
+        assertEquals(2, tables[0].rows[0].size)
+        assertTrue(PostHtml.containsText(tables[0].rows[1][1].blocks, "看不到"))
+        val tableImage = tables[1].rows[0][0].blocks.filterIsInstance<Block.Image>().single()
+        assertTrue(tableImage.url.contains("demo.jpg"))
+        assertEquals(80, tableImage.width)
+        assertEquals(60, tableImage.height)
+        val list = blocks.filterIsInstance<Block.BulletList>().single()
+        assertTrue(list.ordered)
+        assertEquals(2, list.items.size)
+        val code = blocks.filterIsInstance<Block.Code>().single()
+        assertTrue(code.text.contains("[dice]d20[/dice]"))
+        assertFalse(code.text.contains("复制代码"))
+        val spoiler = blocks.filterIsInstance<Block.Spoiler>().single()
+        assertEquals("点击展开", spoiler.title)
+        assertTrue(PostHtml.containsText(spoiler.blocks, "折叠里的内容"))
+        val body = blocks.filterIsInstance<Block.Text>().first { it.text.contains("支付说明") }
+        assertTrue(body.marks.any { it.url == "https://www.example.com/pay" && it.bold.not() })
+        assertTrue(body.marks.any { it.bold })
+        assertTrue(body.marks.any { it.italic })
+        val reply = page.posts[1].blocks
+        val edited = reply.filterIsInstance<Block.Text>().first { it.text.contains("本帖最后由") }
+        assertEquals(PostAlign.Center, edited.align)
+        assertTrue(edited.marks.any { it.fontSize == 2 && it.color == 0xFF999999.toInt() })
+        assertTrue(edited.marks.none { it.italic })
+        val chip = reply.filterIsInstance<Block.Chip>().single()
+        assertTrue(chip.imageUrl.contains("sz06.png"))
+        assertTrue(chip.text.contains("ROLL"))
+        assertTrue(chip.text.contains("13"))
+        assertTrue(chip.background != 0)
+        assertTrue(chip.border != 0)
+        val smile = reply.filterIsInstance<Block.Text>().first { it.text.contains("看完笑了") }
+        assertTrue(smile.images.any { it.url.contains("smile.gif") })
     }
 
     @Test

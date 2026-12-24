@@ -2,8 +2,6 @@ package com.gamemale.client
 
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
-import org.jsoup.nodes.Node
-import org.jsoup.nodes.TextNode
 
 const val SITE = "https://www.gamemale.com/"
 
@@ -121,13 +119,72 @@ data class AttachPay(
 
 data class RatingSummary(val people: Int, val parts: List<String>)
 
+enum class PostAlign { Start, Center, End }
+
+/** 正文一段文字上的局部样式。color/background 为 0 表示未指定；fontSize 为 HTML 1–7，0 表示默认。 */
+data class TextMark(
+    val start: Int,
+    val end: Int,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strike: Boolean = false,
+    val color: Int = 0,
+    val background: Int = 0,
+    val fontSize: Int = 0,
+    val url: String = "",
+)
+
+data class TableCell(
+    val blocks: List<Block>,
+    val widthPercent: Float? = null,
+)
+
+/** 正文行内小图，例如表情，或和文字排在同一行的图标。index 指向占位符位置。 */
+data class InlineImage(
+    val index: Int,
+    val url: String,
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
 sealed interface Block {
-    data class Text(val text: String) : Block
-    data class Image(val url: String) : Block
+    data class Text(
+        val text: String,
+        val marks: List<TextMark> = emptyList(),
+        val align: PostAlign = PostAlign.Start,
+        val images: List<InlineImage> = emptyList(),
+    ) : Block
+    data class Image(
+        val url: String,
+        val align: PostAlign = PostAlign.Start,
+        /** 帖内 img 的 width/height，单位按网页像素；0 表示未知，展示时再按原图像素判断。 */
+        val width: Int = 0,
+        val height: Int = 0,
+    ) : Block
     /** 正文里的内联超链接（点一下直接调浏览器） */
     data class Link(val text: String, val url: String) : Block
     /** [spoiler] 折叠按钮块 */
     data class Spoiler(val title: String, val blocks: List<Block>) : Block
+    /** Discuz [quote] / 回复引用 */
+    data class Quote(val blocks: List<Block>) : Block
+    /** Discuz [code] */
+    data class Code(val text: String) : Block
+    data class Table(val rows: List<List<TableCell>>) : Block
+    data class BulletList(val ordered: Boolean, val items: List<List<Block>>) : Block
+    data object Rule : Block
+    /** 隐藏帖、无权限附件等提示块 */
+    data class Notice(val title: String, val blocks: List<Block>) : Block
+    /** 回复里常见的骰子结果等按钮条：图标和文字同一行，带底色和边框。 */
+    data class Chip(
+        val text: String,
+        val marks: List<TextMark> = emptyList(),
+        val imageUrl: String = "",
+        val imageWidth: Int = 0,
+        val imageHeight: Int = 0,
+        val background: Int = 0,
+        val border: Int = 0,
+    ) : Block
     data object Break : Block
 }
 
@@ -143,7 +200,29 @@ data class PostItem(
     val isOp: Boolean,
     val links: List<Pair<String, String>> = emptyList(),
     val authorUid: String = "",
-    val authorLevel: String = ""
+    val authorLevel: String = "",
+    val floorThread: FloorThread? = null,
+)
+
+/** 楼中楼一条评论。message 保留原文，blocks 用来画表情等行内内容。 */
+data class FloorComment(
+    val id: String,
+    val uid: String,
+    val author: String,
+    val avatar: String,
+    val message: String,
+    val time: String,
+    val blocks: List<Block> = emptyList(),
+)
+
+/** 某一楼下面的楼中楼区域。 */
+data class FloorThread(
+    val pid: String,
+    val tid: String,
+    val fid: String,
+    val formhash: String,
+    val comments: List<FloorComment>,
+    val count: Int,
 )
 
 data class ProfileOverview(
@@ -1056,36 +1135,6 @@ object Site {
         return ForumPage(title, emptyList(), threads, pages, pageNo, pageCount)
     }
 
-    /**
-     * 把纯文本里的 http(s) 链接拆成可点击的 Block.Link。
-     * 很多楼主只贴了网址字符串、没做超链接，网页上也是纯文本，这里替它补上。
-     */
-    private fun linkifyBlocks(input: List<Block>): List<Block> {
-        val out = ArrayList<Block>()
-        for (b in input) {
-            if (b !is Block.Text) { out.add(b); continue }
-            var idx = 0
-            for (m in URL_RE.findAll(b.text)) {
-                var url = m.value.trimEnd('.', ',', ')', ']', '。', '，', '、', '；')
-                if (url.length < 12) continue
-                if (m.range.first > idx) out.add(Block.Text(b.text.substring(idx, m.range.first)))
-                val href = if (url.startsWith("http")) url else "https://" + url
-                out.add(Block.Link(url, href))
-                idx = m.range.first + url.length
-            }
-            if (idx == 0) out.add(b)
-            else if (idx < b.text.length) out.add(Block.Text(b.text.substring(idx)))
-        }
-        return out
-    }
-
-    /** http(s) 链接，以及"只写了域名、没做超链接"的裸网址（xxx.com/yyy、www.xxx.net） */
-    private val URL_RE = Regex(
-        "(?i)(?:https?://|www\\.)[^\\s<>\"'（）()【】，。、；]+|" +
-        "(?:[a-z0-9][a-z0-9_-]*\\.)+(?:com|net|org|io|me|cc|tv|cn|jp|us|uk|de|fr|ru|xyz|top|link|app|dev|gg|info|biz|kr|tw|hk|co)" +
-        "(?:/[^\\s<>\"'（）()【】，。、；]*)?"
-    )
-
     private val THREAD_TYPE_TAG_RE = Regex(
         """<h1[^>]*class\s*=\s*["'][^"']*\bts\b[^"']*["'][^>]*>[\s\S]{0,600}?<a[^>]*href\s*=\s*["'][^"']*typeid=[^"']*["'][^>]*>\s*[\[【]([^\]】]+)[\]】]""",
         RegexOption.IGNORE_CASE
@@ -1153,8 +1202,7 @@ object Site {
             val avatarEl = table.selectFirst("td.pls img[src*=avatar]") ?: authi?.selectFirst("img[src*=avatar]")
             val avatar = avatarEl?.absUrl("src")?.takeIf { it.startsWith("http") }
             val content = plc.selectFirst("td.t_f") ?: plc.nextElementSibling()?.selectFirst("td.t_f")
-            val blocks = ArrayList<Block>()
-            if (content != null) collectBlocks(content, blocks)
+            val blocks = ArrayList(if (content != null) PostHtml.collect(content) else emptyList())
 
             val attachments = ArrayList<AttachItem>()
             // 图片附件块：正文会把 .mbn.savephotop 里的 zoomfile 图片补成大图，
@@ -1248,10 +1296,10 @@ object Site {
                     .firstOrNull { it.startsWith("http") && it.contains("img.gamemale.com") }
                     .orEmpty()
                 if (u.isEmpty()) continue
-                if (blocks.any { it is Block.Image && it.url == u }) continue
+                if (u in PostHtml.imageUrls(blocks)) continue
                 blocks.add(Block.Image(u))
             }
-            posts.add(PostItem(pid, author, avatar, time, floor, linkifyBlocks(blocks), attachments, rating, posts.isEmpty(), links, authorUid, authorLevel))
+            posts.add(PostItem(pid, author, avatar, time, floor, PostHtml.linkify(blocks), attachments, rating, posts.isEmpty(), links, authorUid, authorLevel, parseFloorThread(table, pid)))
         }
 
         val lastEdit = doc.select("em").map { it.text() }.firstOrNull { it.contains("编辑") }
@@ -1607,6 +1655,60 @@ object Site {
     }
 
     /** 页面里任意表单的 formhash，回复兜底用 */
+    /** 楼中楼插件按字符权重计长：ASCII 算 1，其余算 3，至少 8。 */
+    fun floorMessageWeight(text: String): Int {
+        var sum = 0
+        for (ch in text) sum += if (ch.code in 0..255) 1 else 3
+        return sum
+    }
+
+    fun parseFloorReplyResult(raw: String): Pair<Boolean, String> {
+        val text = raw.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
+        if (raw.contains("DXFL_OK|")) return true to "已发表"
+        return false to text.take(140).ifBlank { "楼中楼提交失败" }
+    }
+
+    private fun parseFloorThread(table: Element, pid: String): FloorThread? {
+        if (pid.isBlank()) return null
+        val box = table.selectFirst("#dxksst_floor_$pid")
+            ?: table.parent()?.selectFirst("#dxksst_floor_$pid")
+            ?: return null
+        val form = table.selectFirst("#dxksst_floor_form_$pid")
+            ?: table.parent()?.selectFirst("#dxksst_floor_form_$pid")
+        val comments = ArrayList<FloorComment>()
+        for (li in box.select("li[id^=dxksst_floor_li_]")) {
+            val id = li.id().removePrefix("dxksst_floor_li_")
+            val link = li.selectFirst("a[href*=uid=], a[href*=space-uid]")
+            val uid = Regex("[?&]uid=(\\d+)").find(link?.attr("href").orEmpty())?.groupValues?.get(1)
+                ?: Regex("space-uid-(\\d+)").find(link?.absUrl("href").orEmpty())?.groupValues?.get(1)
+                ?: ""
+            val author = link?.selectFirst("font")?.text()?.trim()
+                ?: li.selectFirst("img.dxksst_avatar")?.attr("alt")?.trim()
+                ?: "用户"
+            val avatar = li.selectFirst("img.dxksst_avatar")?.absUrl("src").orEmpty()
+            val messageEm = li.children().firstOrNull { it.tagName().equals("em", true) }
+            val rawHtml = messageEm?.html().orEmpty().replace(Regex("^\\s*:\\s*"), "")
+            val message = messageEm?.text()?.trim()?.removePrefix(":")?.trim().orEmpty()
+            val holder = org.jsoup.Jsoup.parseBodyFragment("<div>$rawHtml</div>", SITE).body().child(0)
+            val blocks = PostHtml.linkify(PostHtml.collect(holder))
+            val time = li.selectFirst("div[align=right] em")?.text()?.replace('\u00a0', ' ')?.trim().orEmpty()
+            comments.add(FloorComment(id, uid, author, avatar, message, time, blocks))
+        }
+        val header = (table.selectFirst("#dxksst_floor_message_$pid")
+            ?: table.parent()?.selectFirst("#dxksst_floor_message_$pid"))
+            ?.parent()?.parent()
+        val count = Regex("\\((\\d+)\\)").find(header?.text().orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+            ?: comments.size
+        return FloorThread(
+            pid = pid,
+            tid = form?.selectFirst("input[name=tid]")?.attr("value").orEmpty(),
+            fid = form?.selectFirst("input[name=fid]")?.attr("value").orEmpty(),
+            formhash = form?.selectFirst("input[name=formhash]")?.attr("value").orEmpty(),
+            comments = comments,
+            count = count.coerceAtLeast(comments.size),
+        )
+    }
+
     fun parseFormhash(html: String): String? =
         Regex("name=\"formhash\" value=\"([^\"]+)\"").find(html)?.groupValues?.get(1)
             ?: Regex("formhash=([0-9a-zA-Z]+)").find(html)?.groupValues?.get(1)
@@ -1754,60 +1856,6 @@ object Site {
         return ""
     }
 
-    private fun collectBlocks(el: Element, out: MutableList<Block>) {
-        for (node in el.childNodes()) {
-            when (node) {
-                is TextNode -> {
-                    val t = node.text().replace('\u00a0', ' ').trim()
-                    if (t.isNotEmpty()) out.add(Block.Text(t))
-                }
-                is Element -> when {
-                    node.hasClass("spoiler") -> {
-                        val title = node.selectFirst("input.spoilerbutton")?.attr("value")
-                            ?.takeIf { it.isNotBlank() } ?: "展开"
-                        val body = node.selectFirst(".spoilerbody")
-                        val inner = ArrayList<Block>()
-                        if (body != null) collectBlocks(body, inner)
-                        out.add(Block.Spoiler(title, inner))
-                        out.add(Block.Break)
-                    }
-                    node.hasClass("tip") || node.hasClass("aimg_tip") -> {}
-                    else -> when (node.tagName().lowercase()) {
-                    "script", "style" -> {}
-                    "br" -> out.add(Block.Break)
-                    "img" -> {
-                        val u = listOf("zoomfile", "file", "data-src", "src")
-                            .map { node.absUrl(it) }
-                            .firstOrNull { it.startsWith("http") && !it.contains("none.gif") }
-                            .orEmpty()
-                        if (u.isNotEmpty() &&
-                            !u.contains("/static/image/") &&
-                            !u.contains("static/image/common")
-                        ) out.add(Block.Image(u))
-                    }
-                    "a" -> {
-                        val href = node.absUrl("href")
-                        val text = node.text().trim()
-                        when {
-                            // 包着图片的附件链接（正文穿插附图）不当文件，也不显示附件信息
-                            node.selectFirst("img") != null -> collectBlocks(node, out)
-                            href.contains("mod=attachment") -> collectBlocks(node, out)
-                            href.startsWith("http") && text.length >= 2 ->
-                                out.add(Block.Link(text, href))
-                            else -> collectBlocks(node, out)
-                        }
-                    }
-                    "div", "p", "center", "blockquote", "li", "tr", "h1", "h2", "h3" -> {
-                        collectBlocks(node, out)
-                        out.add(Block.Break)
-                    }
-                    else -> collectBlocks(node, out)
-                    }
-                }
-                else -> {}
-            }
-        }
-    }
     // ===== 个人主页 =====
     fun isProfileThreadUrl(url: String): Boolean =
         url.contains("home.php") && url.contains("mod=space") && url.contains("do=thread")
@@ -1977,13 +2025,12 @@ object Site {
         }.orEmpty().ifBlank { if (authorUid.isNotBlank()) avatarUrl(authorUid) else "" }
         val content = doc.selectFirst("#blog_article")
             ?: doc.selectFirst("#ct .vw .d.cl, #ct .vw .d, .vw .d")
-        val blocks = ArrayList<Block>()
-        if (content != null) collectBlocks(content, blocks)
+        val blocks = if (content != null) PostHtml.collect(content) else emptyList()
         val posts = ArrayList<PostItem>()
         posts.add(
             PostItem(
                 pid = "", author = author, avatar = avatar, time = time, floor = "",
-                blocks = linkifyBlocks(blocks), attachments = emptyList(), rating = null,
+                blocks = PostHtml.linkify(blocks), attachments = emptyList(), rating = null,
                 isOp = true, authorUid = authorUid, authorLevel = ""
             )
         )
@@ -1999,13 +2046,12 @@ object Site {
             }.orEmpty().ifBlank { if (commentUid.isNotBlank()) avatarUrl(commentUid) else "" }
             val commentTime = dl.selectFirst("dt span.xg1")?.text()?.trim().orEmpty()
             val body = dl.selectFirst("dd[id^=comment_]")
-            val commentBlocks = ArrayList<Block>()
-            if (body != null) collectBlocks(body, commentBlocks)
+            val commentBlocks = if (body != null) PostHtml.collect(body) else emptyList()
             posts.add(
                 PostItem(
                     pid = "", author = commentAuthor, avatar = commentAvatar,
                     time = commentTime, floor = "评论",
-                    blocks = linkifyBlocks(commentBlocks), attachments = emptyList(), rating = null,
+                    blocks = PostHtml.linkify(commentBlocks), attachments = emptyList(), rating = null,
                     isOp = false, authorUid = commentUid, authorLevel = ""
                 )
             )
