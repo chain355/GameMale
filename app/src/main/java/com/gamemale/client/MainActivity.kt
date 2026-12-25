@@ -463,6 +463,21 @@ class MainActivity : ComponentActivity() {
     private var cacheCount: Int
         get() = settingsVm.cacheCount
         set(value) { settingsVm.cacheCount = value }
+    private var cachePageBytes: Long
+        get() = settingsVm.cachePageBytes
+        set(value) { settingsVm.cachePageBytes = value }
+    private var cacheImageBytes: Long
+        get() = settingsVm.cacheImageBytes
+        set(value) { settingsVm.cacheImageBytes = value }
+    private var cacheHistoryBytes: Long
+        get() = settingsVm.cacheHistoryBytes
+        set(value) { settingsVm.cacheHistoryBytes = value }
+    private var cacheAttachBytes: Long
+        get() = settingsVm.cacheAttachBytes
+        set(value) { settingsVm.cacheAttachBytes = value }
+    private var postStandardMode: Boolean
+        get() = settingsVm.postStandardMode
+        set(value) { settingsVm.postStandardMode = value }
     private var blockedWords: List<String>
         get() = settingsVm.blockedWords
         set(value) { settingsVm.blockedWords = value }
@@ -600,6 +615,7 @@ class MainActivity : ComponentActivity() {
         }
         fontScale = prefs.getFloat("fontScale", 1f)
         navIconOnly = prefs.getBoolean("navIconOnly", false)
+        postStandardMode = prefs.getBoolean("postStandard", false)
         ImageStore.init(this)
         ThumbStore.init(this)
         UserLevelStore.init(this)
@@ -727,6 +743,16 @@ class MainActivity : ComponentActivity() {
                     cacheMb = cacheMb,
                     cacheBytes = cacheBytes,
                     cacheCount = cacheCount,
+                    dataManage = DataManageUi(
+                        postStandardMode = postStandardMode,
+                        onSetPostStandardMode = ::applyPostStandard,
+                        cachePageBytes = cachePageBytes,
+                        cacheImageBytes = cacheImageBytes,
+                        cacheHistoryBytes = cacheHistoryBytes,
+                        cacheAttachBytes = cacheAttachBytes,
+                        onClearPostCache = ::clearPostCacheOnly,
+                        onClearImageCache = ::clearImageCacheOnly
+                    ),
                     onSetThemeMode = { m ->
                         themeMode = m
                         darkMode = when (m) {
@@ -785,6 +811,7 @@ class MainActivity : ComponentActivity() {
                         threadHints = emptyMap()
                         boardPayHtml.clear()
                         fetcher.dropPending()
+                        // 只清帖子缓存与正文图片；浏览记录和已下载附件留给用户在对应条目手动清理。
                         cache.clear()
                         threadCache.clear()
                         forumCache.clear()
@@ -792,14 +819,8 @@ class MainActivity : ComponentActivity() {
                         ProfileSnapshotStore.clear()
                         homeVm.followAllPage = null
                         ThumbStore.clear()
-                        // 附件也是缓存的一部分：一并删掉，用户已在确认弹窗里二次确认
-                        AttachmentStore.clear(this)
-                        attachments = emptyList()
-                        attachTexts = emptyMap()
-                        attachLoads = emptyMap()
-                        fileTextOpen = false
                         refreshCacheStats()
-                        toast("缓存与已下载附件已清除")
+                        toast("帖子与图片缓存已清除")
                     },
                     canGoBack = navigation.canGoBack,
                     dailyRewards = dailyRewards,
@@ -966,7 +987,7 @@ class MainActivity : ComponentActivity() {
                     fileTextTitle = fileTextTitle,
                     fileTextBody = fileTextBody,
                     onCloseFileText = { fileTextOpen = false },
-                    onClearHistory = { history = HistoryStore.clear(this) },
+                    onClearHistory = ::clearHistoryOnly,
                     historySelectionCount = historySelectionCount,
                     onHistorySelectionCount = { historySelectionCount = it },
                     threadKey = openThreadTid,
@@ -3104,6 +3125,7 @@ class MainActivity : ComponentActivity() {
         highContrast = prefs.getBoolean("highContrast", true)
         fontScale = prefs.getFloat("fontScale", 1f)
         navIconOnly = prefs.getBoolean("navIconOnly", false)
+        postStandardMode = prefs.getBoolean("postStandard", false)
         cacheMb = prefs.getInt("cacheMb", cacheMb)
         cache.limitMb = cacheMb
         searchHistory = prefs.getString("searchHistory", "").orEmpty()
@@ -3984,11 +4006,50 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 刷新存储空间分类统计；四个分类之和与 cacheBytes 保持一致。 */
+    private fun updateCacheStats() {
+        if (!::cache.isInitialized) return
+        cachePageBytes = cache.pageBytes()
+        cacheImageBytes = ImageStore.totalBytes()
+        cacheHistoryBytes = HistoryStore.bytes(this)
+        cacheAttachBytes = AttachmentStore.bytes(this)
+        cacheCount = cache.count()
+        cacheBytes = cachePageBytes + cacheImageBytes + cacheHistoryBytes + cacheAttachBytes
+    }
+
+    private fun applyPostStandard(on: Boolean) {
+        postStandardMode = on
+        getSharedPreferences("gm", MODE_PRIVATE).edit().putBoolean("postStandard", on).apply()
+    }
+
+    private fun clearPostCacheOnly() {
+        prefetchToken++
+        gatedBoardNames.clear()
+        gatedBoardFids.clear()
+        gatedTids.clear()
+        threadHints = emptyMap()
+        boardPayHtml.clear()
+        fetcher.dropPending()
+        cache.clearPages()
+        refreshCacheStats()
+        toast("帖子缓存已清理")
+    }
+
+    private fun clearImageCacheOnly() {
+        ImageStore.clear()
+        refreshCacheStats()
+        toast("图片缓存已清理")
+    }
+
+    private fun clearHistoryOnly() {
+        history = HistoryStore.clear(this)
+        refreshCacheStats()
+        toast("浏览记录已清空")
+    }
+
     private fun refreshCacheStats() {
         if (!::cache.isInitialized) return
-        // 附件也算内部缓存，一起展示、一起受上限约束
-        cacheBytes = cache.totalBytes() + HistoryStore.bytes(this) + AttachmentStore.bytes(this)
-        cacheCount = cache.count()
+        updateCacheStats()
         if (cacheBytes > cacheMb.toLong() * 1024L * 1024L) enforceCacheBudget()
     }
 
@@ -4014,8 +4075,7 @@ class MainActivity : ComponentActivity() {
                 Diag.log("cache", "trim attachments removed=" + (keys.size) + " over=" + over)
             }
         }
-        cacheBytes = cache.totalBytes() + HistoryStore.bytes(this) + AttachmentStore.bytes(this)
-        cacheCount = cache.count()
+        updateCacheStats()
     }
 
     fun openFromHistory(url: String, title: String) {

@@ -362,19 +362,23 @@ private val ViewVector: ImageVector by lazy {
     }.build()
 }
 
-/** 列表的“回复气泡”图标（COUI 图标集没有评论类图标，这里自绘一个） */
+/** 列表的“回复气泡”图标（COUI 图标集没有评论类图标，这里自绘一个圆润气泡） */
 private val ReplyVector: ImageVector by lazy {
     ImageVector.Builder("ReplyBubble", 24.dp, 24.dp, 24f, 24f).apply {
         path(fill = SolidColor(Color.White)) {
-            moveTo(4f, 3f)
-            lineTo(20f, 3f)
-            lineTo(22f, 6f)
-            lineTo(22f, 14f)
-            lineTo(19f, 17f)
-            lineTo(11f, 17f)
-            lineTo(6f, 21f)
-            lineTo(6f, 17f)
-            lineTo(4f, 14f)
+            moveTo(8f, 3.2f)
+            lineTo(16.8f, 3.2f)
+            curveTo(19.8f, 3.2f, 21.8f, 5.4f, 21.8f, 8.2f)
+            lineTo(21.8f, 12.6f)
+            curveTo(21.8f, 15.4f, 19.8f, 17.6f, 16.8f, 17.6f)
+            lineTo(11.2f, 17.6f)
+            curveTo(10.1f, 17.6f, 9.1f, 18.1f, 8.3f, 18.7f)
+            curveTo(7.4f, 19.4f, 6.5f, 20.1f, 5.9f, 20.6f)
+            curveTo(5.3f, 21.0f, 4.8f, 20.7f, 4.8f, 20.0f)
+            lineTo(4.8f, 18.0f)
+            curveTo(3.7f, 17.3f, 3.0f, 16.0f, 3.0f, 14.3f)
+            lineTo(3.0f, 8.2f)
+            curveTo(3.0f, 5.3f, 5.0f, 3.2f, 8.0f, 3.2f)
             close()
         }
     }.build()
@@ -1621,7 +1625,7 @@ private fun ProfileSearchChrome(
                     backdrop = backdrop,
                     contentDescription = "搜索"
                 ) {
-                    IconImg(CouiIcons.Outlined.Search, 24.dp, colors.onAccent)
+                    IconImg(CouiIcons.Outlined.Search, 24.dp, Color.White)
                 }
             }
         }
@@ -1631,6 +1635,18 @@ private fun ProfileSearchChrome(
 private fun routeTid(url: String): String? =
     Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
         ?: Regex("[?&]tid=(\\d+)").find(url)?.groupValues?.get(1)
+
+/** 数据管理与帖子正文标准模式的设置快照，集中传递以控制 AppUi 的参数数量。 */
+data class DataManageUi(
+    val postStandardMode: Boolean = false,
+    val onSetPostStandardMode: (Boolean) -> Unit = {},
+    val cachePageBytes: Long = 0L,
+    val cacheImageBytes: Long = 0L,
+    val cacheHistoryBytes: Long = 0L,
+    val cacheAttachBytes: Long = 0L,
+    val onClearPostCache: () -> Unit = {},
+    val onClearImageCache: () -> Unit = {},
+)
 
 @Composable
 fun AppUi(
@@ -1719,6 +1735,7 @@ fun AppUi(
     cacheMb: Int = 300,
     cacheBytes: Long = 0L,
     cacheCount: Int = 0,
+    dataManage: DataManageUi = DataManageUi(),
     onSetThemeMode: (Int) -> Unit = {},
     onSetFontScale: (Float) -> Unit = {},
     onSetCacheMb: (Int) -> Unit = {},
@@ -2287,7 +2304,7 @@ fun AppUi(
                                     .background(colors.accent.copy(alpha = 0.45f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Txt("处理中", size = 11.sp, color = colors.onAccent, align = TextAlign.Center)
+                                Txt("处理中", size = 11.sp, color = Color.White, align = TextAlign.Center)
                             }
                         } else {
                             CouiActionFab(
@@ -2295,7 +2312,7 @@ fun AppUi(
                                 backdrop = contentBackdrop,
                                 contentDescription = "回复"
                             ) {
-                                IconImg(ReplyVector, 24.dp, colors.onAccent)
+                                IconImg(ReplyVector, 24.dp, Color.White)
                             }
                         }
                     }
@@ -2469,6 +2486,7 @@ fun AppUi(
                         showAvatar = page !is AppRoute.Settings,
                         onShare = onShare,
                         onDump = onDump,
+                        titleClickable = page !is AppRoute.Settings,
                         title = title,
                         titleContent = if (page == AppRoute.Home && followTabActive && follows.size > 3) {
                             { FollowSwitchButton(follows, followIndex, onFollowSelect, large = largeTopBar) }
@@ -2490,7 +2508,7 @@ fun AppUi(
                     )
                     when (page) {
                         AppRoute.Home -> HomeChrome(pageBlur, if (pageBlurOn) contentBackdrop else null, solidNav = !pageBlurOn)
-                        is AppRoute.Thread -> if (!replyOpen) ReplyChrome(
+                        is AppRoute.Thread -> if (!replyOpen && !FloorReplyUi.open) ReplyChrome(
                             pageBlur,
                             if (blurBg) contentBackdrop else null,
                             replyBusy = routeTid(page.url) in taskUi.replyBusy
@@ -2858,7 +2876,8 @@ fun AppUi(
                                                 onCopyText = onCopyText, onFreeCopyText = onFreeCopyText,
                                                 onOpenProfile = overlay.profile.onOpenProfile,
                                                 blockedUsers = overlay.profile.blockedUsers,
-                                                onFloorSend = onFloorSend
+                                                onFloorSend = onFloorSend,
+                                                postStandard = dataManage.postStandardMode
                                             )
                                         }
                                     }
@@ -2943,6 +2962,8 @@ fun AppUi(
                                     cacheMb = cacheMb,
                                     cacheBytes = cacheBytes,
                                     cacheCount = cacheCount,
+                                    dataManage = dataManage,
+                                    onClearHistory = onClearHistory,
                                     onSetThemeMode = onSetThemeMode,
                                     onSetFontScale = onSetFontScale,
                                     blurBg = blurBg,
@@ -3321,6 +3342,9 @@ fun AppUi(
             onSendReply,
             if (blurBg) chromeBackdrop else null
         )
+        if (FloorReplyUi.open && route is AppRoute.Thread) FloorReplyOverlay(
+            if (blurBg) chromeBackdrop else null
+        )
         if (rateOpen) RateDialog(
             rateDraft, taskUi.rateCaption, rateFields, onCancelRate, onSendRate,
             if (blurBg) chromeBackdrop else null
@@ -3570,7 +3594,8 @@ private fun CouiActionFab(
             backdrop = backdrop,
             onClick = onClick,
             dark = colors.onSurface.luminance() > 0.5f,
-            contentColor = colors.onAccent,
+            // COUI Fab 默认前景为白色；深色/高对比度下 onAccent 可能是深色，不能让图标变黑灰。
+            contentColor = Color.White,
         ) { content() }
     } else if (backdrop != null) {
         Box(
@@ -4018,6 +4043,7 @@ private fun TopBar(
     fallbackBackdrop: CouiBackdrop? = null,
     largeScrollBehavior: com.itos.coui.topappbar.CouiTopAppBarScrollBehavior? = null,
     drawSurface: Boolean = true,
+    titleClickable: Boolean = true,
 ) {
     val colors = CouiTheme.colorScheme
     // 换页动画里旧页会带着自己的 titleContent 退场，但那时参数往往已经变成 null。
@@ -4092,7 +4118,7 @@ private fun TopBar(
                         } else {
                             BasicText(
                                 title,
-                                modifier = Modifier.clickable { onDump() },
+                                modifier = if (titleClickable) Modifier.clickable { onDump() } else Modifier,
                                 style = LocalCouiTextStyle.current.copy(color = colors.onSurface),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -4164,7 +4190,7 @@ private fun TopBar(
                             color = colors.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.clickable { onDump() }
+                            modifier = if (titleClickable) Modifier.clickable { onDump() } else Modifier
                         )
                     }
                 }
@@ -4242,7 +4268,7 @@ private fun TopBar(
                     } else {
                         Txt(
                             title,
-                            modifier = Modifier.fillMaxWidth().clickable { onDump() },
+                            modifier = Modifier.fillMaxWidth().then(if (titleClickable) Modifier.clickable { onDump() } else Modifier),
                             size = 17.sp,
                             weight = FontWeight.Bold,
                             color = colors.onSurface,
@@ -4301,7 +4327,7 @@ private fun TopBar(
             }
             Txt(
                 title,
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).clickable { onDump() },
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp).then(if (titleClickable) Modifier.clickable { onDump() } else Modifier),
                 size = 17.sp,
                 weight = FontWeight.Bold,
                 color = colors.onSurface,
@@ -8302,6 +8328,7 @@ private fun ThreadView(
     onOpenProfile: (String, String) -> Unit = { _, _ -> },
     blockedUsers: List<BlockedUser> = emptyList(),
     onFloorSend: (String, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, done -> done(false, "") },
+    postStandard: Boolean = false,
 ) {
     val colors = CouiTheme.colorScheme
     val attachOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
@@ -8359,6 +8386,14 @@ private fun ThreadView(
         if (prev < 0 || prev == no || attachFocus != null) return@LaunchedEffect
         listState.scrollToItem(0)
     }
+    val floorOwner = remember(threadTid) { Any() }
+    DisposableEffect(floorOwner) {
+        onDispose { FloorReplyUi.close(floorOwner) }
+    }
+    fun openFloorComposer(pid: String, uid: String, target: String) {
+        FloorReplyUi.show(floorOwner, pid, uid, target, onFloorSend)
+    }
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         state = listState,
@@ -8436,11 +8471,6 @@ private fun ThreadView(
             CardBox {
                 val floor = post.floorThread
                 val hasFloorComments = floor?.comments?.isNotEmpty() == true
-                var floorComposing by remember(post.pid) { mutableStateOf(false) }
-                var floorReplyTo by remember(post.pid) { mutableStateOf<FloorComment?>(null) }
-                var floorDraft by remember(post.pid) { mutableStateOf("") }
-                var floorSending by remember(post.pid) { mutableStateOf(false) }
-                var floorNotice by remember(post.pid) { mutableStateOf("") }
                 Column {
                     if (blocked) {
                         Row(
@@ -8509,12 +8539,7 @@ private fun ThreadView(
                                 Modifier
                                     .padding(end = 6.dp)
                                     .clip(RoundedCornerShape(0.dp))
-                                    .clickable {
-                                        floorComposing = true
-                                        floorReplyTo = null
-                                        floorDraft = ""
-                                        floorNotice = ""
-                                    }
+                                    .clickable { openFloorComposer(floor.pid, "0", post.author) }
                             ) { Txt("回复", size = 12.sp, color = colors.accent) }
                         }
                         if (post.pid.isNotEmpty()) {
@@ -8545,7 +8570,7 @@ private fun ThreadView(
                     }
                     Spacer(Modifier.height(10.dp))
                     // 正文：按论坛 HTML 还原颜色、字号、对齐、引用、表格、列表等
-                    PostBlocks(post.blocks, onImage, onExternal)
+                    PostBlocks(post.blocks, onImage, onExternal, standard = postStandard)
                     // 附件
                     if (post.attachments.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
@@ -8570,7 +8595,7 @@ private fun ThreadView(
                                         Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(colors.card)
+                                            .background(postInsetCardColor())
                                             .padding(10.dp)
                                     ) {
                                         Txt(at.name, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
@@ -8598,7 +8623,7 @@ private fun ThreadView(
                                         Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
-                                            .background(colors.card)
+                                            .background(postInsetCardColor())
                                             .clickable { if (entry != null) onOpenAttachment(entry) else onAttach(at) }
                                             .padding(10.dp)
                                     ) {
@@ -8664,47 +8689,7 @@ private fun ThreadView(
                         FloorBox(
                             floor = floor,
                             onOpenProfile = onOpenProfile,
-                            onReply = { c ->
-                                floorComposing = true
-                                floorReplyTo = c
-                                floorDraft = "回复 ${c.author} :"
-                                floorNotice = ""
-                            }
-                        )
-                    }
-                    if (floor != null && floorComposing) {
-                        FloorReplyDialog(
-                            title = floorReplyTo?.author?.let { "回复 $it" } ?: "回复",
-                            draft = floorDraft,
-                            sending = floorSending,
-                            notice = floorNotice,
-                            onDraft = { floorDraft = it },
-                            onCancel = {
-                                if (!floorSending) {
-                                    floorComposing = false
-                                    floorReplyTo = null
-                                    floorDraft = ""
-                                    floorNotice = ""
-                                }
-                            },
-                            onSubmit = {
-                                val text = floorDraft.trim()
-                                if (text.isEmpty()) {
-                                    floorNotice = "先写一句再发表"
-                                } else {
-                                    floorSending = true
-                                    floorNotice = "正在发表…"
-                                    onFloorSend(floor.pid, floorReplyTo?.uid ?: "0", text) { ok, msg ->
-                                        floorSending = false
-                                        floorNotice = msg
-                                        if (ok) {
-                                            floorComposing = false
-                                            floorReplyTo = null
-                                            floorDraft = ""
-                                        }
-                                    }
-                                }
-                            }
+                            onReply = { c -> openFloorComposer(floor.pid, c.uid, c.author) }
                         )
                     }
                 }
@@ -8714,6 +8699,7 @@ private fun ThreadView(
         if (p.pageCount > 1) {
             item { PagerRow(p.pageNo, p.pageCount, p.pages, onLoad) }
         }
+    }
     }
 }
 
@@ -8846,93 +8832,6 @@ private fun FloorBox(
     }
 }
 
-@Composable
-private fun FloorReplyDialog(
-    title: String,
-    draft: String,
-    sending: Boolean,
-    notice: String,
-    onDraft: (String) -> Unit,
-    onCancel: () -> Unit,
-    onSubmit: () -> Unit,
-) {
-    val colors = CouiTheme.colorScheme
-    val dark = colors.onSurface.luminance() > 0.5f
-    val windowBackdrop = rememberCouiWindowBackdrop()
-    val material = if (glassAllowed() && windowBackdrop != null) {
-        CouiDialogDefaults.material(dark)
-    } else null
-    val keyboard = LocalSoftwareKeyboardController.current
-    val fieldState = remember {
-        TextFieldState(
-            initialText = draft,
-            initialSelection = TextRange(draft.length)
-        )
-    }
-    LaunchedEffect(fieldState) {
-        snapshotFlow { fieldState.text.toString() }.collect { next ->
-            if (!sending) onDraft(next)
-        }
-    }
-    // 弹窗抢到焦点后，把光标放到预填文字末尾，方便接着写。
-    LaunchedEffect(Unit) {
-        delay(160)
-        fieldState.edit { placeCursorAtEnd() }
-    }
-    fun dismiss() {
-        if (sending) return
-        keyboard?.hide()
-        onCancel()
-    }
-    com.itos.coui.dialog.Dialog(
-        onDismissRequest = { dismiss() },
-        title = title,
-        dark = dark,
-        backdrop = windowBackdrop,
-        material = material,
-        confirmAction = CouiDialogAction(
-            text = if (sending) "发表中" else "发表",
-            onClick = {
-                onDraft(fieldState.text.toString())
-                onSubmit()
-            },
-            enabled = !sending,
-            style = CouiDialogActionStyle.Primary,
-            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
-        ),
-        dismissAction = CouiDialogAction(
-            text = "取消",
-            onClick = { dismiss() },
-            enabled = !sending
-        ),
-        content = {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
-            ) {
-                UnderlinedTextField(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 96.dp),
-                    state = fieldState,
-                    readOnly = sending,
-                    autoFocus = true,
-                    clearable = false,
-                    minLines = 3,
-                    maxLines = 6,
-                    placeholder = "说点什么…",
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp)
-                )
-                if (notice.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Txt(notice, size = 12.sp, color = colors.onSurfaceVariant)
-                }
-            }
-        },
-    )
-}
-
 /** 下载进度：COUI 椎光（聚光扫过）动画，扫光颜色跟随系统主题色。 */
 @Composable
 private fun CouiSpotlightProgress(progress: Float) {
@@ -8981,13 +8880,14 @@ private fun CouiComposerBar(
     placeholder: String,
     onSubmit: () -> Unit,
     backdrop: CouiBackdrop?,
-    allowEmpty: Boolean = false
+    allowEmpty: Boolean = false,
+    enabled: Boolean = true
 ) {
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val shape = RoundedCornerShape(24.dp)
     val hint = colors.onSurface.copy(alpha = if (dark) 0.30f else 0.26f)
-    val canSend = allowEmpty || value.isNotBlank()
+    val canSend = enabled && (allowEmpty || value.isNotBlank())
     val field = if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
@@ -9034,6 +8934,7 @@ private fun CouiComposerBar(
                     BasicTextField(
                         value = value,
                         onValueChange = onValueChange,
+                        enabled = enabled,
                         textStyle = TextStyle(
                             color = colors.onSurface,
                             fontSize = 16.sp,
@@ -9076,7 +8977,8 @@ private fun CouiMessageField(
     onSubmit: (String) -> Unit,
     backdrop: CouiBackdrop?,
     stateKey: Any? = Unit,
-    allowEmpty: Boolean = false
+    allowEmpty: Boolean = false,
+    enabled: Boolean = true
 ) {
     // 官方输入栏会跟系统材质开关：关闭时改成不透明底，开启时底部渐变也会收到实色。
     // 搜索、回复、评分都用自己的采样胶囊，透明度不跟那个开关走。
@@ -9086,7 +8988,8 @@ private fun CouiMessageField(
         placeholder = placeholder,
         onSubmit = { onSubmit(value) },
         backdrop = backdrop,
-        allowEmpty = allowEmpty
+        allowEmpty = allowEmpty,
+        enabled = enabled
     )
 }
 
@@ -9097,7 +9000,9 @@ private fun ReplyComposer(
     caption: String,
     onCancel: (String) -> Unit,
     onSend: (String) -> Unit,
-    backdrop: CouiBackdrop?
+    backdrop: CouiBackdrop?,
+    notice: String = "",
+    sending: Boolean = false
 ) {
     var text by remember(seed) { mutableStateOf(initial) }
     var shown by remember { mutableStateOf(false) }
@@ -9106,7 +9011,7 @@ private fun ReplyComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     fun close() {
-        if (!shown) return
+        if (sending || !shown) return
         keyboard?.hide()
         focusManager.clearFocus()
         shown = false
@@ -9144,27 +9049,134 @@ private fun ReplyComposer(
                         indication = null
                     ) { }
             ) {
-                if (caption.isNotBlank()) {
-                    Txt(
-                        caption,
-                        size = 12.sp,
-                        color = colorsForComposerCaption(),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp)
-                    )
+                if (caption.isNotBlank() || notice.isNotBlank()) {
+                    Column(
+                        Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (caption.isNotBlank()) {
+                            Txt(
+                                caption,
+                                size = 12.sp,
+                                color = colorsForComposerCaption(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (notice.isNotBlank()) {
+                            Txt(
+                                notice,
+                                size = 12.sp,
+                                color = colorsForComposerCaption(),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 CouiMessageField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = { if (!sending) text = it },
                     placeholder = "说点什么…",
-                    onSubmit = { t -> if (t.isNotBlank()) onSend(t.trim()) },
+                    onSubmit = { t -> if (!sending && t.isNotBlank()) onSend(t.trim()) },
                     backdrop = backdrop,
-                    stateKey = seed
+                    stateKey = seed,
+                    enabled = !sending
                 )
             }
         }
     }
+}
+
+/** 楼中楼回复输入框：与回复 FAB 共用同一套输入栏布局和模糊材质，并在顶部显示回复对象。 */
+private class FloorReplyUiState {
+    var open by mutableStateOf(false)
+        private set
+    var seed by mutableIntStateOf(0)
+        private set
+    var target by mutableStateOf("")
+        private set
+    var sending by mutableStateOf(false)
+        private set
+    var notice by mutableStateOf("")
+        private set
+
+    private var owner: Any? = null
+    private var pid: String = ""
+    private var touid: String = "0"
+    private var submit: ((String, String, String, (Boolean, String) -> Unit) -> Unit)? = null
+
+    fun show(
+        owner: Any,
+        pid: String,
+        touid: String,
+        target: String,
+        submit: (String, String, String, (Boolean, String) -> Unit) -> Unit
+    ) {
+        this.owner = owner
+        this.pid = pid
+        this.touid = touid
+        this.target = target
+        this.submit = submit
+        sending = false
+        notice = ""
+        seed += 1
+        open = true
+    }
+
+    fun submitDraft(expectedSeed: Int, raw: String) {
+        if (!open || expectedSeed != seed || sending) return
+        val send = submit ?: return
+        val text = raw.trim()
+        if (text.isEmpty()) {
+            notice = "先写一句再发表"
+            return
+        }
+        sending = true
+        notice = "正在发表…"
+        val pid = pid
+        val touid = touid
+        send(pid, touid, text) { ok, msg ->
+            if (!open || expectedSeed != seed) return@send
+            sending = false
+            if (ok) {
+                close()
+            } else {
+                notice = msg.ifBlank { "发表失败，请重试" }
+            }
+        }
+    }
+
+    fun close(owner: Any? = null) {
+        if (owner != null && owner != this.owner) return
+        open = false
+        sending = false
+        notice = ""
+        submit = null
+        this.owner = null
+        pid = ""
+        touid = "0"
+        target = ""
+    }
+}
+
+private val FloorReplyUi = FloorReplyUiState()
+
+@Composable
+private fun FloorReplyOverlay(backdrop: CouiBackdrop?) {
+    val state = FloorReplyUi
+    if (!state.open) return
+    val seed = state.seed
+    ReplyComposer(
+        seed = seed,
+        initial = "",
+        caption = if (state.target.isNotBlank()) "回复 ${state.target}" else "回复",
+        onCancel = { _ -> state.close() },
+        onSend = { text -> state.submitDraft(seed, text) },
+        backdrop = backdrop,
+        notice = state.notice,
+        sending = state.sending
+    )
 }
 
 @Composable
@@ -9594,15 +9606,27 @@ private fun StepMarkIcon(mark: StepMark) {
     }
 }
 
+/** 帖子内嵌区域（折叠块、附件）的底色：比帖子外层卡片稍深一档，分别适配亮色、深色与高对比度深色。 */
 @Composable
-private fun SpoilerBox(spoiler: Block.Spoiler, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+private fun postInsetCardColor(): Color {
+    val scheme = androidx.compose.material3.MaterialTheme.colorScheme
+    return when {
+        !CouiTheme.isDark -> scheme.surfaceContainerHigh
+        scheme.onSurface == Color.White -> scheme.surfaceContainer
+        else -> scheme.surfaceContainerHigh
+    }
+}
+
+@Composable
+private fun SpoilerBox(spoiler: Block.Spoiler, onImage: (String) -> Unit, onExternal: (String) -> Unit, standard: Boolean = false) {
     val colors = CouiTheme.colorScheme
+    val insetCard = postInsetCardColor()
     var open by remember { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(colors.card)
+            .background(insetCard)
             .padding(12.dp)
     ) {
         Row(
@@ -9617,7 +9641,7 @@ private fun SpoilerBox(spoiler: Block.Spoiler, onImage: (String) -> Unit, onExte
         }
         if (open) {
             Spacer(Modifier.height(8.dp))
-            PostBlocks(spoiler.blocks, onImage, onExternal)
+            PostBlocks(spoiler.blocks, onImage, onExternal, standard = standard)
         }
     }
 }
@@ -9630,12 +9654,19 @@ private fun PostBlocks(
     onImage: (String) -> Unit,
     onExternal: (String) -> Unit,
     compact: Boolean = false,
+    standard: Boolean = false,
 ) {
     val colors = CouiTheme.colorScheme
+    val paragraphGap = with(LocalDensity.current) { (23.sp * 1.2f).toDp() }
     blocks.forEachIndexed { index, item ->
-        if (index > 0) Spacer(Modifier.height(if (compact) 8.dp else 10.dp))
+        if (index > 0) {
+            val prev = blocks[index - 1]
+            val gap = if (standard && isTextualBlock(prev) && isTextualBlock(item)) paragraphGap
+            else if (compact) 8.dp else 10.dp
+            Spacer(Modifier.height(gap))
+        }
         when (item) {
-            is Block.Text -> RichPostText(item, onExternal)
+            is Block.Text -> RichPostText(item, onExternal, standard = standard)
             is Block.Link -> Txt(
                 item.text,
                 modifier = Modifier
@@ -9644,16 +9675,17 @@ private fun PostBlocks(
                     .padding(horizontal = 2.dp, vertical = 1.dp),
                 size = 15.sp,
                 color = colors.accent,
-                lineHeight = 1.55f
+                align = if (standard) TextAlign.Start else null,
+                lineHeight = if (standard) 23f / 15f else 1.55f
             )
             is Block.Image -> PostImage(item, onImage)
             is Block.Chip -> PostChip(item, onExternal)
-            is Block.Spoiler -> SpoilerBox(item, onImage, onExternal)
-            is Block.Quote -> QuoteBox(item, onImage, onExternal)
+            is Block.Spoiler -> SpoilerBox(item, onImage, onExternal, standard = standard)
+            is Block.Quote -> QuoteBox(item, onImage, onExternal, standard = standard)
             is Block.Code -> CodeBox(item.text)
-            is Block.Table -> PostTable(item, onImage, onExternal)
-            is Block.BulletList -> PostList(item, onImage, onExternal)
-            is Block.Notice -> NoticeBox(item, onImage, onExternal)
+            is Block.Table -> PostTable(item, onImage, onExternal, standard = standard)
+            is Block.BulletList -> PostList(item, onImage, onExternal, standard = standard)
+            is Block.Notice -> NoticeBox(item, onImage, onExternal, standard = standard)
             Block.Rule -> Box(
                 Modifier
                     .fillMaxWidth()
@@ -9666,15 +9698,76 @@ private fun PostBlocks(
     }
 }
 
+private fun isTextualBlock(block: Block): Boolean = block is Block.Text || block is Block.Link
+
+/** 把正文块按换行拆成段落，并裁剪首尾空白、同步平移样式与行内图片索引。 */
+private fun standardParagraphs(block: Block.Text): List<Block.Text> {
+    val text = block.text
+    if (text.isEmpty()) return listOf(block.copy(text = "", marks = emptyList(), align = PostAlign.Start, images = emptyList()))
+    val out = ArrayList<Block.Text>()
+    var i = 0
+    while (i <= text.length) {
+        var end = text.indexOf('\n', i)
+        if (end < 0) end = text.length
+        var a = i
+        while (a < end && text[a].isWhitespace()) a++
+        var b = end
+        while (b > a && text[b - 1].isWhitespace()) b--
+        if (a < b) {
+            val marks = block.marks.mapNotNull { m ->
+                val s = m.start.coerceAtLeast(a)
+                val e = m.end.coerceAtMost(b)
+                if (e > s) m.copy(start = s - a, end = e - a) else null
+            }
+            val images = block.images
+                .filter { it.index in a until b }
+                .map { it.copy(index = it.index - a) }
+            out += Block.Text(text.substring(a, b), marks, PostAlign.Start, images)
+        }
+        if (end >= text.length) break
+        i = end + 1
+    }
+    if (out.isEmpty()) {
+        return listOf(Block.Text("", emptyList(), PostAlign.Start, emptyList()))
+    }
+    return out
+}
+
 @Composable
-private fun RichPostText(block: Block.Text, onOpen: (String) -> Unit, fillWidth: Boolean = true) {
+private fun RichPostText(
+    block: Block.Text,
+    onOpen: (String) -> Unit,
+    fillWidth: Boolean = true,
+    standard: Boolean = false
+) {
+    if (standard) {
+        val paragraphs = remember(block) { standardParagraphs(block) }
+        val gap = with(LocalDensity.current) { (23.sp * 1.2f).toDp() }
+        Column(Modifier.then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)) {
+            paragraphs.forEachIndexed { index, paragraph ->
+                if (index > 0) Spacer(Modifier.height(gap))
+                PostTextParagraph(paragraph, onOpen, fillWidth = true, standard = true)
+            }
+        }
+    } else {
+        PostTextParagraph(block, onOpen, fillWidth, standard = false)
+    }
+}
+
+@Composable
+private fun PostTextParagraph(
+    block: Block.Text,
+    onOpen: (String) -> Unit,
+    fillWidth: Boolean,
+    standard: Boolean
+) {
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val accent = colors.accent
-    val annotated = remember(block, dark, accent, colors.onSurface) {
-        buildPostAnnotated(block, dark, colors.onSurface, accent)
+    val annotated = remember(block, dark, accent, colors.onSurface, standard) {
+        buildPostAnnotated(block, dark, colors.onSurface, accent, standard)
     }
-    val align = when (block.align) {
+    val align = if (standard) TextAlign.Start else when (block.align) {
         PostAlign.Center -> TextAlign.Center
         PostAlign.End -> TextAlign.End
         PostAlign.Start -> TextAlign.Start
@@ -9735,6 +9828,7 @@ private fun buildPostAnnotated(
     dark: Boolean,
     fallback: Color,
     accent: Color,
+    standard: Boolean = false,
 ): AnnotatedString = buildAnnotatedString {
     var cursor = 0
     val spots = block.images.sortedBy { it.index }
@@ -9766,7 +9860,7 @@ private fun buildPostAnnotated(
                 background = bg,
                 fontWeight = if (m.bold) FontWeight.Bold else null,
                 fontStyle = if (m.italic) FontStyle.Italic else null,
-                fontSize = postFontSize(m.fontSize),
+                fontSize = if (standard) androidx.compose.ui.unit.TextUnit.Unspecified else postFontSize(m.fontSize),
                 textDecoration = when {
                     m.url.isNotEmpty() || m.underline -> TextDecoration.Underline
                     m.strike -> TextDecoration.LineThrough
@@ -9803,7 +9897,7 @@ private fun adaptPostColor(argb: Int, dark: Boolean, fallback: Color): Color {
 }
 
 @Composable
-private fun QuoteBox(quote: Block.Quote, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+private fun QuoteBox(quote: Block.Quote, onImage: (String) -> Unit, onExternal: (String) -> Unit, standard: Boolean = false) {
     val colors = CouiTheme.colorScheme
     Row(
         Modifier
@@ -9819,7 +9913,7 @@ private fun QuoteBox(quote: Block.Quote, onImage: (String) -> Unit, onExternal: 
                 .background(colors.accent.copy(alpha = 0.7f))
         )
         Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp)) {
-            PostBlocks(quote.blocks, onImage, onExternal, compact = true)
+            PostBlocks(quote.blocks, onImage, onExternal, compact = true, standard = standard)
         }
     }
 }
@@ -9849,7 +9943,7 @@ private fun CodeBox(text: String) {
 }
 
 @Composable
-private fun NoticeBox(notice: Block.Notice, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+private fun NoticeBox(notice: Block.Notice, onImage: (String) -> Unit, onExternal: (String) -> Unit, standard: Boolean = false) {
     val colors = CouiTheme.colorScheme
     Column(
         Modifier
@@ -9861,13 +9955,13 @@ private fun NoticeBox(notice: Block.Notice, onImage: (String) -> Unit, onExterna
         Txt(notice.title, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
         if (notice.blocks.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            PostBlocks(notice.blocks, onImage, onExternal, compact = true)
+            PostBlocks(notice.blocks, onImage, onExternal, compact = true, standard = standard)
         }
     }
 }
 
 @Composable
-private fun PostList(list: Block.BulletList, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+private fun PostList(list: Block.BulletList, onImage: (String) -> Unit, onExternal: (String) -> Unit, standard: Boolean = false) {
     val colors = CouiTheme.colorScheme
     Column(Modifier.fillMaxWidth()) {
         list.items.forEachIndexed { i, item ->
@@ -9880,7 +9974,7 @@ private fun PostList(list: Block.BulletList, onImage: (String) -> Unit, onExtern
                     color = colors.onSurface
                 )
                 Column(Modifier.weight(1f)) {
-                    PostBlocks(item, onImage, onExternal, compact = true)
+                    PostBlocks(item, onImage, onExternal, compact = true, standard = standard)
                 }
             }
         }
@@ -9940,7 +10034,7 @@ private fun PostImage(item: Block.Image, onImage: (String) -> Unit) {
 }
 
 @Composable
-private fun PostTable(table: Block.Table, onImage: (String) -> Unit, onExternal: (String) -> Unit) {
+private fun PostTable(table: Block.Table, onImage: (String) -> Unit, onExternal: (String) -> Unit, standard: Boolean = false) {
     val colors = CouiTheme.colorScheme
     val cols = table.rows.maxOfOrNull { it.size } ?: 0
     if (cols <= 0) return
@@ -9971,7 +10065,7 @@ private fun PostTable(table: Block.Table, onImage: (String) -> Unit, onExternal:
                             if (c > 0) Spacer(Modifier.width(8.dp))
                             val weight = cell.widthPercent ?: (100f / cols)
                             Column(Modifier.weight(weight.coerceAtLeast(1f))) {
-                                PostBlocks(cell.blocks, onImage, onExternal, compact = true)
+                                PostBlocks(cell.blocks, onImage, onExternal, compact = true, standard = standard)
                             }
                         }
                     }
@@ -10648,6 +10742,74 @@ private fun SearchScreen(
     }
 }
 
+/** 存储空间占比条：各分类按字节数占比绘制，段间留 2dp 缝。 */
+@Composable
+private fun StorageUsageBar(
+    postBytes: Long,
+    imageBytes: Long,
+    historyBytes: Long,
+    attachBytes: Long,
+    modifier: Modifier = Modifier
+) {
+    val total = postBytes + imageBytes + historyBytes + attachBytes
+    val dark = CouiTheme.isDark
+    val track = if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+    Row(
+        modifier = modifier.height(12.dp).clip(RoundedCornerShape(50)).background(track),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (total > 0L) {
+            val parts = listOf(
+                postBytes to Color(0xFF4056FF),
+                imageBytes to Color(0xFF0B86FF),
+                historyBytes to Color(0xFFA15AF0),
+                attachBytes to Color(0xFFFF8A34)
+            ).filter { it.first > 0L }
+            val minBytes = (total * 0.008).toLong().coerceAtLeast(1L)
+            parts.forEachIndexed { index, (bytes, color) ->
+                if (index > 0) Spacer(Modifier.width(2.dp))
+                Box(
+                    Modifier
+                        .weight(bytes.coerceAtLeast(minBytes).toFloat())
+                        .fillMaxHeight()
+                        .background(color)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageDot(color: Color) {
+    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+    }
+}
+
+@Composable
+private fun StorageRowTrailing(
+    size: String,
+    action: String,
+    actionColor: Color,
+    actionModifier: Modifier = Modifier,
+    onAction: () -> Unit
+) {
+    val colors = CouiPageDefaults.themeColors()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CouiText(text = size, kind = CouiTextKind.ItemValue, color = colors.summary)
+        Spacer(Modifier.width(10.dp))
+        CouiText(
+            text = action,
+            kind = CouiTextKind.ItemValue,
+            color = actionColor,
+            modifier = actionModifier
+                .clip(RoundedCornerShape(6.dp))
+                .clickable(onClick = onAction)
+                .padding(horizontal = 4.dp, vertical = 6.dp)
+        )
+    }
+}
+
 // ---------------- 设置页 ----------------
 @Composable
 private fun SettingsView(
@@ -10685,9 +10847,11 @@ private fun SettingsView(
     cacheMb: Int,
     cacheBytes: Long,
     cacheCount: Int,
+    dataManage: DataManageUi = DataManageUi(),
     onSetThemeMode: (Int) -> Unit,
     onSetFontScale: (Float) -> Unit,
     onSetCacheMb: (Int) -> Unit,
+    onClearHistory: () -> Unit = {},
     onClearCache: () -> Unit,
     onExportLogs: () -> Unit = {},
     onSaveLogs: () -> Unit = {},
@@ -10713,6 +10877,14 @@ private fun SettingsView(
 ) {
     val colors = CouiTheme.colorScheme
     val pageColors = CouiPageDefaults.themeColors()
+    val postStandardMode = dataManage.postStandardMode
+    val onSetPostStandardMode = dataManage.onSetPostStandardMode
+    val cachePageBytes = dataManage.cachePageBytes
+    val cacheImageBytes = dataManage.cacheImageBytes
+    val cacheHistoryBytes = dataManage.cacheHistoryBytes
+    val cacheAttachBytes = dataManage.cacheAttachBytes
+    val onClearPostCache = dataManage.onClearPostCache
+    val onClearImageCache = dataManage.onClearImageCache
 
     var clearAsk by remember { mutableStateOf(false) }
     var importAsk by remember { mutableStateOf(false) }
@@ -10763,7 +10935,6 @@ private fun SettingsView(
         item {
             CouiGroup(
                 title = "内容偏好",
-                footer = "支持正则匹配标题；屏蔽词会隐藏帖子和收藏，屏蔽用户会隐藏其主题并折叠回复；关注词标题前加 ✨。",
                 colors = pageColors
             ) {
                 SettingsItemRow(
@@ -10786,7 +10957,15 @@ private fun SettingsView(
                     title = "特别关注",
                     value = if (watchWords.isEmpty()) "未设置" else "${watchWords.size} 个",
                     icon = { IconImg(CouiIcons.Outlined.WandSpark, 20.dp, pageColors.title) },
-                    onClick = { onOpenContentPref(1) },
+                    onClick = { onOpenContentPref(1) }
+                )
+                CouiDivider(color = pageColors.divider)
+                ToggleRow(
+                    title = "帖子正文标准模式",
+                    desc = "统一正文字号、行高与段距，文本段落左对齐。",
+                    checked = postStandardMode,
+                    onCheckedChange = onSetPostStandardMode,
+                    icon = { IconImg(CouiIcons.Filled.BookOpen, 20.dp, pageColors.title) },
                     edgeBottom = true
                 )
             }
@@ -10827,7 +11006,6 @@ private fun SettingsView(
                     value = if (navIconOnly) "纯图标" else "图标 + 文字",
                     options = listOf("图标 + 文字", "纯图标"),
                     selected = if (navIconOnly) 1 else 0,
-                    desc = "纯图标隐藏底栏文字，仅保留 26dp 图标，标题仍用于无障碍朗读。",
                     icon = { IconImg(CouiIcons.Outlined.LayoutSpliced, 20.dp, pageColors.title) }
                 ) { i -> onSetNavIconOnly(i == 1) }
                 CouiDivider(color = pageColors.divider)
@@ -10864,71 +11042,107 @@ private fun SettingsView(
             }
         }
         item {
-            CouiGroup(
-                title = "附件管理",
-                footer = "保存在 App 私有目录，清除数据会一并删除。",
-                colors = pageColors
-            ) {
+            val warnRed = Color(0xFFE5484D)
+            val limits = listOf(100, 300, 500, 1000)
+            val selected = limits.indexOf(cacheMb).coerceAtLeast(0)
+            val mb = cacheBytes / 1024.0 / 1024.0
+            val postColor = Color(0xFF4056FF)
+            val imageColor = Color(0xFF0B86FF)
+            val historyColor = Color(0xFFA15AF0)
+            val attachColor = Color(0xFFFF8A34)
+            CouiGroup(title = "数据管理", colors = pageColors) {
                 SettingsItemRow(
-                    title = "已下载附件",
-                    value = if (attachmentCount == 0) "暂无" else "$attachmentCount 个",
-                    icon = { FileTypeIcon("file", 20.dp) },
-                    onClick = onOpenAttachManager,
-                    modifier = Modifier.markSpot("attachments")
-                )
-            }
-        }
-        item {
-            CouiGroup(
-                title = "数据管理",
-                footer = "关注、浏览记录、收藏、设置、附件等会打包备份，不含账号与帖子缓存。",
-                colors = pageColors
-            ) {
-                SettingsItemRow(
-                    title = "导出数据",
-                    icon = { IconImg(CouiIcons.Outlined.Share, 20.dp, pageColors.title) },
-                    onClick = onExportData,
+                    title = "已用空间",
+                    summary = "%.1f MB / %d MB".format(mb, cacheMb),
+                    icon = { IconImg(CouiIcons.Filled.Grid, 20.dp, pageColors.title) },
+                    showChevron = false,
+                    trailing = {
+                        CouiText(
+                            text = "清除全部缓存",
+                            kind = CouiTextKind.ItemValue,
+                            color = warnRed,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { clearAsk = true }
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                        )
+                    },
                     edgeTop = true
+                )
+                StorageUsageBar(
+                    postBytes = cachePageBytes,
+                    imageBytes = cacheImageBytes,
+                    historyBytes = cacheHistoryBytes,
+                    attachBytes = cacheAttachBytes,
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp)
                 )
                 CouiDivider(color = pageColors.divider)
                 SettingsItemRow(
-                    title = "导入数据",
-                    summary = "从导出的备份 zip 恢复，会覆盖当前对应的数据",
-                    icon = { IconImg(CouiIcons.Filled.CloudData, 20.dp, pageColors.title) },
-                    onClick = { importAsk = true },
-                    edgeBottom = true
-                )
-            }
-        }
-        item {
-            val mb = (cacheBytes / 1024.0 / 1024.0)
-            val limits = listOf(100, 300, 500, 1000)
-            val selected = limits.indexOf(cacheMb).coerceAtLeast(0)
-            val usage = buildString {
-                append("已用 %.1f MB（含浏览记录 / 附件）· %d 篇帖子".format(mb, cacheCount))
-                if (attachmentCount > 0) {
-                    append("\n其中已下载附件 %d 个，附件也算在存储上限内".format(attachmentCount))
-                }
-            }
-            CouiGroup(
-                title = "存储空间",
-                footer = "缓存、图片、快照、记录和附件都计入容量；清理会删除附件并再次确认，记录请在记录页清空。",
-                colors = pageColors
-            ) {
-                SettingsItemRow(
-                    title = "已用空间",
-                    summary = usage,
-                    icon = { IconImg(CouiIcons.Filled.Grid, 20.dp, pageColors.title) },
+                    title = "帖子缓存",
+                    summary = "$cacheCount 篇帖子",
+                    icon = { StorageDot(postColor) },
                     showChevron = false,
-                    edgeTop = true
+                    trailing = {
+                        StorageRowTrailing(
+                            size = AttachmentStore.sizeText(cachePageBytes),
+                            action = "清理",
+                            actionColor = pageColors.accent,
+                            onAction = onClearPostCache
+                        )
+                    }
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "图片缓存",
+                    summary = "帖子正文与头像图片",
+                    icon = { StorageDot(imageColor) },
+                    showChevron = false,
+                    trailing = {
+                        StorageRowTrailing(
+                            size = AttachmentStore.sizeText(cacheImageBytes),
+                            action = "清理",
+                            actionColor = pageColors.accent,
+                            onAction = onClearImageCache
+                        )
+                    }
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "浏览记录",
+                    summary = "历史浏览的帖子",
+                    icon = { StorageDot(historyColor) },
+                    showChevron = false,
+                    trailing = {
+                        StorageRowTrailing(
+                            size = AttachmentStore.sizeText(cacheHistoryBytes),
+                            action = "清理",
+                            actionColor = pageColors.accent,
+                            onAction = onClearHistory
+                        )
+                    }
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "附件",
+                    summary = if (attachmentCount == 0) "暂无已下载附件" else "$attachmentCount 个已下载附件",
+                    icon = { StorageDot(attachColor) },
+                    showChevron = false,
+                    trailing = {
+                        StorageRowTrailing(
+                            size = AttachmentStore.sizeText(cacheAttachBytes),
+                            action = "管理",
+                            actionColor = pageColors.accent,
+                            actionModifier = Modifier.markSpot("attachments"),
+                            onAction = onOpenAttachManager
+                        )
+                    }
                 )
                 CouiDivider(color = pageColors.divider)
                 SettingsChoiceRow(
                     title = "存储上限",
                     value = "${limits[selected]} MB",
                     open = false,
-                    icon = { IconImg(CouiIcons.Filled.SafeBox, 20.dp, pageColors.title) },
-                    edgeBottom = true
+                    icon = { IconImg(CouiIcons.Filled.SafeBox, 20.dp, pageColors.title) }
                 ) { anchor, couiAnchor ->
                     onOpenMenu(
                         SettingsMenuState(
@@ -10938,19 +11152,27 @@ private fun SettingsView(
                         )
                     )
                 }
-            }
-        }
-        item {
-            CouiGroup(
-                title = "诊断日志",
-                footer = "加载异常时导出日志排查；不含账号密码。",
-                colors = pageColors
-            ) {
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "导出数据",
+                    summary = "关注、浏览记录、收藏、设置、附件等会打包备份，不含账号与帖子缓存。",
+                    icon = { IconImg(CouiIcons.Outlined.Share, 20.dp, pageColors.title) },
+                    onClick = onExportData
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "导入数据",
+                    summary = "从导出的备份 zip 恢复，会覆盖当前对应的数据",
+                    icon = { IconImg(CouiIcons.Filled.CloudData, 20.dp, pageColors.title) },
+                    onClick = { importAsk = true }
+                )
+                CouiDivider(color = pageColors.divider)
                 SettingsChoiceRow(
                     title = "导出诊断日志",
                     value = if (logExportDirName.isNotBlank()) "导出到" + logExportDirName else "选择导出目标",
                     open = false,
-                    icon = { IconImg(CouiIcons.Filled.ScanDocument, 20.dp, pageColors.title) }
+                    icon = { IconImg(CouiIcons.Filled.ScanDocument, 20.dp, pageColors.title) },
+                    edgeBottom = true
                 ) { anchor, couiAnchor ->
                     val hasDir = logExportDirName.isNotBlank()
                     val items = if (hasDir) {
@@ -10979,34 +11201,14 @@ private fun SettingsView(
             }
         }
         item {
-            // 清理是不可逆动作，用警示色次级按钮直接放在页面上，不再套卡片背景。
-            val warnRed = Color(0xFFE5484D)
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                CouiButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { clearAsk = true },
-                    backdrop = null,
-                    dark = CouiTheme.isDark,
-                    style = CouiButtonStyle.Secondary,
-                    themeTint = warnRed,
-                    colors = CouiButtonDefaults.secondaryColors(CouiTheme.isDark)
-                ) {
-                    CouiText(
-                        text = "清除全部缓存",
-                        kind = CouiTextKind.Button,
-                        color = warnRed
-                    )
-                }
-            }
-        }
-        item {
             CouiGroup(
                 title = "关于",
-                footer = "非官方 Android 客户端，数据来自 gamemale.com。\n首页默认进入兽人漫与兽人向游戏分类。",
                 colors = pageColors
             ) {
                 SettingsItemRow(
-                    title = if (appVersion.isBlank()) "GameMale 客户端" else "GameMale 客户端 $appVersion",
+                    title = "GameMale 客户端",
+                    summary = "非官方 Android 客户端，数据来自 gamemale.com。",
+                    value = appVersion.ifBlank { null },
                     icon = { IconImg(CouiIcons.Filled.Info, 20.dp, pageColors.title) },
                     showChevron = false,
                     edgeTop = true
@@ -11096,13 +11298,8 @@ private fun SettingsView(
     if (clearAsk) {
         CouiConfirmDialog(
             title = "清除全部缓存",
-            message = buildString {
-                append("会同时删除已下载的 %d 个附件，金币不退回。".format(attachmentCount))
-                if (attachmentCount > 0) {
-                    append("\n\n缓存超限时系统会先清理帖子缓存，附件留到最后才会被清理。")
-                }
-            },
-            confirmText = "仍然清除",
+            message = "仅清除帖子缓存和图片缓存，浏览记录与已下载附件不会受影响，可在对应条目单独清理。",
+            confirmText = "清除",
             onConfirm = { clearAsk = false; onClearCache() },
             onDismiss = { clearAsk = false },
             destructive = true

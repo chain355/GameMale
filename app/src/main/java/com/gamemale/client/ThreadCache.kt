@@ -256,10 +256,23 @@ class ThreadCache(ctx: Context) {
         return Site.tagFromThreadHtml(html)?.takeIf { it.isNotBlank() }
     }
 
-    fun totalBytes(): Long = index.values.sumOf { it.bytes } + runCatching { indexFile.length() }.getOrDefault(0L) +
-        ImageStore.totalBytes()
+    /** 帖子页面缓存（HTML + 索引）占用的字节数；不含 ImageStore。 */
+    fun pageBytes(): Long = index.values.sumOf { it.bytes } +
+        runCatching { indexFile.length() }.getOrDefault(0L)
+
+    fun totalBytes(): Long = pageBytes() + ImageStore.totalBytes()
 
     fun count(): Int = index.size
+
+    /** 只清帖子页面缓存，保留正文图片，供存储空间里单独清理「帖子缓存」。 */
+    fun clearPages() {
+        runCatching {
+            dir.listFiles()?.filter { it.isFile && it.name.endsWith(".html") }?.forEach { it.delete() }
+            indexFile.delete()
+            index.clear()
+        }
+        dir.mkdirs()
+    }
 
     fun clear() {
         runCatching {

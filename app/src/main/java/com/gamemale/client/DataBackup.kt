@@ -39,7 +39,7 @@ object DataBackup {
 
     /** gm 偏好里属于用户数据/设置的键；账号态（wasLoggedIn/lastAvatar/账号表）、版本与安装标记不导出。 */
     val PREF_KEYS = listOf(
-        "themeMode", "blurBg", "highContrast", "fontScale", "navIconOnly", "cacheMb", "searchHistory",
+        "themeMode", "blurBg", "highContrast", "fontScale", "navIconOnly", "postStandard", "cacheMb", "searchHistory",
         "autoSignEnabled", "autoAwardEnabled", "autoSpaceEnabled", "autoPokeEnabled",
         "autoStanceEnabled", "autoExchangeEnabled", "autoTaskPrefsInitialized",
         "dailyDoneDay", "dailyDone",

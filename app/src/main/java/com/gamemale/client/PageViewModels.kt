@@ -2,6 +2,7 @@ package com.gamemale.client
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -315,9 +316,15 @@ class SettingsViewModel : ViewModel() {
     var blurBg by mutableStateOf(true)
     /** 底栏纯图标模式：隐藏标签，仅保留 26.dp 图标与无障碍标题。 */
     var navIconOnly by mutableStateOf(false)
+    /** 帖子正文标准模式：统一字号、行距、段距与左对齐。 */
+    var postStandardMode by mutableStateOf(false)
     var cacheMb by mutableStateOf(300)
     var cacheBytes by mutableStateOf(0L)
     var cacheCount by mutableStateOf(0)
+    var cachePageBytes by mutableLongStateOf(0L)
+    var cacheImageBytes by mutableLongStateOf(0L)
+    var cacheHistoryBytes by mutableLongStateOf(0L)
+    var cacheAttachBytes by mutableLongStateOf(0L)
     var blockedWords by mutableStateOf<List<String>>(emptyList())
     var watchWords by mutableStateOf<List<String>>(emptyList())
     var blockedUsers by mutableStateOf<List<BlockedUser>>(emptyList())
