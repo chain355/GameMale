@@ -1644,6 +1644,7 @@ data class DataManageUi(
     val cacheImageBytes: Long = 0L,
     val cacheHistoryBytes: Long = 0L,
     val cacheAttachBytes: Long = 0L,
+    val cacheBusy: Boolean = false,
     val onClearPostCache: () -> Unit = {},
     val onClearImageCache: () -> Unit = {},
 )
@@ -3196,6 +3197,7 @@ fun AppUi(
         AndroidView(factory = { host }, modifier = Modifier.size(1.dp))
 
         val globalLoadingMessage = when {
+            dataManage.cacheBusy -> "正在清理缓存…"
             busy && !rateOpen && !replyOpen -> "处理中…"
             !rateOpen && !replyOpen -> overlay.threadLoadingMessage
             else -> null

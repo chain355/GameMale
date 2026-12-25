@@ -69,26 +69,31 @@ object HistoryStore {
         return merged
     }
 
+    private fun serialize(list: List<Entry>): String {
+        val arr = JSONArray()
+        for (e in list.take(MAX)) {
+            arr.put(
+                JSONObject()
+                    .put("tid", e.tid)
+                    .put("title", e.title)
+                    .put("url", e.url)
+                    .put("ts", e.ts)
+                    .put("tag", e.tag)
+            )
+        }
+        return arr.toString()
+    }
+
     private fun save(ctx: Context, list: List<Entry>) {
         runCatching {
-            val arr = JSONArray()
-            for (e in list.take(MAX)) {
-                arr.put(
-                    JSONObject()
-                        .put("tid", e.tid)
-                        .put("title", e.title)
-                        .put("url", e.url)
-                        .put("ts", e.ts)
-                        .put("tag", e.tag)
-                )
-            }
+            val json = serialize(list)
             // 先写临时文件再改名：进程在写一半被杀，也不会把整张表截断成空文件
             val tmp = File(ctx.filesDir, "history.json.tmp")
-            tmp.writeText(arr.toString())
+            tmp.writeText(json)
             val target = file(ctx)
             if (target.exists()) target.delete()
             if (!tmp.renameTo(target)) {
-                target.writeText(arr.toString())
+                target.writeText(json)
                 tmp.delete()
             }
         }.onFailure { Diag.log("history", "save fail: " + (it.message ?: it.javaClass.simpleName)) }
@@ -199,6 +204,31 @@ object HistoryStore {
 
     /** 浏览记录占用的字节数（计入全局缓存用量） */
     fun bytes(ctx: Context): Long = runCatching { file(ctx).length() }.getOrDefault(0L)
+
+    /**
+     * 缓存超限时按最旧优先裁剪浏览记录，尽量释放 [excess] 字节，保留最近打开的部分。
+     * 返回裁剪后的列表（最近的在最前）。
+     */
+    fun trim(ctx: Context, excess: Long): List<Entry> {
+        if (excess <= 0) return load(ctx)
+        val cur = load(ctx).sortedByDescending { it.ts }
+        if (cur.isEmpty()) return cur
+        val before = bytes(ctx)
+        if (before <= 0) return cur
+        val target = (before - excess).coerceAtLeast(2L)
+        if (serialize(cur).toByteArray(Charsets.UTF_8).size.toLong() <= target) return cur
+        var lo = 0
+        var hi = cur.size
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            val size = serialize(cur.take(mid)).toByteArray(Charsets.UTF_8).size.toLong()
+            if (size <= target) lo = mid else hi = mid - 1
+        }
+        val left = cur.take(lo)
+        save(ctx, left)
+        runCatching { journal(ctx).delete() }
+        return left
+    }
 
     /** 批量删除 */
     fun removeMany(ctx: Context, tids: Set<Long>): List<Entry> {

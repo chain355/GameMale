@@ -43,6 +43,18 @@ object ImageStore {
     fun clear() {
         dir?.listFiles()?.forEach { it.delete() }
     }
+
+    /** 按最旧优先删除图片，直到释放至少 [excess] 字节；返回实际释放的字节数。 */
+    fun trimOldest(excess: Long): Long {
+        if (excess <= 0) return 0L
+        var freed = 0L
+        for (f in files().sortedBy { it.lastModified() }) {
+            if (freed >= excess) break
+            val len = f.length()
+            if (f.delete()) freed += len
+        }
+        return freed
+    }
 }
 
 /** 帖子首图（列表预览图）的持久缓存：tid -> 图片 url 列表，避免列表刷新后又去联网抓预览图 */
@@ -157,14 +169,13 @@ class ThreadCache(ctx: Context) {
     init {
         dir.mkdirs()
         loadIndex()
-        enforceLimit()
     }
 
     var limitMb: Int
         get() = prefs.getInt("cacheMb", 300)
         set(value) {
-            prefs.edit().putInt("cacheMb", value.coerceIn(50, 2000)).commit()
-            enforceLimit()
+            // 只持久化上限；实际裁剪统一交给后台缓存维护任务，不能在主线程 trim。
+            prefs.edit().putInt("cacheMb", value.coerceIn(50, 2000)).apply()
         }
 
     private fun fileOf(tid: String) = File(dir, "$tid.html")
@@ -289,23 +300,26 @@ class ThreadCache(ctx: Context) {
     /** 按字节上限裁剪帖子缓存（图片先删，再删最旧的帖子页），供清缓存策略调用 */
     fun trimTo(limit: Long) {
         var total = totalBytes()
-        if (total > limit) {
-            // 图片超限时按修改时间从旧到新清理
-            for (f in ImageStore.files().sortedBy { it.lastModified() }) {
-                if (totalBytes() <= limit) break
-                f.delete()
-            }
-            total = totalBytes()
-        }
         if (total <= limit) return
-        val old = index.values.sortedBy { it.ts }
-        for (e in old) {
-            if (total <= limit) break
-            fileOf(e.tid).delete()
+        val imageFreed = ImageStore.trimOldest(total - limit)
+        total -= imageFreed
+        if (total <= limit) return
+        trimPagesOldest(total - limit)
+    }
+
+    /** 只删最旧的帖子页面，直到释放至少 [excess] 字节；返回实际释放的字节数。 */
+    fun trimPagesOldest(excess: Long): Long {
+        if (excess <= 0) return 0L
+        var freed = 0L
+        var changed = false
+        for (e in index.values.sortedBy { it.ts }) {
+            if (freed >= excess) break
+            if (fileOf(e.tid).delete()) freed += e.bytes
             index.remove(e.tid)
-            total -= e.bytes
+            changed = true
         }
-        saveIndex()
+        if (changed) saveIndex()
+        return freed
     }
 }
 

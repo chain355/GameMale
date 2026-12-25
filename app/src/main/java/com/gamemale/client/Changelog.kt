@@ -19,6 +19,19 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.13.2",
+            changes = listOf(
+                "调整存储上限改为后台清理并显示 COUI 加载弹窗动画，不再阻塞主线程导致卡顿",
+                "缓存超限自动清理按「图片缓存 > 帖子缓存 > 浏览记录 > 附件」顺序从最旧内容开始，上一级足够时不再清理下一级"
+            )
+        ),
+        Release(
+            "7.13.1",
+            changes = listOf(
+                "正式安装包改为 GitHub Actions 自动构建、签名与发布，并启用 R8 代码压缩与资源缩减，安装包体积显著减小"
+            )
+        ),
+        Release(
             "7.13.0",
             changes = listOf(
                 "帖子详情页楼中楼回复输入框改为直接复用回复悬浮按钮的输入栏布局与模糊材质",

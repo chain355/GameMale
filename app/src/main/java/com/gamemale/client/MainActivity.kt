@@ -418,6 +418,10 @@ class MainActivity : ComponentActivity() {
         get() = threadVm.imageGroup
         set(value) { threadVm.imageGroup = value }
     private lateinit var cache: ThreadCache
+    /** 调整存储上限时的后台清理状态；为 true 时由原生 LoadingDialog 展示加载动画。 */
+    private var cacheLimitBusy by mutableStateOf(false)
+    private var cacheAutoTrimQueued = false
+    private val cacheMaintPool = java.util.concurrent.Executors.newSingleThreadExecutor()
     private var themeMode: Int
         get() = settingsVm.themeMode
         set(value) { settingsVm.themeMode = value }
@@ -750,6 +754,7 @@ class MainActivity : ComponentActivity() {
                         cacheImageBytes = cacheImageBytes,
                         cacheHistoryBytes = cacheHistoryBytes,
                         cacheAttachBytes = cacheAttachBytes,
+                        cacheBusy = cacheLimitBusy,
                         onClearPostCache = ::clearPostCacheOnly,
                         onClearImageCache = ::clearImageCacheOnly
                     ),
@@ -771,11 +776,7 @@ class MainActivity : ComponentActivity() {
                         getSharedPreferences("gm", MODE_PRIVATE).edit()
                             .putFloat("fontScale", v).commit()
                     },
-                    onSetCacheMb = { v ->
-                        cacheMb = v
-                        cache.limitMb = v
-                        refreshCacheStats()
-                    },
+                    onSetCacheMb = { v -> applyCacheLimit(v) },
                     onExportLogs = { Diag.export(this) },
                     onExportData = {
                         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
@@ -4006,15 +4007,49 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private data class CacheStats(
+        val pageBytes: Long,
+        val imageBytes: Long,
+        val historyBytes: Long,
+        val attachBytes: Long,
+        val pageCount: Int
+    ) {
+        val totalBytes: Long get() = pageBytes + imageBytes + historyBytes + attachBytes
+    }
+
+    private data class CacheTrimOutcome(
+        val stats: CacheStats,
+        val history: List<HistoryStore.Entry>? = null,
+        val attachments: List<AttachmentStore.Entry>? = null,
+        val imageFreed: Long = 0L,
+        val pageFreed: Long = 0L,
+        val historyFreed: Long = 0L,
+        val attachFreed: Long = 0L
+    ) {
+        val freedBytes: Long get() = imageFreed + pageFreed + historyFreed + attachFreed
+    }
+
+    private fun readCacheStats(): CacheStats = CacheStats(
+        pageBytes = cache.pageBytes(),
+        imageBytes = ImageStore.totalBytes(),
+        historyBytes = HistoryStore.bytes(this),
+        attachBytes = AttachmentStore.bytes(this),
+        pageCount = cache.count()
+    )
+
+    private fun applyCacheStats(stats: CacheStats) {
+        cachePageBytes = stats.pageBytes
+        cacheImageBytes = stats.imageBytes
+        cacheHistoryBytes = stats.historyBytes
+        cacheAttachBytes = stats.attachBytes
+        cacheCount = stats.pageCount
+        cacheBytes = stats.totalBytes
+    }
+
     /** 刷新存储空间分类统计；四个分类之和与 cacheBytes 保持一致。 */
     private fun updateCacheStats() {
         if (!::cache.isInitialized) return
-        cachePageBytes = cache.pageBytes()
-        cacheImageBytes = ImageStore.totalBytes()
-        cacheHistoryBytes = HistoryStore.bytes(this)
-        cacheAttachBytes = AttachmentStore.bytes(this)
-        cacheCount = cache.count()
-        cacheBytes = cachePageBytes + cacheImageBytes + cacheHistoryBytes + cacheAttachBytes
+        applyCacheStats(readCacheStats())
     }
 
     private fun applyPostStandard(on: Boolean) {
@@ -4049,33 +4084,126 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshCacheStats() {
         if (!::cache.isInitialized) return
+        if (cacheLimitBusy) return
         updateCacheStats()
-        if (cacheBytes > cacheMb.toLong() * 1024L * 1024L) enforceCacheBudget()
+        if (cacheBytes > cacheMb.toLong() * 1024L * 1024L) scheduleCacheBudgetTrim()
+    }
+
+    /** 设置存储上限：只持久化，真正的统计与裁剪放到后台，界面用原生加载弹窗等待。 */
+    private fun applyCacheLimit(v: Int) {
+        if (cacheLimitBusy || v == cacheMb) return
+        cacheMb = v
+        cache.limitMb = v
+        cacheLimitBusy = true
+        val limitMbValue = v
+        cacheMaintPool.execute {
+            val result = runCatching { enforceCacheBudgetNow(limitMbValue) }
+            runOnUiThread {
+                cacheLimitBusy = false
+                result.onSuccess { outcome ->
+                    applyCacheTrimOutcome(outcome)
+                    if (outcome.freedBytes > 0) toast("缓存已按新上限清理")
+                }.onFailure {
+                    Diag.log("cache", "limit apply failed: " + (it.message ?: it.javaClass.simpleName))
+                    updateCacheStats()
+                    toast("清理缓存失败，请重试")
+                }
+            }
+        }
+    }
+
+    /** 普通刷新发现超限时后台补一次裁剪，不弹 loading（启动/缓存写入后的静默维护）。 */
+    private fun scheduleCacheBudgetTrim() {
+        if (cacheAutoTrimQueued || cacheLimitBusy) return
+        cacheAutoTrimQueued = true
+        val limitMbValue = cacheMb
+        cacheMaintPool.execute {
+            val result = runCatching { enforceCacheBudgetNow(limitMbValue) }
+            runOnUiThread {
+                cacheAutoTrimQueued = false
+                result.onSuccess { outcome ->
+                    applyCacheTrimOutcome(outcome)
+                }.onFailure {
+                    Diag.log("cache", "auto trim failed: " + (it.message ?: it.javaClass.simpleName))
+                }
+            }
+        }
     }
 
     /**
-     * 缓存超限时先清帖子缓存（正文图、最旧的帖子页），附件留到最后：
-     * 帖子缓存压到「上限 − 附件占用」后如果仍然超标，才按最旧优先删附件。
+     * 缓存超限时的后台裁剪，严格按：图片缓存 > 帖子缓存 > 浏览记录 > 附件。
+     * 每一级只在上一级仍不够时才继续；同级按最旧优先，避免一降上限就把整个分类清空。
      */
-    private fun enforceCacheBudget() {
-        if (!::cache.isInitialized) return
-        val limit = cacheMb.toLong() * 1024L * 1024L
-        val attachBytes = AttachmentStore.bytes(this)
-        if (cacheBytes <= limit) return
-        cache.trimTo((limit - attachBytes).coerceAtLeast(0))
-        val over = cache.totalBytes() + HistoryStore.bytes(this) + AttachmentStore.bytes(this) - limit
-        if (over > 0) {
-            val left = AttachmentStore.trim(this, over)
-            val keys = attachments.filterNot { e -> left.any { it.id == e.id } }
-                .map { attachKey(it.tid, it.name) }.toSet()
-            if (left.size != attachments.size) {
+    private fun enforceCacheBudgetNow(limitMbValue: Int): CacheTrimOutcome {
+        val limit = limitMbValue.toLong() * 1024L * 1024L
+        if (!::cache.isInitialized) {
+            return CacheTrimOutcome(CacheStats(0L, 0L, 0L, 0L, 0))
+        }
+        var pageBytes = cache.pageBytes()
+        var imageBytes = ImageStore.totalBytes()
+        var historyBytes = HistoryStore.bytes(this)
+        var attachBytes = AttachmentStore.bytes(this)
+        fun total() = pageBytes + imageBytes + historyBytes + attachBytes
+        var imageFreed = 0L
+        var pageFreed = 0L
+        var historyFreed = 0L
+        var attachFreed = 0L
+        var historyOut: List<HistoryStore.Entry>? = null
+        var attachOut: List<AttachmentStore.Entry>? = null
+
+        // 1) 图片缓存
+        val imageOver = total() - limit
+        if (imageOver > 0) {
+            imageFreed = ImageStore.trimOldest(imageOver)
+            imageBytes = ImageStore.totalBytes()
+        }
+        // 2) 帖子缓存
+        val pageOver = total() - limit
+        if (pageOver > 0) {
+            pageFreed = cache.trimPagesOldest(pageOver)
+            pageBytes = cache.pageBytes()
+        }
+        // 3) 浏览记录
+        val historyOver = total() - limit
+        if (historyOver > 0) {
+            val before = HistoryStore.bytes(this)
+            historyOut = HistoryStore.trim(this, historyOver)
+            historyBytes = HistoryStore.bytes(this)
+            historyFreed = (before - historyBytes).coerceAtLeast(0L)
+        }
+        // 4) 附件
+        val attachOver = total() - limit
+        if (attachOver > 0) {
+            val before = AttachmentStore.bytes(this)
+            attachOut = AttachmentStore.trim(this, attachOver)
+            attachBytes = AttachmentStore.bytes(this)
+            attachFreed = (before - attachBytes).coerceAtLeast(0L)
+        }
+        val stats = CacheStats(pageBytes, imageBytes, historyBytes, attachBytes, cache.count())
+        if (imageFreed + pageFreed + historyFreed + attachFreed > 0) {
+            Diag.log(
+                "cache",
+                "trim priority=image>page>history>attach image=" + imageFreed +
+                    " page=" + pageFreed + " history=" + historyFreed +
+                    " attach=" + attachFreed + " totalLeft=" + stats.totalBytes +
+                    " limit=" + limit
+            )
+        }
+        return CacheTrimOutcome(stats, historyOut, attachOut, imageFreed, pageFreed, historyFreed, attachFreed)
+    }
+
+    private fun applyCacheTrimOutcome(outcome: CacheTrimOutcome) {
+        outcome.history?.let { history = it }
+        outcome.attachments?.let { left ->
+            val removed = attachments.filterNot { e -> left.any { it.id == e.id } }
+            if (removed.isNotEmpty()) {
+                val keys = removed.map { attachKey(it.tid, it.name) }.toSet()
                 attachments = left
                 attachTexts = attachTexts.filterKeys { it !in keys }
                 attachLoads = attachLoads.filterKeys { it !in keys }
-                Diag.log("cache", "trim attachments removed=" + (keys.size) + " over=" + over)
             }
         }
-        updateCacheStats()
+        applyCacheStats(outcome.stats)
     }
 
     fun openFromHistory(url: String, title: String) {
