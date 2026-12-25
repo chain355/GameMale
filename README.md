@@ -12,7 +12,7 @@
 - **豆包** — 功能代码编写。
 - **[@orz12](https://github.com/orz12)** — 导航与底层阅读体验重构：首页 tab pager、独立页面叠层、4.11.0 迁移 Navigation 3 与页面转场、5.0.0 页面层级与背景模糊调整，以及移动端列表分页、搜索/帖子原地翻页等改进。特别感谢。
 
-当前版本：`7.13.0`（versionCode 233；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
+当前版本：`7.13.1`（versionCode 234；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
 
 ## 它是什么
 
@@ -136,7 +136,7 @@ app/src/main/java/com/gamemale/client/
 
 ## 构建
 
-要求 JDK 17、Android SDK（`compileSdk`/`targetSdk` 37、platform `android-37.2`、build-tools 37.0.0）、Gradle 9.6、AGP 9.4.1、Kotlin 2.4.20。
+要求 JDK 17、Android SDK（`compileSdk`/`targetSdk` 37、platform `android-37.2`、build-tools 37.0.0）、Gradle 9.6、AGP 9.4.1、Kotlin 2.4.20。正式 Release 构建启用 R8 代码压缩 / 混淆与资源缩减（`isMinifyEnabled = true`、`isShrinkResources = true`，规则见 `app/proguard-rules.pro`）；正式交付统一走 GitHub Actions 打包，本地构建仅用于开发调试。
 
 ```bash
 # 1. 指向自己的 Android SDK
@@ -176,13 +176,17 @@ apksigner sign --ks "$KEYSTORE_PATH" --ks-key-alias "${KEY_ALIAS:-gamemale}" \
 
 ## 自动发布
 
-推送 `v<versionName>` 形式的 tag（例如 `v7.13.0`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再自动编译、签名并创建 GitHub Release，同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
+推送 `v<versionName>` 形式的 tag（例如 `v7.13.1`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再以 R8 压缩构建、签名并创建 GitHub Release，同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
 
 仓库需要在 **Settings → Secrets and variables → Actions → Repository secrets** 配置 `ANDROID_KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`。
 
 ## 更新日志
 
 只记录对使用有感知的改动，细节见提交记录。
+
+**7.13.1（vc234）**
+- Release 构建启用 R8 代码压缩、混淆与资源缩减（`isMinifyEnabled` + `isShrinkResources`），新增 `app/proguard-rules.pro` 保留 Navigation 3 序列化路由与 WebView JS 桥
+- 正式安装包统一由 GitHub Actions 构建、签名并发布；工作流额外上传 R8 mapping 便于排查堆栈
 
 **7.13.0（vc233）**
 - ✨ 楼中楼回复输入框直接复用回复悬浮按钮的输入栏组件、布局与模糊材质，顶部显示「回复 用户名」，替代旧版楼中楼弹窗
