@@ -152,6 +152,12 @@ apksigner sign --ks your.keystore --out Gamemale.apk aligned.apk
 - 内置取数依赖 Android WebView，非 Android 平台无法直接复用。
 - 当前开发环境无实机/模拟器，改动以编译、签名与静态检查为准，实机体验需安装验证。
 
+## 自动发布
+
+推送 `v<versionName>` 形式的 tag（例如 `v7.13.0`）会触发 GitHub Actions：自动编译、签名并创建 GitHub Release，同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
+
+仓库需要在 **Settings → Secrets and variables → Actions → Repository secrets** 配置 `ANDROID_KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`。
+
 ## 更新日志
 
 只记录对使用有感知的改动，细节见提交记录。
