@@ -5,6 +5,16 @@ import org.jsoup.nodes.Element
 
 const val SITE = "https://www.gamemale.com/"
 
+/** 请求地址优先走 HTTPS：页面里残留的 http 链接先升级，避免明文请求被系统拦截。 */
+fun preferHttps(url: String): String {
+    val trimmed = url.trim()
+    return if (trimmed.startsWith("http://", ignoreCase = true)) {
+        "https://" + trimmed.substring(7)
+    } else {
+        trimmed
+    }
+}
+
 /**
  * 底部导航直达版块：按发布时间倒序（不是最后回复）。
  * 列表地址仍带 mobile=yes，方便沿用原来的路由和快照键；直连取页时会改成
@@ -202,6 +212,8 @@ data class PostItem(
     val authorUid: String = "",
     val authorLevel: String = "",
     val floorThread: FloorThread? = null,
+    /** 楼层签名：图片签名或文字/HTML 签名，空列表表示该楼没有签名。 */
+    val signature: List<Block> = emptyList(),
 )
 
 /** 楼中楼一条评论。message 保留原文，blocks 用来画表情等行内内容。 */
@@ -655,7 +667,7 @@ object Site {
             val name = a.text().trim().replace(Regex("\\s+"), " ")
             if (name.isEmpty()) continue
             val href = a.absUrl("href").ifEmpty { SITE }
-            val icon = td.selectFirst("img")?.absUrl("src")
+            val icon = td.selectFirst("img")?.absUrl("src")?.let(::preferHttps)
             val desc = td.selectFirst("dl dd")?.text()?.trim()?.replace(Regex("\\s+"), " ")
                 ?.take(70) ?: ""
             out.add(ForumItem(name, href, icon, desc))
@@ -684,7 +696,7 @@ object Site {
             val a = li.selectFirst("a[href]") ?: continue
             val img = li.selectFirst("img[src], img[data-src]") ?: continue
             val src = listOf("src", "data-src").firstNotNullOfOrNull { key ->
-                img.absUrl(key).takeIf { it.startsWith("http") }
+                preferHttps(img.absUrl(key)).takeIf { it.startsWith("http") }
             } ?: continue
             val href = a.absUrl("href").ifBlank { a.attr("href") }
             if (href.isBlank()) continue
@@ -854,7 +866,7 @@ object Site {
         )
         val lastAuthor = cite?.selectFirst("a")?.text()?.trim().orEmpty()
         val icon = iconHost.selectFirst(".fl_icn_g img, img")?.absUrl("src")
-            ?.takeIf { it.startsWith("http") && !it.contains("collapsed_") && !it.contains("none.gif") }
+            ?.let(::preferHttps)?.takeIf { it.startsWith("http") && !it.contains("collapsed_") && !it.contains("none.gif") }
         val children = ArrayList<ExploreLink>()
         val seenChild = HashSet<String>()
         for (a in detail.select("a[href*=forum-]")) {
@@ -865,7 +877,7 @@ object Site {
             if (childName.isEmpty() || childName == name) continue
             val childIcon = a.selectFirst("img")?.let { img ->
                 listOf("src", "data-src").firstNotNullOfOrNull { key ->
-                    img.absUrl(key).takeIf {
+                    preferHttps(img.absUrl(key)).takeIf {
                         it.startsWith("http") && !it.contains("none.gif") && !it.contains("collapsed_")
                     }
                 }
@@ -944,7 +956,7 @@ object Site {
         val out = ArrayList<String>()
         for (img in tr.select("img")) {
             val u = listOf("data-src", "zoomfile", "file", "data-original", "src")
-                .map { img.absUrl(it) }
+                .map { preferHttps(img.absUrl(it)) }
                 .firstOrNull { it.startsWith("http") } ?: continue
             if (u.contains("static/image") || u.contains("none.gif") || u.contains("smiley")) continue
             if (u.contains("source/plugin")) continue
@@ -1104,7 +1116,7 @@ object Site {
                 ?.takeIf { it.isNotEmpty() }
             val avatar = li.selectFirst(".h_avatar img")?.let { img ->
                 listOf("src", "data-src").firstNotNullOfOrNull { key ->
-                    img.absUrl(key).takeIf { it.startsWith("http") }
+                    preferHttps(img.absUrl(key)).takeIf { it.startsWith("http") }
                 }
             }.orEmpty()
             val date = li.selectFirst(".threadListTit > p")?.text()
@@ -1200,7 +1212,7 @@ object Site {
                 ?: ""
             val floor = pi?.selectFirst("strong")?.text()?.trim() ?: ""
             val avatarEl = table.selectFirst("td.pls img[src*=avatar]") ?: authi?.selectFirst("img[src*=avatar]")
-            val avatar = avatarEl?.absUrl("src")?.takeIf { it.startsWith("http") }
+            val avatar = avatarEl?.absUrl("src")?.let(::preferHttps)?.takeIf { it.startsWith("http") }
             val content = plc.selectFirst("td.t_f") ?: plc.nextElementSibling()?.selectFirst("td.t_f")
             val blocks = ArrayList(if (content != null) PostHtml.collect(content) else emptyList())
 
@@ -1292,14 +1304,20 @@ object Site {
             }
             // 帖子末尾的“更多图片”在网页里是 display:none，靠 JS 展开，这里直接补进正文
             for (img in plc.select(".pattl img, .mbn.savephotop img")) {
-                val u = listOf("zoomfile", "file", "data-src", "src").map { img.absUrl(it) }
+                val u = listOf("zoomfile", "file", "data-src", "src").map { preferHttps(img.absUrl(it)) }
                     .firstOrNull { it.startsWith("http") && it.contains("img.gamemale.com") }
                     .orEmpty()
                 if (u.isEmpty()) continue
                 if (u in PostHtml.imageUrls(blocks)) continue
                 blocks.add(Block.Image(u))
             }
-            posts.add(PostItem(pid, author, avatar, time, floor, PostHtml.linkify(blocks), attachments, rating, posts.isEmpty(), links, authorUid, authorLevel, parseFloorThread(table, pid)))
+            posts.add(
+                PostItem(
+                    pid, author, avatar, time, floor, PostHtml.linkify(blocks), attachments, rating,
+                    posts.isEmpty(), links, authorUid, authorLevel, parseFloorThread(table, pid),
+                    parsePostSignature(table)
+                )
+            )
         }
 
         val lastEdit = doc.select("em").map { it.text() }.firstOrNull { it.contains("编辑") }
@@ -1391,7 +1409,7 @@ object Site {
             if (text.isEmpty() && input == null) continue
             val img = cell.selectFirst("img")
             fun imageUrl(attr: String): String? {
-                val u = img?.absUrl(attr).orEmpty()
+                val u = preferHttps(img?.absUrl(attr).orEmpty())
                 if (!u.startsWith("http") || u.contains("nophoto") || u.contains("/static/image/")) return null
                 return u
             }
@@ -1583,7 +1601,7 @@ object Site {
         if (!isLoggedIn(html)) return null
         val doc = Jsoup.parse(html, SITE)
         val img = doc.selectFirst("#wp_user .u-pic img") ?: doc.selectFirst("#um .u-pic img")
-        val direct = img?.absUrl("src")?.takeIf { it.startsWith("http") && !it.contains("uid=0") }
+        val direct = img?.absUrl("src")?.let(::preferHttps)?.takeIf { it.startsWith("http") && !it.contains("uid=0") }
         if (direct != null) return direct
         val uid = parseLoginUid(html) ?: return null
         return avatarUrl(uid)
@@ -1595,7 +1613,7 @@ object Site {
         val out = ArrayList<String>()
         for (img in doc.select("#postlist td.t_f img, #postlist .pattl .savephotop img")) {
             val u = listOf("zoomfile", "file", "data-src", "src")
-                .map { img.absUrl(it) }
+                .map { preferHttps(img.absUrl(it)) }
                 .firstOrNull { it.startsWith("http") && !it.contains("none.gif") }
                 ?: continue
             if (u.contains("static/image")) continue
@@ -1668,6 +1686,17 @@ object Site {
         return false to text.take(140).ifBlank { "楼中楼提交失败" }
     }
 
+    /** Discuz 把签名放在楼层底部的 div.sign，可能是图片、纯文字或带链接/颜色的 HTML。 */
+    private fun parsePostSignature(table: Element): List<Block> {
+        val sign = table.selectFirst("td.plm div.sign") ?: table.selectFirst("div.sign") ?: return emptyList()
+        val blocks = PostHtml.collect(sign)
+        if (blocks.isEmpty()) return emptyList()
+        if (blocks.all { it is Block.Text && it.text.isBlank() } && PostHtml.imageUrls(blocks).isEmpty()) {
+            return emptyList()
+        }
+        return PostHtml.linkify(blocks)
+    }
+
     private fun parseFloorThread(table: Element, pid: String): FloorThread? {
         if (pid.isBlank()) return null
         val box = table.selectFirst("#dxksst_floor_$pid")
@@ -1685,7 +1714,7 @@ object Site {
             val author = link?.selectFirst("font")?.text()?.trim()
                 ?: li.selectFirst("img.dxksst_avatar")?.attr("alt")?.trim()
                 ?: "用户"
-            val avatar = li.selectFirst("img.dxksst_avatar")?.absUrl("src").orEmpty()
+            val avatar = li.selectFirst("img.dxksst_avatar")?.absUrl("src")?.let(::preferHttps).orEmpty()
             val messageEm = li.children().firstOrNull { it.tagName().equals("em", true) }
             val rawHtml = messageEm?.html().orEmpty().replace(Regex("^\\s*:\\s*"), "")
             val message = messageEm?.text()?.trim()?.removePrefix(":")?.trim().orEmpty()
@@ -1873,7 +1902,7 @@ object Site {
             ?: doc.selectFirst("#profile .hm h2")?.text()?.trim()?.takeIf { it.isNotEmpty() }
             ?: "用户 $uid"
         val avatar = doc.selectFirst("#profile .hm img")?.absUrl("src")
-            ?.takeIf { it.startsWith("http") }
+            ?.let(::preferHttps)?.takeIf { it.startsWith("http") }
             ?: Site.avatarUrl(uid)
         val title = doc.selectFirst("#spacename")?.text()?.trim()?.removeSuffix("...")?.trim().orEmpty()
         val bio = doc.selectFirst("#spacedescription")?.text()?.trim().orEmpty()
@@ -1948,7 +1977,7 @@ object Site {
             if (title.isEmpty()) continue
             val summary = dl.selectFirst("dd.cl")?.text()?.trim().orEmpty()
             val thumb = dl.selectFirst("dd.cl img")?.let { img ->
-                listOf("data-src", "src").map { img.absUrl(it) }
+                listOf("data-src", "src").map { preferHttps(img.absUrl(it)) }
                     .firstOrNull { it.startsWith("http") }
             }.orEmpty()
             val date = dl.selectFirst("dd span.xg1")?.text()?.trim()
@@ -1975,7 +2004,7 @@ object Site {
             val title = a.text().trim().ifEmpty { li.selectFirst("img")?.attr("alt")?.trim().orEmpty() }
             if (title.isEmpty()) continue
             val cover = li.selectFirst("img")?.let { img ->
-                listOf("data-src", "src").map { img.absUrl(it) }
+                listOf("data-src", "src").map { preferHttps(img.absUrl(it)) }
                     .firstOrNull { it.startsWith("http") && !it.contains("nopublish") }
             }.orEmpty()
             val count = Regex("\\((\\d+)\\)").find(li.selectFirst("p.ptn")?.text().orEmpty())?.groupValues?.get(1).orEmpty()
@@ -1988,7 +2017,7 @@ object Site {
         val doc = Jsoup.parse(html, SITE)
         val photos = ArrayList<String>()
         for (img in doc.select("#ct ul.ptw li img, #ct ul.ptw img")) {
-            val u = listOf("data-src", "src").map { img.absUrl(it) }
+            val u = listOf("data-src", "src").map { preferHttps(img.absUrl(it)) }
                 .firstOrNull { it.startsWith("http") } ?: continue
             val full = u.removeSuffix(".thumb.jpg")
             if (full !in photos) photos.add(full)
@@ -2020,7 +2049,7 @@ object Site {
         val authorUid = Regex("space-uid-(\\d+)").find(authorHref)?.groupValues?.get(1)
             ?: Regex("[?&]uid=(\\d+)").find(url)?.groupValues?.get(1).orEmpty()
         val avatar = doc.selectFirst("#pcd .hm img, .sd .hm img, .hm img")?.let { img ->
-            listOf("data-src", "src").map { img.absUrl(it) }
+            listOf("data-src", "src").map { preferHttps(img.absUrl(it)) }
                 .firstOrNull { it.startsWith("http") }.orEmpty()
         }.orEmpty().ifBlank { if (authorUid.isNotBlank()) avatarUrl(authorUid) else "" }
         val content = doc.selectFirst("#blog_article")
@@ -2041,7 +2070,7 @@ object Site {
             val href = nameEl?.absUrl("href").orEmpty()
             val commentUid = Regex("space-uid-(\\d+)").find(href)?.groupValues?.get(1).orEmpty()
             val commentAvatar = dl.selectFirst("dd.m img, dd.avt img")?.let { img ->
-                listOf("data-src", "src").map { img.absUrl(it) }
+                listOf("data-src", "src").map { preferHttps(img.absUrl(it)) }
                     .firstOrNull { it.startsWith("http") }.orEmpty()
             }.orEmpty().ifBlank { if (commentUid.isNotBlank()) avatarUrl(commentUid) else "" }
             val commentTime = dl.selectFirst("dt span.xg1")?.text()?.trim().orEmpty()

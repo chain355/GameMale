@@ -81,7 +81,7 @@ internal object PostHtml {
             val start = m.range.first
             val end = start + raw.length
             if (b.marks.any { it.url.isNotEmpty() && it.start < end && start < it.end }) continue
-            val href = if (raw.startsWith("http")) raw else "https://$raw"
+            val href = preferHttps(if (raw.startsWith("http")) raw else "https://$raw")
             extra.add(TextMark(start, end, url = href, underline = true))
         }
         return if (extra.isEmpty()) b else b.copy(marks = b.marks + extra)
@@ -498,7 +498,7 @@ internal object PostHtml {
 
     private fun imageUrl(node: Element): String =
         listOf("zoomfile", "file", "data-src", "src")
-            .map { node.absUrl(it) }
+            .map { preferHttps(node.absUrl(it)) }
             .firstOrNull { it.startsWith("http") && !it.contains("none.gif") }
             .orEmpty()
 

@@ -214,6 +214,45 @@ class SiteParseTest {
     }
 
     @Test
+    fun threadPostSignaturesParseImageAndHtml() {
+        val page = Site.parseThread(load("thread.html"))
+        val imageSign = page.posts.first { post ->
+            post.signature.any { it is Block.Image && it.url.contains("220921kb0pbnqbh10s1pl3.jpg") }
+        }
+        assertTrue(imageSign.signature.any { it is Block.Image })
+        val textSign = page.posts.first { PostHtml.containsText(it.signature, "新年福卡和周年活动至今中奖0次") }
+        assertTrue(textSign.signature.any { it is Block.Text })
+        val mixed = page.posts.first { PostHtml.containsText(it.signature, "我如此软弱") }
+        assertTrue(mixed.signature.any { it is Block.Image && it.url.contains("142230bfrrofpa0rrzzign.jpg") })
+        val htmlSign = page.posts.first { PostHtml.containsText(it.signature, "个人资源缩略图索引") }
+        assertTrue(htmlSign.signature.any { block ->
+            block is Block.Text && block.marks.any { it.url.contains("ctid=357") }
+        } || htmlSign.signature.any { it is Block.Link && it.url.contains("ctid=357") })
+        assertTrue(page.posts.any { it.signature.isEmpty() })
+    }
+
+    @Test
+    fun preferHttpsRewritesHttpImageUrls() {
+        assertEquals("https://img.gamemale.com/a.png", preferHttps("http://img.gamemale.com/a.png"))
+        assertEquals("https://www.gamemale.com/", preferHttps("https://www.gamemale.com/"))
+        val html = """
+            <div id="postlist">
+            <table class="plhin" id="pid1">
+            <tr><td class="plc">
+            <div class="pi"><strong>1楼</strong><div class="authi"><a class="xi2" href="space-uid-1.html">楼主</a></div></div>
+            <table><tr><td class="t_f" id="postmessage_1">正文</td></tr></table>
+            </td></tr>
+            <tr><td class="plc plm">
+            <div class="sign"><img class="zoom" src="http://img.gamemale.com/album/demo.png" /></div>
+            </td></tr>
+            </table>
+            </div>
+        """.trimIndent()
+        val sign = Site.parseThread(html).posts.single().signature.filterIsInstance<Block.Image>().single()
+        assertEquals("https://img.gamemale.com/album/demo.png", sign.url)
+    }
+
+    @Test
     fun floorCommentsParseFromReplyHtml() {
         val html = """
             <div id="postlist">

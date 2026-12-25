@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -182,6 +183,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
@@ -3354,7 +3356,9 @@ fun AppUi(
         if (imageUrl != null) {
             val allImages = remember(threadPage, imageGroup) {
                 if (imageGroup.isNotEmpty()) imageGroup.distinct()
-                else threadPage?.posts?.flatMap { p -> collectImageUrls(p.blocks) }?.distinct().orEmpty()
+                else threadPage?.posts?.flatMap { p ->
+                    collectImageUrls(p.blocks) + collectImageUrls(p.signature)
+                }?.distinct().orEmpty()
             }
             ImageDialog(allImages, imageUrl, onCloseImage) { url -> ImageActionUi.open(url) }
         }
@@ -5886,7 +5890,10 @@ private fun HistoryView(
                 // 预览图优先用本地字节（ImageStore），没有本地文件才退回地址，由 Coil 读它自己的磁盘缓存
                 val rawThumbs = remember(e.tid, thumbRev) { ThumbStore.get(e.tid.toString()).take(3) }
                 val thumbs = remember(e.tid, thumbRev) {
-                    rawThumbs.map { url -> ImageStore.local(url) ?: url }
+                    rawThumbs.map { url ->
+                        val https = preferHttps(url)
+                        ImageStore.local(https) ?: ImageStore.local(url) ?: https
+                    }
                 }
                 LaunchedEffect(e.tid, rawThumbs.isEmpty()) {
                     if (rawThumbs.isEmpty()) {
@@ -8242,7 +8249,7 @@ private fun PollFitImage(url: String, maxHeight: androidx.compose.ui.unit.Dp, on
         val h = if (capped) maxHeight else natural
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             AsyncImage(
-                model = ImageStore.local(url) ?: url,
+                model = ImageStore.local(preferHttps(url)) ?: ImageStore.local(url) ?: preferHttps(url),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 onSuccess = { st ->
@@ -8735,6 +8742,9 @@ private fun ThreadView(
                             onOpenProfile = onOpenProfile,
                             onReply = { c -> openFloorComposer(floor.pid, c.uid, c.author) }
                         )
+                    }
+                    if (post.signature.isNotEmpty()) {
+                        PostSignature(post.signature, onImage, onExternal, standard = postStandard)
                     }
                 }
             }
@@ -9692,6 +9702,56 @@ private fun SpoilerBox(spoiler: Block.Spoiler, onImage: (String) -> Unit, onExte
 
 private fun collectImageUrls(blocks: List<Block>): List<String> = PostHtml.imageUrls(blocks)
 
+/** 楼层签名：按手机站样式做成虚线框，标题压在顶边上，避免和正文混在一起。 */
+@Composable
+private fun PostSignature(
+    blocks: List<Block>,
+    onImage: (String) -> Unit,
+    onExternal: (String) -> Unit,
+    standard: Boolean,
+) {
+    val colors = CouiTheme.colorScheme
+    val border = colors.onSurface.copy(alpha = 0.22f)
+    Spacer(Modifier.height(14.dp))
+    Box(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(top = 7.dp)
+                .drawBehind {
+                    val stroke = 1.dp.toPx()
+                    val inset = stroke / 2f
+                    drawRoundRect(
+                        color = border,
+                        topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                        size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                        style = Stroke(
+                            width = stroke,
+                            pathEffect = PathEffect.dashPathEffect(
+                                floatArrayOf(5.dp.toPx(), 3.5.dp.toPx()),
+                                0f
+                            )
+                        )
+                    )
+                }
+                .padding(start = 10.dp, end = 10.dp, top = 12.dp, bottom = 10.dp)
+        ) {
+            PostBlocks(blocks, onImage, onExternal, compact = true, standard = standard)
+        }
+        Txt(
+            "签名",
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 12.dp)
+                .background(colors.container)
+                .padding(horizontal = 4.dp),
+            size = 10.sp,
+            color = colors.onSurfaceVariant
+        )
+    }
+}
+
 @Composable
 private fun PostBlocks(
     blocks: List<Block>,
@@ -10329,7 +10389,7 @@ private fun ZoomableImage(
         contentAlignment = Alignment.Center
     ) {
         SubcomposeAsyncImage(
-            model = ImageStore.local(url) ?: url,
+            model = ImageStore.local(preferHttps(url)) ?: ImageStore.local(url) ?: preferHttps(url),
             contentDescription = null,
             contentScale = ContentScale.Fit,
             onSuccess = { st2 ->
@@ -10524,9 +10584,10 @@ private fun NetImage(
     var retrying by remember(url) { mutableStateOf(false) }
     // 第 0 次正常走缓存；点击失败图后换一个禁用缓存的请求，保证真的重新联网取图
     val model = remember(url, attempt) {
-        if (attempt == 0) url
+        val data = if (url is String) preferHttps(url) else url
+        if (attempt == 0) data
         else coil.request.ImageRequest.Builder(ctx)
-            .data(url)
+            .data(data)
             .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
             .diskCachePolicy(coil.request.CachePolicy.DISABLED)
             .build()
@@ -10599,7 +10660,7 @@ private fun NetImage(
                     IconRefresh()
                     Spacer(Modifier.height(6.dp))
                     Txt(
-                        "图片加载失败，点一下重试",
+                        "图片加载失败，点击重试",
                         size = 12.sp, color = colors.onSurfaceVariant,
                         maxLines = 2, align = TextAlign.Center
                     )

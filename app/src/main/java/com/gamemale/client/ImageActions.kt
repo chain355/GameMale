@@ -79,6 +79,7 @@ internal object ImageActions {
     }
 
     private fun ensureLocal(ctx: Context, url: String): File {
+        val url = preferHttps(url)
         ImageStore.local(url)?.let { return it }
         val localPath = when {
             url.startsWith("file://") -> Uri.parse(url).path

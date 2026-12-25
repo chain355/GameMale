@@ -3742,17 +3742,18 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val name = Integer.toHexString(url.hashCode()) + ".img"
                 val dir = java.io.File(filesDir, "images").apply { mkdirs() }
-                val f = ImageStore.local(url) ?: java.io.File(dir, name)
+                val https = preferHttps(url)
+                val f = ImageStore.local(https) ?: ImageStore.local(url) ?: java.io.File(dir, name)
                 if (!f.exists()) {
-                    val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                    val conn = java.net.URL(https).openConnection() as java.net.HttpURLConnection
                     conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
                     conn.setRequestProperty("Referer", "https://www.gamemale.com/")
-                    android.webkit.CookieManager.getInstance().getCookie(url)
+                    android.webkit.CookieManager.getInstance().getCookie(https)
                         ?.let { conn.setRequestProperty("Cookie", it) }
                     conn.connectTimeout = 15000
                     conn.readTimeout = 20000
                     conn.inputStream.use { input -> f.outputStream().use { out -> input.copyTo(out) } }
-                    ImageStore.save(url, f.readBytes())
+                    ImageStore.save(https, f.readBytes())
                 }
                 // 确保文件位于已声明的 root 内（filesDir/images）
                 if (!f.absolutePath.contains("/files/images/")) {
@@ -3782,8 +3783,8 @@ class MainActivity : ComponentActivity() {
     /** 把帖子正文（含末尾附图）的图片存成本地文件，之后展示和相册都用本地图 */
     private fun prefetchThreadImages(page: ThreadPage) {
         val urls = page.posts.flatMap { p ->
-            PostHtml.imageUrls(p.blocks)
-        }.distinct().filter { !ImageStore.hasUrl(it) }
+            PostHtml.imageUrls(p.blocks) + PostHtml.imageUrls(p.signature)
+        }.map(::preferHttps).distinct().filter { !ImageStore.hasUrl(it) }
         if (urls.isEmpty()) return
         Thread {
             for (u in urls) {
@@ -7353,7 +7354,7 @@ class MainActivity : ComponentActivity() {
 
     /** 带登录 Cookie 的 GET，供附件购买、回复核对等不占用隐藏 WebView 的请求 */
     private fun httpGet(url: String, tag: String = "http"): String {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(preferHttps(url)).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
             connectTimeout = 20000
@@ -7413,7 +7414,7 @@ class MainActivity : ComponentActivity() {
                     java.net.URLEncoder.encode(k, "UTF-8") + "=" +
                         java.net.URLEncoder.encode(v, "UTF-8")
                 }
-                val conn = (URL(pay.action).openConnection() as HttpURLConnection).apply {
+                val conn = (URL(preferHttps(pay.action)).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
                     instanceFollowRedirects = false
@@ -7587,7 +7588,7 @@ class MainActivity : ComponentActivity() {
                 val dir = AttachmentStore.dirFor(this, tid)
                 val tmp = File(dir, "$safe.part")
                 val out = File(dir, safe)
-                var current = URL(url)
+                var current = URL(preferHttps(url))
                 var finished = false
                 var hops = 0
                 while (!finished && hops < 6) {

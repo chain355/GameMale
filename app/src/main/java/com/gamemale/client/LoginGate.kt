@@ -236,7 +236,7 @@ object LoginGate {
     fun loadImage(url: String, ua: String, cb: (ByteArray?) -> Unit) {
         pool.execute {
             val bytes = runCatching {
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                val conn = (URL(preferHttps(url)).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = true
                     connectTimeout = 15_000
                     readTimeout = 15_000

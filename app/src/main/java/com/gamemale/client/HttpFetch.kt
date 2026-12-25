@@ -22,8 +22,9 @@ internal fun mergeDesktopCookie(raw: String?): String {
  * 所以任何 mobile 取值都统一改成 mobile=no，避免列表页被误判成不完整页面。
  */
 internal fun desktopFetchUrl(url: String): String {
-    if (!url.contains("gamemale.com")) return url
-    val normalized = Regex("([?&])mobile=[^&#]*").replace(url) { m -> m.groupValues[1] + "mobile=no" }
+    val https = preferHttps(url)
+    if (!https.contains("gamemale.com")) return https
+    val normalized = Regex("([?&])mobile=[^&#]*").replace(https) { m -> m.groupValues[1] + "mobile=no" }
     if (normalized.contains("mobile=")) return normalized
     val sep = if (normalized.contains("?")) "&" else "?"
     return normalized + sep + "mobile=no"
@@ -84,7 +85,9 @@ object HttpFetch {
     ) {
         pool.execute {
             val started = System.currentTimeMillis()
-            val result = runCatching { execute(method, url, body, referer, fresh, keepErrorBody) }
+            val httpsUrl = preferHttps(url)
+            val httpsReferer = preferHttps(referer)
+            val result = runCatching { execute(method, httpsUrl, body, httpsReferer, fresh, keepErrorBody) }
             val ms = System.currentTimeMillis() - started
             result.onSuccess { (code, text, hops) ->
                 Diag.log(
@@ -130,7 +133,7 @@ object HttpFetch {
             text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             val follow = currentMethod == "GET" && code in 300..399 && !loc.isNullOrBlank() && hop < 5
             if (!follow) break
-            current = runCatching { URL(URL(current), loc).toString() }.getOrDefault(loc)
+            current = preferHttps(runCatching { URL(URL(current), loc).toString() }.getOrDefault(loc))
             currentMethod = "GET"
             currentBody = null
         }
@@ -147,7 +150,7 @@ object HttpFetch {
         referer: String,
         fresh: Boolean = false
     ): HttpURLConnection {
-        return (URL(url).openConnection() as HttpURLConnection).apply {
+        return (URL(preferHttps(url)).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             instanceFollowRedirects = false
             connectTimeout = 20_000

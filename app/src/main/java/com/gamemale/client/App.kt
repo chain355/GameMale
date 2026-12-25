@@ -4,6 +4,7 @@ import android.app.Application
 import android.webkit.CookieManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.decode.ImageDecoderDecoder
 import okhttp3.OkHttpClient
 import com.itos.coui.material3.CouiMaterial3Style
 import com.itos.coui.theme.Coui
@@ -27,14 +28,20 @@ class App : Application(), ImageLoaderFactory {
      * 否则头像、正文配图全部 403。
      */
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .components {
+            // GIF / 动态 WebP 走系统 ImageDecoder，正文、签名、表情和大图查看器共用这一套加载器。
+            add(ImageDecoderDecoder.Factory())
+        }
         .okHttpClient {
             OkHttpClient.Builder()
                 .addInterceptor { chain ->
                     val original = chain.request()
+                    val https = preferHttps(original.url.toString())
                     val b = original.newBuilder()
+                        .url(https)
                         .header("Referer", "https://www.gamemale.com/")
                         .header("User-Agent", android.webkit.WebSettings.getDefaultUserAgent(this@App))
-                    val cookie = CookieManager.getInstance().getCookie(original.url.toString())
+                    val cookie = CookieManager.getInstance().getCookie(https)
                     if (!cookie.isNullOrEmpty()) b.header("Cookie", cookie)
                     chain.proceed(b.build())
                 }
