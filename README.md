@@ -12,7 +12,7 @@
 - **豆包** — 功能代码编写。
 - **[@orz12](https://github.com/orz12)** — 导航与底层阅读体验重构：首页 tab pager、独立页面叠层、4.11.0 迁移 Navigation 3 与页面转场、5.0.0 页面层级与背景模糊调整，以及移动端列表分页、搜索/帖子原地翻页等改进。特别感谢。
 
-当前版本：`7.13.2`（versionCode 235；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
+当前版本：`7.14.0`（versionCode 236；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
 
 ## 它是什么
 
@@ -176,13 +176,18 @@ apksigner sign --ks "$KEYSTORE_PATH" --ks-key-alias "${KEY_ALIAS:-gamemale}" \
 
 ## 自动发布
 
-推送 `v<versionName>` 形式的 tag（例如 `v7.13.2`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再以 R8 压缩构建、签名并创建 GitHub Release，同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
+推送 `v<versionName>` 形式的 tag（例如 `v7.14.0`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再以 R8 压缩构建、签名并创建 GitHub Release，同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
 
 仓库需要在 **Settings → Secrets and variables → Actions → Repository secrets** 配置 `ANDROID_KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`。
 
 ## 更新日志
 
 只记录对使用有感知的改动，细节见提交记录。
+
+**7.14.0（vc236）**
+- ✨ 帖子楼层用独立虚线签名框显示用户签名，支持图片签名与文字/HTML 签名
+- GIF 动图会播放，不再只显示第一帧
+- 页面和图片请求优先走 HTTPS，帖内残留的 http 图片地址会先升级再加载
 
 **7.13.2（vc235）**
 - 修复调整存储上限时在主线程同步清理缓存导致的短暂卡顿/无响应：改为后台清理，等待期间显示 COUI 原生加载弹窗动画
