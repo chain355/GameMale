@@ -1672,6 +1672,25 @@ object Site {
         return ajaxRequest && ajaxNotice(html) != null
     }
 
+    /**
+     * 隐藏 WebView 当前地址能不能拿来做页内表单提交。
+     * 打开帖子已改走直连 HTTP，WebView 经常还停在上一次回帖、投票或评分的
+     * inajax 回包页。那种 XML 查看页上 form.submit() 常常不跳转，会空等到超时。
+     * 返回 null 表示可以页内提交，否则给出不能提交的原因。
+     */
+    fun pageSubmitBlockReason(url: String?): String? {
+        if (url.isNullOrBlank() || url == "about:blank") return "空白页"
+        val lower = url.lowercase()
+        if (lower.startsWith("file:") || lower.startsWith("data:")) return "本地页"
+        if (!lower.contains("gamemale.com")) return "非站点页"
+        if (lower.contains("inajax=1") || lower.contains("inajax=yes")) return "ajax回包页"
+        if (lower.contains("action=votepoll") || lower.contains("pollsubmit=")) return "投票回包页"
+        if (lower.contains("replysubmit=yes")) return "回复回包页"
+        if (lower.contains("ratesubmit=yes")) return "评分回包页"
+        if (lower.contains("editsubmit=yes")) return "编辑回包页"
+        return null
+    }
+
     /** 页面里任意表单的 formhash，回复兜底用 */
     /** 楼中楼插件按字符权重计长：ASCII 算 1，其余算 3，至少 8。 */
     fun floorMessageWeight(text: String): Int {

@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.14.1",
+            fixes = listOf(
+                "回帖第二步经常空等约 30 秒再改用另一种方式提交：回复改为优先直接 POST；失败后只有当前页能页内提交才换方式，否则再 POST 一次"
+            )
+        ),
+        Release(
             "7.14.0",
             features = listOf(
                 "帖子楼层用独立区域显示用户签名，支持图片签名与文字/HTML 签名"

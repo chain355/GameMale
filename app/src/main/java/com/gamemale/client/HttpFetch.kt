@@ -37,8 +37,9 @@ internal fun desktopFetchUrl(url: String): String {
  * 表态这类接口，都走这里。登录 Cookie 每次请求现从 CookieManager 取，
  * 站点回写的 Set-Cookie 同步回 CookieManager，和 WebView 保持同一份会话。
  *
- * 登录页、Cloudflare 验证页，以及回复/评分/投票这类要靠页内表单的提交，
- * 仍留给 WebView。直连若拿到验证页，由调用方回退到隐藏 WebView。
+ * 登录页、Cloudflare 验证页，以及回复/评分/投票这类提交，
+ * 仍留给 WebView。回复、评分、编辑优先直接 POST；失败后仅在当前页能页内提交时才换方式。
+ * 直连若拿到验证页，由调用方回退到隐藏 WebView。
  *
  * 预取、日常任务走单线程队列；打开页面走另一条短队列，避免被预览图预取堵住。
  * 回调统一切回主线程。

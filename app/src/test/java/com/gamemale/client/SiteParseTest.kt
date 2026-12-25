@@ -522,6 +522,36 @@ class SiteParseTest {
     }
 
     @Test
+    fun pageSubmitBlocksAjaxResultPages() {
+        assertEquals(
+            "ajax回包页",
+            Site.pageSubmitBlockReason(
+                "https://www.gamemale.com/forum.php?mod=post&action=reply&fid=128&tid=105134&replysubmit=yes&inajax=1"
+            )
+        )
+        assertEquals(
+            "投票回包页",
+            Site.pageSubmitBlockReason(
+                "https://www.gamemale.com/forum.php?mod=misc&action=votepoll&fid=60&tid=153955&pollsubmit=yes"
+            )
+        )
+        assertEquals("空白页", Site.pageSubmitBlockReason(null))
+        assertEquals("空白页", Site.pageSubmitBlockReason("about:blank"))
+        assertEquals("非站点页", Site.pageSubmitBlockReason("https://example.com/"))
+        assertNull(Site.pageSubmitBlockReason("https://www.gamemale.com/thread-105134-12-1.html?mobile=no"))
+        assertNull(
+            Site.pageSubmitBlockReason(
+                "https://www.gamemale.com/forum.php?mod=forumdisplay&fid=150&mobile=no"
+            )
+        )
+        assertNull(
+            Site.pageSubmitBlockReason(
+                "https://www.gamemale.com/forum.php?mod=post&action=reply&fid=128&tid=105134"
+            )
+        )
+    }
+
+    @Test
     fun pollBeforeVoteIsSingleChoiceWithoutResults() {
         val html = """
             <div id="postlist"><table class="plhin" id="pid1"><tr><td class="plc">

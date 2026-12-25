@@ -361,12 +361,15 @@ class Fetcher(private val ctx: Context) {
         }
     }
 
+    /** 当前隐藏页能不能做页内表单提交。只看地址，文档类型要等真正提交时再探一次。 */
+    fun canSubmitOnPage(): Boolean = Site.pageSubmitBlockReason(web.url) == null
+
     /** 在已加载的同源页面上用 JS 建表单提交（带 referer 和真实会话，比 postUrl 更接近浏览器行为） */
     fun submitOnPage(url: String, body: String, cb: (Result<String>) -> Unit) {
-        val cur = web.url
-        if (cur == null || !cur.contains("gamemale.com")) {
-            Diag.log("fetch", "页内提交不可用，改走直接POST")
-            post(url, body, cb)
+        val reason = Site.pageSubmitBlockReason(web.url)
+        if (reason != null) {
+            Diag.log("fetch", "页内提交不可用（" + reason + "） web=" + web.url)
+            cb(Result.failure(IllegalStateException("页内提交不可用：" + reason)))
             return
         }
         enqueue { doSubmitOnPage(url, body, cb) }
@@ -379,6 +382,28 @@ class Fetcher(private val ctx: Context) {
         attempt = 0
         val g = newGen()
         armTimeout(g, "submitOnPage")
+        val startedOn = web.url
+        Diag.log("fetch", "页内提交 当前页=" + startedOn)
+        web.evaluateJavascript(PAGE_SUBMIT_PROBE) { raw ->
+            if (done || g != gen) return@evaluateJavascript
+            val state = jsString(raw).ifBlank { "error" }
+            if (state != "ok") {
+                Diag.log("fetch", "页内提交页面不可用 state=" + state)
+                finish(Result.failure(IllegalStateException("页内提交不可用：" + state)))
+                return@evaluateJavascript
+            }
+            web.evaluateJavascript(pageSubmitScript(url, body), null)
+            main.postDelayed({
+                if (done || g != gen) return@postDelayed
+                if (web.url == startedOn) {
+                    Diag.log("fetch", "页内提交没有离开原页 web=" + web.url)
+                    finish(Result.failure(IllegalStateException("页内提交没有离开原页")))
+                }
+            }, 5_000)
+        }
+    }
+
+    private fun pageSubmitScript(url: String, body: String): String {
         val pairs = body.split("&").mapNotNull { kv ->
             val i = kv.indexOf('=')
             if (i < 0) null else URLDecoder.decode(kv.substring(0, i), "UTF-8") to
@@ -395,8 +420,21 @@ class Fetcher(private val ctx: Context) {
             sb.append("f.appendChild(i);")
         }
         sb.append("document.body.appendChild(f);f.submit();})()")
-        web.evaluateJavascript(sb.toString(), null)
+        return sb.toString()
     }
+
+    /** 普通 HTML 页才允许页内插表单。XML 查看页、验证页没有可跳转的文档。 */
+    private val PAGE_SUBMIT_PROBE =
+        "(function(){try{" +
+            "if(!document.body)return 'nobody';" +
+            "if(document.getElementById('xml-viewer-style'))return 'xml';" +
+            "var ct=(document.contentType||'').toLowerCase();" +
+            "if(ct.indexOf('xml')>=0)return 'xml';" +
+            "var title=document.title||'';" +
+            "if(title.indexOf('请稍候')>=0)return 'challenge';" +
+            "if(document.getElementById('turnstile')||document.querySelector('.verify-card'))return 'challenge';" +
+            "return 'ok';" +
+            "}catch(e){return 'error';}})()"
 
     private fun jsStr(v: String): String {
         val q = StringBuilder("\"")

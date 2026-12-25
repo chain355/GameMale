@@ -2072,7 +2072,7 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 只读页面走直连 HTTP。验证页、登录失效后的挑战页再回退隐藏 WebView。
-     * 回复/评分/投票提交仍走页内表单，不经过这里。
+     * 回复/评分/投票提交仍走隐藏 WebView，不经过这里。
      */
     private fun fetchPage(url: String, fresh: Boolean = false, cb: (Result<String>) -> Unit) {
         HttpFetch.getPage(url, fresh) { r ->
@@ -6496,8 +6496,12 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 第一次提交没有及时回来时，单独开一步再送一次，不和上一次等待混在一起。 */
-    private fun noteSubmitRetry(id: String, gen: Int) {
-        Diag.log("reply", "第一次提交没有及时回来，准备换方式再送一次")
+    private fun noteSubmitRetry(id: String, gen: Int, switched: Boolean) {
+        Diag.log(
+            "reply",
+            if (switched) "第一次提交没有及时回来，准备换方式再送一次"
+            else "第一次提交没有及时回来，准备再 POST 一次"
+        )
         patchTask(id, gen) { task ->
             val steps = task.flow.steps.toMutableList()
             val running = steps.indexOfFirst { it.mark == StepMark.Running }
@@ -6506,7 +6510,11 @@ class MainActivity : ComponentActivity() {
             }
             steps.add(
                 (running + 1).coerceAtLeast(0),
-                FlowStep("再提交一次", StepMark.Running, "改用另一种方式送到站点")
+                FlowStep(
+                    "再提交一次",
+                    StepMark.Running,
+                    if (switched) "改用另一种方式送到站点" else "再直接送到站点一次"
+                )
             )
             task.withFlow(task.flow.copy(steps = steps))
         }
@@ -6642,7 +6650,7 @@ class MainActivity : ComponentActivity() {
             form,
             pageFirst = false,
             dumpKind = "edit",
-            onFallback = { },
+            onFallback = { _ -> },
             onXml = { ok, detail ->
                 if (task(id)?.gen != gen) return@submit
                 if (ok) {
@@ -6801,9 +6809,9 @@ class MainActivity : ComponentActivity() {
             form.set("posttime", (System.currentTimeMillis() / 1000).toString())
             submit(
                 form,
-                pageFirst = true,
+                pageFirst = false,
                 dumpKind = "reply",
-                onFallback = { noteSubmitRetry(id, gen) },
+                onFallback = { switched -> noteSubmitRetry(id, gen, switched) },
                 onXml = { ok, detail -> continueReply(id, gen, ok, detail) },
                 onFailed = { replyNotSent(id, gen, it) }
             )
@@ -7156,7 +7164,7 @@ class MainActivity : ComponentActivity() {
             form,
             pageFirst = false,
             dumpKind = "rate",
-            onFallback = {
+            onFallback = { _ ->
                 patchTask(id, gen) { it.withFlow(it.flow.runningDetail("站点没有及时响应，正在再试一次")) }
             },
             onXml = { ok, detail ->
@@ -7204,14 +7212,16 @@ class MainActivity : ComponentActivity() {
 
     /**
      * 把表单交给隐藏 WebView。
-     * 回复先在当前页里提交，失败再改用直接 POST；评分相反。
+     * 回复、评分、编辑都先直接 POST。
+     * POST 失败后：当前页能页内提交就换页内提交；否则再 POST 一次。
+     * 页内提交自己不会改回 POST，避免失败后又绕回同一种方式。
      * 第一次没送出去时，由调用方另开「再提交一次」。
      */
     private fun submit(
         form: FormDef,
         pageFirst: Boolean,
         dumpKind: String,
-        onFallback: () -> Unit,
+        onFallback: (switched: Boolean) -> Unit,
         onXml: (ok: Boolean, detail: String) -> Unit,
         onFailed: (String) -> Unit
     ) {
@@ -7228,12 +7238,21 @@ class MainActivity : ComponentActivity() {
             fetcher.snapshotHtml { snap -> runOnUiThread { dumpText("submit-timeout", snap) } }
             onFailed(message.ifBlank { "超时" })
         }
+        fun retryPost(after: String) {
+            Diag.log("submit", after + "，再 POST 一次")
+            onFallback(false)
+            fetcher.post(url, body) { r2 ->
+                runOnUiThread {
+                    r2.onSuccess { take(it) }.onFailure { giveUp(it.message ?: "超时") }
+                }
+            }
+        }
         if (pageFirst) {
             fetcher.submitOnPage(url, body) { r ->
                 runOnUiThread {
                     r.onSuccess { take(it) }.onFailure {
                         Diag.log("submit", "页内提交失败 kind=" + dumpKind + " err=" + it.message + "，改用直接 POST")
-                        onFallback()
+                        onFallback(true)
                         fetcher.post(url, body) { r2 ->
                             runOnUiThread {
                                 r2.onSuccess { take(it) }.onFailure { giveUp(it.message ?: "超时") }
@@ -7246,13 +7265,20 @@ class MainActivity : ComponentActivity() {
             fetcher.post(url, body) { r ->
                 runOnUiThread {
                     r.onSuccess { take(it) }.onFailure {
-                        Diag.log("submit", "直接 POST 失败 kind=" + dumpKind + " err=" + it.message + "，改用页内提交")
-                        rateSourceHtml?.let { dumpText("rate-form", it) }
-                        onFallback()
-                        fetcher.submitOnPage(url, body) { r2 ->
-                            runOnUiThread {
-                                r2.onSuccess { take(it) }.onFailure { giveUp(it.message ?: "超时") }
+                        if (dumpKind == "rate") rateSourceHtml?.let { html -> dumpText("rate-form", html) }
+                        if (fetcher.canSubmitOnPage()) {
+                            Diag.log(
+                                "submit",
+                                "直接 POST 失败 kind=" + dumpKind + " err=" + it.message + "，改用页内提交"
+                            )
+                            onFallback(true)
+                            fetcher.submitOnPage(url, body) { r2 ->
+                                runOnUiThread {
+                                    r2.onSuccess { take(it) }.onFailure { giveUp(it.message ?: "超时") }
+                                }
                             }
+                        } else {
+                            retryPost("直接 POST 失败 kind=" + dumpKind + " err=" + it.message + "，当前页不能页内提交")
                         }
                     }
                 }
