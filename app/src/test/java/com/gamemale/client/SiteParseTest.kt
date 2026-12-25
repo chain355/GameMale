@@ -253,6 +253,28 @@ class SiteParseTest {
     }
 
     @Test
+    fun threadBodyPhotoWithoutSizeStaysBlockImage() {
+        val html = """
+            <div id="postlist">
+            <table class="plhin" id="pid7696956">
+            <tr><td class="plc">
+            <div class="pi"><strong>楼主</strong><div class="authi"><a class="xi2" href="space-uid-1.html">parting</a><em>2026-12-25 07:12</em></div></div>
+            <table><tr><td class="t_f" id="postmessage_7696956">
+            看着从薄雪累积到可以没过鞋子。<br />
+            <img id="aimg_N6Ndl" onclick="zoom(this, this.src, 0, 0, 0)" class="zoom" file="https://pic1.imgdb.cn/i/035KTnBRJMwZBc6xZKBFNo.jpg" lazyloadthumb="1" border="0" alt="" /><br />
+            最后一张是狗脚印<img src="https://www.gamemale.com/static/image/smiley/comcom/7.gif" smilieid="89" border="0" alt="" />
+            </td></tr></table>
+            </td></tr></table>
+            </div>
+        """.trimIndent()
+        val blocks = Site.parseThread(html).posts.single().blocks
+        val photo = blocks.filterIsInstance<Block.Image>().single()
+        assertTrue(photo.url.contains("035KTnBRJMwZBc6xZKBFNo.jpg"))
+        assertTrue(blocks.filterIsInstance<Block.Text>().any { it.images.any { img -> img.url.contains("smiley") } })
+        assertTrue(blocks.filterIsInstance<Block.Text>().none { it.images.any { img -> img.url.contains("imgdb.cn") } })
+    }
+
+    @Test
     fun threadPostKeepsForumFormatting() {
         val page = Site.parseThread(load("thread-format.html"))
         val blocks = page.posts.first().blocks

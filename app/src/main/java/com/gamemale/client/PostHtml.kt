@@ -470,12 +470,25 @@ internal object PostHtml {
     }
 
     private fun isInlineImage(node: Element, url: String): Boolean {
-        if (url.contains("/smiley/") || url.contains("smiley")) return true
+        // 论坛正文附图通常是 zoom/aimg，没有宽高；td.t_f 的 ownText 又包含整楼文字，
+        // 不能据此把雪景这类大图收成行内 22sp 小图。
+        if (isPostPhoto(node)) return false
+        if (url.contains("/smiley/") || url.contains("smiley") || node.hasAttr("smilieid")) return true
         val w = imagePx(node, "width")
         val h = imagePx(node, "height")
         if (w in 1..48 || h in 1..48) return true
-        val parentText = node.parent()?.ownText()?.trim().orEmpty()
-        return parentText.isNotEmpty() && (w == 0 || w <= 64)
+        if (w == 0 && h == 0) return false
+        val parent = node.parent() ?: return false
+        if (parent.hasClass("t_f") || parent.id().startsWith("postmessage_")) return false
+        val parentText = parent.ownText().trim()
+        return parentText.isNotEmpty() && w <= 64 && (h == 0 || h <= 64)
+    }
+
+    private fun isPostPhoto(node: Element): Boolean {
+        if (node.hasClass("zoom")) return true
+        if (node.id().startsWith("aimg_")) return true
+        if (node.hasAttr("file") || node.hasAttr("zoomfile") || node.hasAttr("aid")) return true
+        return node.attr("onclick").contains("zoom")
     }
 
     private fun imagePx(node: Element, name: String): Int {

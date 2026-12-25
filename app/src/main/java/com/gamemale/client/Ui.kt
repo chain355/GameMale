@@ -3356,8 +3356,9 @@ fun AppUi(
                 if (imageGroup.isNotEmpty()) imageGroup.distinct()
                 else threadPage?.posts?.flatMap { p -> collectImageUrls(p.blocks) }?.distinct().orEmpty()
             }
-            ImageDialog(allImages, imageUrl, onCloseImage)
+            ImageDialog(allImages, imageUrl, onCloseImage) { url -> ImageActionUi.open(url) }
         }
+        ImageActionOverlay()
     }
     }
     }
@@ -5467,6 +5468,43 @@ internal object BarOverlay {
 }
 
 private val LocalThreadHint = compositionLocalOf<(String) -> String?> { { null } }
+private val LocalImageLongPress = staticCompositionLocalOf<(String) -> Unit> { { ImageActionUi.open(it) } }
+
+private object ImageActionUi {
+    var url by mutableStateOf<String?>(null)
+    fun open(value: String) { url = value }
+    fun close() { url = null }
+}
+
+@Composable
+private fun ImageActionOverlay() {
+    val url = ImageActionUi.url ?: return
+    val ctx = LocalContext.current
+    ImageActionDialog(
+        onShare = {
+            ImageActionUi.close()
+            ImageActions.share(ctx, url) { err ->
+                if (!err.isNullOrBlank()) {
+                    android.widget.Toast.makeText(ctx, err, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        },
+        onSave = {
+            ImageActionUi.close()
+            android.widget.Toast.makeText(ctx, "正在保存图片…", android.widget.Toast.LENGTH_SHORT).show()
+            ImageActions.save(ctx, url) { msg ->
+                android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        },
+        onDismiss = { ImageActionUi.close() }
+    )
+}
+
+private fun imageActionKey(url: Any): String? = when (url) {
+    is String -> url.takeIf { it.isNotBlank() }
+    is File -> Uri.fromFile(url).toString()
+    else -> null
+}
 
 @Composable
 private fun ThreadGateHint(tid: String) {
@@ -8195,6 +8233,7 @@ private fun PollImageCell(
 /** 整张图缩进格子里，高度随原比例走，超过上限就一起缩小，不裁掉画面。 */
 @Composable
 private fun PollFitImage(url: String, maxHeight: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    val longPress = LocalImageLongPress.current
     var ratio by remember(url) { mutableStateOf(0.75f) }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val natural = maxWidth / ratio.coerceAtLeast(0.2f)
@@ -8216,7 +8255,10 @@ private fun PollFitImage(url: String, maxHeight: androidx.compose.ui.unit.Dp, on
                     .width(w)
                     .height(h)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { onClick() }
+                    .combinedClickable(
+                        onClick = onClick,
+                        onLongClick = { longPress(url) }
+                    )
             )
         }
     }
@@ -10078,7 +10120,12 @@ private fun PostTable(table: Block.Table, onImage: (String) -> Unit, onExternal:
 }
 
 @Composable
-private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> Unit) {
+private fun ImageDialog(
+    images: List<String>,
+    startUrl: String,
+    onClose: () -> Unit,
+    onLongPress: (String) -> Unit = {}
+) {
     // 传入的图集来自当前帖子。从帖子返回列表后再点别的预览图时，地址不在这套图里，
     // 不能退回第 0 张（那会打开刚看过的帖子的第一张图），只展示点中的这一张。
     val list = if (startUrl in images) images else listOf(startUrl)
@@ -10136,6 +10183,7 @@ private fun ImageDialog(images: List<String>, startUrl: String, onClose: () -> U
                         url = list[page],
                         st = remember(page) { zstates.getOrPut(page) { ZState() } },
                         onClose = onClose,
+                        onLongPress = { onLongPress(list[page]) },
                         onSwipeOut = { dir ->
                             val target = page + dir
                             if (target in list.indices) {
@@ -10252,6 +10300,7 @@ private fun ZoomableImage(
     url: String,
     st: ZState,
     onClose: () -> Unit,
+    onLongPress: () -> Unit = {},
     onSwipeOut: (Int) -> Unit = {}
 ) {
     var scale by st.scale
@@ -10396,7 +10445,8 @@ private fun ZoomableImage(
                             scope.launch { androidx.compose.animation.core.animate(oxv, tx, animationSpec = tween(280)) { v, _ -> oxv = v } }
                             scope.launch { androidx.compose.animation.core.animate(oyv, ty, animationSpec = tween(280)) { v, _ -> oyv = v } }
                         },
-                        onTap = { if (scale <= 1.05f) onClose() }
+                        onTap = { if (scale <= 1.05f) onClose() },
+                        onLongPress = { onLongPress() }
                     )
                 }
                 .graphicsLayer {
@@ -10409,6 +10459,53 @@ private fun ZoomableImage(
     }
 }
 
+/** 长按图片后的操作：分享或保存到相册，不额外申请存储权限。 */
+@Composable
+private fun ImageActionDialog(
+    onShare: () -> Unit,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (glassAllowed() && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    val rows = listOf(
+        listOf(
+            CouiDialogAction(
+                text = "分享",
+                onClick = onShare,
+                style = CouiDialogActionStyle.Primary,
+                colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+            )
+        ),
+        listOf(
+            CouiDialogAction(
+                text = "保存",
+                onClick = onSave,
+                style = CouiDialogActionStyle.Secondary
+            )
+        ),
+        listOf(
+            CouiDialogAction(
+                text = "取消",
+                onClick = onDismiss,
+                style = CouiDialogActionStyle.Secondary
+            )
+        )
+    )
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = onDismiss,
+        title = "图片",
+        actionRows = rows,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+    )
+}
+
 /** 带明显兜底的网络图片：加载中显示占位，成功后自动替换成原图，失败显示可点提示 */
 @Composable
 private fun NetImage(
@@ -10418,24 +10515,20 @@ private fun NetImage(
     crop: Boolean = false,
     onIntrinsicWidth: ((Int) -> Unit)? = null
 ) {
+    val longPress = LocalImageLongPress.current
+    val actionKey = imageActionKey(url)
     val colors = CouiTheme.colorScheme
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var attempt by remember(url) { androidx.compose.runtime.mutableIntStateOf(0) }
     var failed by remember(url) { mutableStateOf(false) }
     var retrying by remember(url) { mutableStateOf(false) }
     // 第 0 次正常走缓存；点击失败图后换一个禁用缓存的请求，保证真的重新联网取图
-    val model = remember(url, attempt, onIntrinsicWidth != null) {
-        if (attempt == 0 && onIntrinsicWidth == null) url
+    val model = remember(url, attempt) {
+        if (attempt == 0) url
         else coil.request.ImageRequest.Builder(ctx)
             .data(url)
-            .apply {
-                // 正文小图要按原图像素决定是否放大，不能让 Coil 先按控件宽度解码。
-                if (onIntrinsicWidth != null) size(coil.size.Size.ORIGINAL)
-                if (attempt != 0) {
-                    memoryCachePolicy(coil.request.CachePolicy.DISABLED)
-                    diskCachePolicy(coil.request.CachePolicy.DISABLED)
-                }
-            }
+            .memoryCachePolicy(coil.request.CachePolicy.DISABLED)
+            .diskCachePolicy(coil.request.CachePolicy.DISABLED)
             .build()
     }
     SubcomposeAsyncImage(
@@ -10443,21 +10536,9 @@ private fun NetImage(
         onSuccess = { st ->
             failed = false
             retrying = false
+            // 小图不会被 Coil 放大，解码宽度仍接近原图像素，可用来决定是否按原尺寸显示。
             val intrinsic = st.result.drawable.intrinsicWidth
             if (intrinsic > 0) onIntrinsicWidth?.invoke(intrinsic)
-            // 远程图加载成功后把字节写进 ImageStore，浏览记录等页面以后就能纯本地读
-            if (url is String) {
-                val bmp = (st.result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                if (bmp != null) {
-                    Thread {
-                        runCatching {
-                            val bos = java.io.ByteArrayOutputStream()
-                            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, bos)
-                            ImageStore.save(url, bos.toByteArray())
-                        }
-                    }.start()
-                }
-            }
         },
         onError = {
             failed = true
@@ -10466,16 +10547,23 @@ private fun NetImage(
         contentDescription = null,
         contentScale = if (crop) ContentScale.Crop else ContentScale.FillWidth,
         modifier = modifier.then(
-            Modifier.clickable(enabled = onClick != null || failed) {
-                if (failed) {
-                    // 失败图点一下是重新拉取，不再打开大图
-                    failed = false
-                    retrying = true
-                    attempt++
-                } else {
-                    onClick?.invoke()
-                }
-            }
+            if (onClick != null || failed) {
+                Modifier.combinedClickable(
+                    onClick = {
+                        if (failed) {
+                            // 失败图点一下是重新拉取，不再打开大图
+                            failed = false
+                            retrying = true
+                            attempt++
+                        } else {
+                            onClick?.invoke()
+                        }
+                    },
+                    onLongClick = {
+                        if (!failed && onClick != null) actionKey?.let { longPress(it) }
+                    }
+                )
+            } else Modifier
         ),
         loading = {
             Box(
