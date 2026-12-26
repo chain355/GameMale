@@ -19,6 +19,14 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.15.1",
+            features = listOf(),
+            changes = listOf(
+                "修正更新包清理逻辑：下载完成后保留已下载的安装包，不再提前删掉其他版本",
+                "升级完成后的首次启动删除下载目录里的所有安装包（包括刚安装的那个）；正常重启不会误删尚未安装的包"
+            )
+        ),
+        Release(
             "7.15.0",
             features = listOf(
                 "设置 - 关于版本号下新增「检查更新」文本按钮：后台读取 GitHub Releases Atom 源检测新版本，不调用 GitHub API，不占用 API 额度",

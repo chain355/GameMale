@@ -158,32 +158,21 @@ object UpdateChecker {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
-        // 只保留最新下载的安装包，避免历史升级包堆积。
-        dir.listFiles()?.forEach { f ->
-            if (f.absolutePath != target.absolutePath) runCatching { f.delete() }
-        }
+        // 下载完成后先保留已下载的安装包，等升级完成后再统一清理。
         onProgress(100)
         return target
     }
 
     /**
-     * 升级到新版本后，清掉之前下载的安装包。
-     * 每次启动时执行：文件名版本号不高于当前安装版本的文件都视为已完成安装的旧包。
+     * 升级到新版本后，删除 updates/ 目录里下载过的所有安装包（包括刚装上的那个）。
+     * 只在应用检测到版本变化后的首次启动时调用，正常重启不会误删待安装的包。
      */
-    fun cleanupInstalledApks(ctx: Context, currentVersion: String) {
-        if (currentVersion.isBlank()) return
+    fun cleanupDownloadedApks(ctx: Context) {
         val dir = File(ctx.filesDir, UPDATE_DIR)
         val files = dir.listFiles() ?: return
-        val nameRegex = Regex("^Gamemale-(.+)\\.apk$")
         for (f in files) {
-            if (f.name.endsWith(".part")) {
-                runCatching { f.delete() }
-                continue
-            }
-            val ver = nameRegex.find(f.name)?.groupValues?.getOrNull(1) ?: continue
-            if (compareVersion(ver, currentVersion) <= 0) {
-                if (f.delete()) Diag.log("update", "升级后清理旧安装包 " + f.name)
-            }
+            val removed = if (f.isDirectory) f.deleteRecursively() else runCatching { f.delete() }.getOrDefault(false)
+            if (removed) Diag.log("update", "升级后清理已下载安装包 " + f.name)
         }
     }
 

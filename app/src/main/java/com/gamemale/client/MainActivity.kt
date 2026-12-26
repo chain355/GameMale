@@ -673,7 +673,19 @@ class MainActivity : ComponentActivity() {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull().orEmpty()
         if (appVersionName.isNotBlank()) {
-            updatePool.execute { UpdateChecker.cleanupInstalledApks(this, appVersionName) }
+            val lastRunVersion = prefs.getString("lastRunVersionName", null)
+            if (lastRunVersion.isNullOrBlank() || lastRunVersion == appVersionName) {
+                // 首次安装或同版本正常重启：不清理，保留可能尚未安装的下载包。
+                if (lastRunVersion.isNullOrBlank()) {
+                    prefs.edit().putString("lastRunVersionName", appVersionName).apply()
+                }
+            } else {
+                // 检测到版本变化（升级完成）：清空 updates/ 下所有下载过的安装包，再记录新版本。
+                updatePool.execute {
+                    UpdateChecker.cleanupDownloadedApks(this)
+                    prefs.edit().putString("lastRunVersionName", appVersionName).apply()
+                }
+            }
         }
         loadAutoTaskPrefs(prefs)
         refreshExchangeState()
