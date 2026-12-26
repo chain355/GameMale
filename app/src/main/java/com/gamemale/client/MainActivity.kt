@@ -73,6 +73,7 @@ data class OverlayDeps(
     val onSetNavIconOnly: (Boolean) -> Unit = {},
     /** 帖子翻页 / 手动刷新时覆盖在当前页上的 COUI 加载弹窗文案。 */
     val threadLoadingMessage: String? = null,
+    val update: UpdateDeps = UpdateDeps(),
     val profile: ProfileDeps = ProfileDeps()
 )
 
@@ -96,6 +97,20 @@ data class ProfileDeps(
     val onCloseAlbum: () -> Unit = {},
     val onOpenBlog: (ProfileBlog) -> Unit = {},
     val onLocalSearch: (String, Boolean) -> Unit = { _, _ -> }
+)
+
+/** 设置 - 关于里的手动检查更新状态与回调。 */
+data class UpdateDeps(
+    val status: UpdateCheckState = UpdateCheckState.Idle,
+    val errorText: String? = null,
+    val release: UpdateChecker.Release? = null,
+    val dialogOpen: Boolean = false,
+    val downloading: Boolean = false,
+    val progress: Int = 0,
+    val onCheck: () -> Unit = {},
+    val onUpdateNow: () -> Unit = {},
+    val onIgnoreVersion: () -> Unit = {},
+    val onDismissDialog: () -> Unit = {}
 )
 
 class MainActivity : ComponentActivity() {
@@ -418,6 +433,16 @@ class MainActivity : ComponentActivity() {
         get() = threadVm.imageGroup
         set(value) { threadVm.imageGroup = value }
     private lateinit var cache: ThreadCache
+    private var updateStatus by mutableStateOf(UpdateCheckState.Idle)
+    private var updateError: String? by mutableStateOf(null)
+    private var updateRelease by mutableStateOf<UpdateChecker.Release?>(null)
+    private var updateDialogOpen by mutableStateOf(false)
+    private var updateDownloading by mutableStateOf(false)
+    private var updateProgress by mutableStateOf(0)
+    private var pendingInstallApk: File? = null
+    private val updatePool = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gm-update").apply { isDaemon = true }
+    }
     /** 调整存储上限时的后台清理状态；为 true 时由原生 LoadingDialog 展示加载动画。 */
     private var cacheLimitBusy by mutableStateOf(false)
     private var cacheAutoTrimQueued = false
@@ -647,6 +672,9 @@ class MainActivity : ComponentActivity() {
         appVersionName = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull().orEmpty()
+        if (appVersionName.isNotBlank()) {
+            updatePool.execute { UpdateChecker.cleanupInstalledApks(this, appVersionName) }
+        }
         loadAutoTaskPrefs(prefs)
         refreshExchangeState()
         watchLater = WatchStore.load(this)
@@ -1220,6 +1248,18 @@ class MainActivity : ComponentActivity() {
             threadVm.refreshKey != null -> "正在刷新正文…"
             else -> null
         },
+        update = UpdateDeps(
+            status = updateStatus,
+            errorText = updateError,
+            release = updateRelease,
+            dialogOpen = updateDialogOpen,
+            downloading = updateDownloading,
+            progress = updateProgress,
+            onCheck = ::checkForUpdates,
+            onUpdateNow = ::downloadUpdate,
+            onIgnoreVersion = ::ignoreUpdateVersion,
+            onDismissDialog = ::dismissUpdateDialog
+        ),
         profile = profileDeps()
     )
 
@@ -1272,6 +1312,14 @@ class MainActivity : ComponentActivity() {
         runDailyTasks()
         fetcher.attach(browserHost)
         fetcher.keepRunning()
+        pendingInstallApk?.let { file ->
+            if (!file.exists()) {
+                pendingInstallApk = null
+            } else if (packageManager.canRequestPackageInstalls()) {
+                pendingInstallApk = null
+                launchApkInstaller(file)
+            }
+        }
     }
 
     override fun onPause() {
@@ -4273,6 +4321,141 @@ class MainActivity : ComponentActivity() {
         exchangeNeedsPassword = ExchangeSecret.needsPassword(this, uid)
         Diag.log("secret", "exchange uid=" + (uid ?: "-") + " set=" + exchangePasswordSet +
             " need=" + exchangeNeedsPassword)
+    }
+
+    /** 设置 - 关于：手动检查 GitHub Release 更新。 */
+    private fun checkForUpdates() {
+        if (updateStatus == UpdateCheckState.Checking || updateDownloading) return
+        val current = appVersionName
+        if (current.isBlank()) return
+        updateDialogOpen = false
+        updateRelease = null
+        updateError = null
+        updateStatus = UpdateCheckState.Checking
+        updatePool.execute {
+            val result = runCatching { UpdateChecker.check(current) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { release ->
+                    if (release == null) {
+                        updateStatus = UpdateCheckState.UpToDate
+                        Diag.log("update", "check result latest current=" + current)
+                        return@onSuccess
+                    }
+                    val ignored = getSharedPreferences("gm", MODE_PRIVATE)
+                        .getString("ignoredUpdateVersion", null)
+                    if (release.version == ignored) {
+                        updateStatus = UpdateCheckState.UpToDate
+                        Diag.log("update", "check ignored version=" + release.version)
+                        return@onSuccess
+                    }
+                    updateRelease = release
+                    updateStatus = UpdateCheckState.Idle
+                    updateDownloading = false
+                    updateProgress = 0
+                    updateDialogOpen = true
+                    Diag.log("update", "check found version=" + release.version + " current=" + current)
+                }.onFailure {
+                    Diag.log("update", "check fail: " + (it.message ?: it.javaClass.simpleName))
+                    updateStatus = UpdateCheckState.Error
+                    updateError = "检测失败，点击重试"
+                }
+            }
+        }
+    }
+
+    /** 弹窗里点击「立即更新」：后台下载 APK，主按钮内显示百分比进度。 */
+    private fun downloadUpdate() {
+        if (updateDownloading) return
+        val release = updateRelease ?: return
+        updateDownloading = true
+        updateProgress = 0
+        Diag.log("update", "download start version=" + release.version)
+        updatePool.execute {
+            val result = runCatching {
+                UpdateChecker.downloadApk(this, release) { percent ->
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (updateDownloading) updateProgress = percent
+                    }
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                updateDownloading = false
+                result.onSuccess { apk ->
+                    updateProgress = 100
+                    updateDialogOpen = false
+                    Diag.log("update", "download ok bytes=" + apk.length())
+                    launchApkInstaller(apk)
+                }.onFailure {
+                    updateProgress = 0
+                    Diag.log("update", "download fail: " + (it.message ?: it.javaClass.simpleName))
+                    toast("下载失败：" + (it.message ?: "未知错误"))
+                }
+            }
+        }
+    }
+
+    /** 忽略此版本：记住版本号，后续检查同一版本不再弹窗。 */
+    private fun ignoreUpdateVersion() {
+        val release = updateRelease ?: return
+        getSharedPreferences("gm", MODE_PRIVATE).edit()
+            .putString("ignoredUpdateVersion", release.version)
+            .apply()
+        Diag.log("update", "ignore version=" + release.version)
+        updateDialogOpen = false
+        updateDownloading = false
+        updateProgress = 0
+        updateRelease = null
+        updateError = null
+        updateStatus = UpdateCheckState.UpToDate
+    }
+
+    private fun dismissUpdateDialog() {
+        if (updateDownloading) return
+        updateDialogOpen = false
+        updateDownloading = false
+        updateProgress = 0
+        updateRelease = null
+        updateError = null
+        updateStatus = UpdateCheckState.Idle
+    }
+
+    /** 用系统打开方式面板打开已下载的 APK；没有安装权限时先去授权页。 */
+    private fun launchApkInstaller(apk: File) {
+        if (!apk.exists()) {
+            toast("安装包不存在，请重新下载")
+            return
+        }
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = apk
+            toast("请允许安装未知应用，返回后将自动打开安装包")
+            runCatching {
+                startActivity(Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + packageName)
+                ))
+            }.onFailure {
+                pendingInstallApk = null
+                toast("无法打开安装权限设置：" + (it.message ?: "未知错误"))
+            }
+            return
+        }
+        val uri = UpdateChecker.getApkUri(this, apk)
+        val install = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            clipData = android.content.ClipData.newRawUri("apk", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(install, "打开安装包").apply {
+            clipData = install.clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(chooser) }.onFailure {
+            Diag.log("update", "install chooser fail: " + (it.message ?: it.javaClass.simpleName))
+            toast("没有可用于打开安装包的应用")
+        }
     }
 
     /**

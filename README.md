@@ -12,7 +12,7 @@
 - **豆包** — 功能代码编写。
 - **[@orz12](https://github.com/orz12)** — 导航与底层阅读体验重构：首页 tab pager、独立页面叠层、4.11.0 迁移 Navigation 3 与页面转场、5.0.0 页面层级与背景模糊调整，以及移动端列表分页、搜索/帖子原地翻页等改进。特别感谢。
 
-当前版本：`7.14.1`（versionCode 237；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
+当前版本：`7.15.0`（versionCode 238；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
 
 ## 它是什么
 
@@ -86,7 +86,7 @@
 - **头像菜单**：右上角头像展开 COUI 浮窗菜单，按当前页面动态组装（登录、分享、复制链接、浏览器打开、刷新、收藏、标题选词、个人主页操作、设置等），支持按压滑动选择与释放取消。
 - **图片查看器**：全屏沉浸式查看器，支持双指缩放、双击缩放、放大拖动与越界回弹、多图横划切换与页码指示。
 - **深链与分享**：支持 `https://www.gamemale.com/thread-*` 直接打开帖子，并接收系统分享面板分享的帖子链接。
-- **首次启动声明与关于**：首次启动弹出版权与使用声明；设置页「关于」展示当前版本号（位于「GameMale 客户端」右侧）、简介「非官方 Android 客户端，数据来自 gamemale.com。」、开发者信息、贡献者与历代更新日志。
+- **首次启动声明与关于**：首次启动弹出版权与使用声明；设置页「关于」展示当前版本号（位于「GameMale 客户端」右侧）、简介「非官方 Android 客户端，数据来自 gamemale.com。」、开发者信息、贡献者与历代更新日志。版本号下方提供「检查更新」文本按钮：点击后在后台读取 GitHub Releases Atom 源（不调用 GitHub API，不占用 API 额度）比对版本；已是最新时显示「已是最新版本」，发现新版本时用 COUI 确认弹窗展示更新日志，提供「立即更新」与「忽略此版本」按钮；立即更新会在按钮内显示下载百分比，下载完成后调起系统打开方式面板安装 APK，升级完成后自动清理之前下载的安装包。
 
 ## 技术结构
 
@@ -176,13 +176,19 @@ apksigner sign --ks "$KEYSTORE_PATH" --ks-key-alias "${KEY_ALIAS:-gamemale}" \
 
 ## 自动发布
 
-推送 `v<versionName>` 形式的 tag（例如 `v7.14.1`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再以 R8 压缩构建、签名并创建 GitHub Release，同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
+推送 `v<versionName>` 形式的 tag（例如 `v7.15.0`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再以 R8 压缩构建、签名并创建 GitHub Release（更新说明由两个 tag 之间的 `feat`、`fix` 等提交自动生成），同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
 
 仓库需要在 **Settings → Secrets and variables → Actions → Repository secrets** 配置 `ANDROID_KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`。
 
 ## 更新日志
 
 只记录对使用有感知的改动，细节见提交记录。
+
+**7.15.0（vc238）**
+- ✨ 设置 - 关于新增「检查更新」文本按钮：后台读取 GitHub Releases Atom 源检测新版本，不调用 GitHub API、不占用 API 额度；检测中显示「正在检测……」，已是最新时显示「已是最新版本」
+- ✨ 检测到新版本时用 COUI 确认型弹窗展示更新日志，主按钮「立即更新」、次按钮「忽略此版本」；忽略后同一版本不再提示
+- ✨ 点击「立即更新」后按钮内显示下载百分比；下载完成调起系统打开方式面板安装 APK，升级完成后自动删除之前下载的安装包
+- Release 更新说明改为对比上一个 tag 自动生成，后续版本检查更新时能直接看到可读的更新日志
 
 **7.14.1（vc237）**
 - 修复回帖第二步经常空等约 30 秒再改用另一种方式提交：回复改为优先直接 POST；失败后只有当前页能页内提交才换方式，否则再 POST 一次

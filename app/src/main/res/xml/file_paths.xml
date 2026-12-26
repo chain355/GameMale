@@ -7,4 +7,5 @@
     <files-path name="threadcache" path="threadcache/" />
     <files-path name="logs" path="logs/" />
     <files-path name="attachments" path="attachments/" />
+    <files-path name="updates" path="updates/" />
 </paths>

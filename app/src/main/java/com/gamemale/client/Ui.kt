@@ -1894,6 +1894,7 @@ fun AppUi(
     val firstRunNotice = overlay.firstRunNotice
     val onDismissFirstRunNotice = overlay.onDismissFirstRunNotice
     val appVersion = overlay.appVersion
+    val update = overlay.update
     CompositionLocalProvider(
         LocalDensity provides Density(baseDensity.density, fontScale),
         LocalThreadHint provides { tid -> ThreadHintStore.hint(tid) }
@@ -2960,6 +2961,7 @@ fun AppUi(
                                     onOpenChangelog = onOpenChangelog,
                                     onOpenFeatures = onOpenFeatures,
                                     appVersion = appVersion,
+                                    update = update,
                                     fontScale = fontScale,
                                     themeMode = themeMode,
                                     cacheMb = cacheMb,
@@ -3275,6 +3277,17 @@ fun AppUi(
         )
         if (changelogOpen) ChangelogDialog(Changelog.all, onCloseChangelog)
         if (featuresOpen) FeaturesDialog(onCloseFeatures)
+        if (update.dialogOpen && update.release != null) {
+            UpdateConfirmDialog(
+                version = update.release.version,
+                notes = update.release.notes,
+                downloading = update.downloading,
+                progress = update.progress,
+                onUpdate = update.onUpdateNow,
+                onIgnore = update.onIgnoreVersion,
+                onDismiss = update.onDismissDialog
+            )
+        }
         // 使用声明优先级最高：确认之后才展示更新日志
         if (upgradeReleases.isNotEmpty() && !firstRunNotice) UpgradeLogDialog(upgradeReleases, onDismissUpgradeLog)
         if (firstRunNotice) FirstRunNoticeDialog(onDismissFirstRunNotice)
@@ -3950,6 +3963,72 @@ private fun CouiConfirmDialog(
                 Txt(message, size = 14.sp, color = colors.onSurfaceVariant, lineHeight = 1.6f)
             }
         },
+    )
+}
+
+/** 检测到新版本时的确认型弹窗：主按钮立即更新，次按钮忽略此版本。 */
+@Composable
+private fun UpdateConfirmDialog(
+    version: String,
+    notes: String,
+    downloading: Boolean,
+    progress: Int,
+    onUpdate: () -> Unit,
+    onIgnore: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (glassAllowed() && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = { if (!downloading) onDismiss() },
+        title = "发现新版本 v$version",
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+        confirmAction = CouiDialogAction(
+            text = if (downloading) "下载中 $progress%" else "立即更新",
+            onClick = onUpdate,
+            enabled = !downloading,
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+        ),
+        dismissAction = CouiDialogAction(
+            text = "忽略此版本",
+            onClick = onIgnore,
+            enabled = !downloading
+        ),
+        content = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
+            ) {
+                Txt(
+                    "更新日志",
+                    size = 13.sp,
+                    weight = FontWeight.SemiBold,
+                    color = colors.accent,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Txt(
+                        notes.ifBlank { "暂无更新说明" },
+                        size = 12.sp,
+                        color = colors.onSurface,
+                        lineHeight = 1.6f
+                    )
+                }
+            }
+        }
     )
 }
 
@@ -11024,6 +11103,7 @@ private fun SettingsView(
     onOpenAttachManager: () -> Unit = {},
     attachmentCount: Int = 0,
     appVersion: String = "",
+    update: UpdateDeps = UpdateDeps(),
     onOpenMenu: (SettingsMenuState) -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
@@ -11359,10 +11439,59 @@ private fun SettingsView(
                 SettingsItemRow(
                     title = "GameMale 客户端",
                     summary = "非官方 Android 客户端，数据来自 gamemale.com。",
-                    value = appVersion.ifBlank { null },
                     icon = { IconImg(CouiIcons.Filled.Info, 20.dp, pageColors.title) },
                     showChevron = false,
-                    edgeTop = true
+                    edgeTop = true,
+                    trailing = {
+                        Column(horizontalAlignment = Alignment.End) {
+                            if (appVersion.isNotBlank()) {
+                                CouiText(
+                                    text = appVersion,
+                                    kind = CouiTextKind.ItemValue,
+                                    color = pageColors.summary,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 162.dp)
+                                )
+                            }
+                            Spacer(Modifier.height(1.dp))
+                            when (update.status) {
+                                UpdateCheckState.Checking -> CouiText(
+                                    text = "正在检测……",
+                                    kind = CouiTextKind.ItemValue,
+                                    color = pageColors.summary
+                                )
+                                UpdateCheckState.UpToDate -> CouiText(
+                                    text = "已是最新版本",
+                                    kind = CouiTextKind.ItemValue,
+                                    color = pageColors.summary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = !update.downloading) { update.onCheck() }
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                                )
+                                UpdateCheckState.Error -> CouiText(
+                                    text = update.errorText ?: "检测失败，点击重试",
+                                    kind = CouiTextKind.ItemValue,
+                                    color = pageColors.summary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = !update.downloading) { update.onCheck() }
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                                )
+                                UpdateCheckState.Idle -> CouiText(
+                                    text = "检查更新",
+                                    kind = CouiTextKind.ItemValue,
+                                    color = pageColors.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = !update.downloading) { update.onCheck() }
+                                        .padding(horizontal = 2.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                 )
                 CouiDivider(color = pageColors.divider)
                 SettingsItemRow(
