@@ -2404,7 +2404,9 @@ fun AppUi(
                 // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
                 val inPlace = nav.arrivalOf(page) == NavArrival.InPlace
-                val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting
+                // Android 14 才支持 COUI 大顶栏里的 #version 300 着色器；Android 13 退回普通 56dp 顶栏，
+                // 否则首页/设置页首帧就会在 CouiLargeTopAppBar 的按钮渲染器里编译失败闪退。
+                val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting && floatingChromeAllowed()
                 // 折叠状态放在每个页面自己的组合里，既按 tab 保留，也不会被 AppUi 超大组合 lambda 捕获后撑爆方法参数上限。
                 val homeLargeBars = if (page is AppRoute.Home) rememberLargeTopBarBehaviors() else null
                 val settingsLargeBar = if (page is AppRoute.Settings) {
@@ -4171,7 +4173,7 @@ private fun TopBar(
         if (menuAnchor != null) menuAnchor.open { onToggleMenu() } else onToggleMenu()
     }
 
-    if (large && (backdrop != null || fallbackBackdrop != null)) {
+    if (large && (backdrop != null || fallbackBackdrop != null) && floatingChromeAllowed()) {
         val surfaceBackdrop = backdrop ?: fallbackBackdrop!!
         val barColors = if (drawSurface) CouiTopAppBarDefaults.colors(dark = dark)
         else CouiTopAppBarDefaults.colors(backgroundColor = Color.Transparent, dark = dark)

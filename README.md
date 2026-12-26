@@ -12,7 +12,7 @@
 - **豆包** — 功能代码编写。
 - **[@orz12](https://github.com/orz12)** — 导航与底层阅读体验重构：首页 tab pager、独立页面叠层、4.11.0 迁移 Navigation 3 与页面转场、5.0.0 页面层级与背景模糊调整，以及移动端列表分页、搜索/帖子原地翻页等改进。特别感谢。
 
-当前版本：`7.15.1`（versionCode 239；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
+当前版本：`7.15.2`（versionCode 240；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
 
 ## 它是什么
 
@@ -176,13 +176,16 @@ apksigner sign --ks "$KEYSTORE_PATH" --ks-key-alias "${KEY_ALIAS:-gamemale}" \
 
 ## 自动发布
 
-推送 `v<versionName>` 形式的 tag（例如 `v7.15.1`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再以 R8 压缩构建、签名并创建 GitHub Release（更新说明优先取本 README 当前版本的更新日志，并附上一版本以来的完整变更对比），同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
+推送 `v<versionName>` 形式的 tag（例如 `v7.15.2`）会触发 GitHub Actions：先校验 tag 与 `app/build.gradle.kts` 中的 `versionName` 一致，再以 R8 压缩构建、签名并创建 GitHub Release（更新说明优先取本 README 当前版本的更新日志，并附上一版本以来的完整变更对比），同时上传 APK 作为工作流产物；也可以在 Actions 页面手动运行（仅生成 Artifact，不创建 Release）。
 
 仓库需要在 **Settings → Secrets and variables → Actions → Repository secrets** 配置 `ANDROID_KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_PASSWORD`。
 
 ## 更新日志
 
 只记录对使用有感知的改动，细节见提交记录。
+
+**7.15.2（vc240）**
+- 🐛 修复 Android 13 设备启动即闪退：COUI 大顶栏按钮的 `#version 300` 运行时着色器在 Android 13 编译失败，首页和设置页的大顶栏现在只在 Android 14 以上启用，Android 13 自动退回普通顶栏
 
 **7.15.1（vc239）**
 - 🐛 修正更新包清理逻辑：下载完成后保留已下载的安装包，不再提前删掉其他版本；升级完成后的首次启动会删除 `filesDir/updates/` 下下载过的所有安装包（包括刚安装的那个），正常重启不会误删尚未安装的包

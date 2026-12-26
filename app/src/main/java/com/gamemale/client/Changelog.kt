@@ -19,6 +19,14 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.15.2",
+            features = listOf(),
+            changes = listOf(),
+            fixes = listOf(
+                "修复 Android 13 设备启动即闪退：COUI 大顶栏按钮的 #version 300 着色器仅 Android 14 以上支持，首页和设置页大顶栏在 Android 13 自动退回普通顶栏"
+            )
+        ),
+        Release(
             "7.15.1",
             features = listOf(),
             changes = listOf(
