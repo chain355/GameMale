@@ -1905,6 +1905,8 @@ fun AppUi(
         LocalOpenTag provides overlay.onOpenTag
     ) {
     val forumListState = rememberLazyListState()
+    // 积分页滚动状态提升到 AppUi：进入帖子详情再返回时保留原浏览位置，不回到顶部。
+    val pointsListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
     val watchListState = rememberLazyListState()
     val attachListState = rememberLazyListState()
@@ -2950,6 +2952,7 @@ fun AppUi(
                                 ScenePage(AppRoute.Points) {
                                     PointsView(
                                         state = overlay.points.state,
+                                        listState = pointsListState,
                                         onRetry = overlay.points.onRetry,
                                         onQuery = overlay.points.onQuery,
                                         onPage = overlay.points.onPage,
@@ -8616,12 +8619,38 @@ private fun ThreadView(
         label = "thread-swipe-shift"
     )
     val swipeTarget = if (swipeDir < 0) swipe.hasPrev else if (swipeDir > 0) swipe.hasNext else false
+    val latestSwipe by rememberUpdatedState(swipe)
     fun resetSwipe(committed: Boolean = false) {
         swipeDir = 0
         swipeArmed = false
         swipeDragging = false
         swipeCommitted = committed
         if (!committed) swipeDx = 0f
+    }
+    fun applySwipeDrag(totalDx: Float) {
+        val raw = totalDx.coerceIn(-swipeMax, swipeMax)
+        val dir = when {
+            raw > 10f -> -1
+            raw < -10f -> 1
+            else -> 0
+        }
+        if (dir == 0) {
+            swipeDx = 0f
+            swipeDir = 0
+            swipeArmed = false
+        } else {
+            val hasTarget = if (dir < 0) latestSwipe.hasPrev else latestSwipe.hasNext
+            // 没有相邻帖时只保留轻微跟手位移，不触发震动和切帖。
+            swipeDx = if (hasTarget) raw else raw * 0.2f
+            swipeDir = dir
+            val armed = hasTarget && kotlin.math.abs(raw) >= swipeThreshold
+            if (armed && !swipeArmed) {
+                haptics.performHapticFeedback(
+                    androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                )
+            }
+            swipeArmed = armed
+        }
     }
     // 楼层内所有附件（含正文内插入的附件）共用同一套卡片与下载状态。
     val renderAttachment: @Composable (AttachItem) -> Unit = { at ->
@@ -8719,48 +8748,80 @@ private fun ThreadView(
     Box(
         Modifier
             .fillMaxSize()
-            .pointerInput(swipe.hasPrev, swipe.hasNext, page?.posts?.firstOrNull()?.pid) {
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        resetSwipe()
-                        swipeDragging = true
-                    },
-                    onDragEnd = {
-                        val trigger = swipeArmed && swipeDir != 0 && kotlin.math.abs(swipeDx) >= swipeThreshold
-                        val dir = swipeDir
-                        if (trigger) {
-                            // 保留 swipeDx：旧页在退出过渡中保持手指松手时的位置，避免先弹回再滑出。
-                            resetSwipe(committed = true)
-                            if (dir < 0) swipe.onPrev() else swipe.onNext()
+            // 手势检测不绑定帖子 pid / 相邻帖状态：正文加载刷新或重排时不能取消正在进行的横滑。
+            .pointerInput(Unit) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    val pointerId = down.id
+                    var dragging = false
+                    var handled = false
+                    while (true) {
+                        // 起滑前走 Main 让表格等横向滚动子级优先；进入横滑后改在 Initial 消费，
+                        // 阻止正文 LazyColumn 再插手纵向滚动导致手势被取消、页面提前回缩。
+                        val event = awaitPointerEvent(
+                            if (dragging) PointerEventPass.Initial else PointerEventPass.Main
+                        )
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                        if (change == null) {
+                            if (dragging) {
+                                Diag.log("swipe", "cancel pointer gone dx=" + swipeDx.toInt())
+                                resetSwipe()
+                                handled = true
+                            }
+                            break
+                        }
+                        if (!change.pressed) {
+                            if (dragging) {
+                                val trigger = swipeArmed && swipeDir != 0 &&
+                                    kotlin.math.abs(swipeDx) >= swipeThreshold
+                                val dir = swipeDir
+                                Diag.log(
+                                    "swipe",
+                                    "release trigger=$trigger dir=$dir dx=" + swipeDx.toInt()
+                                )
+                                handled = true
+                                if (trigger) {
+                                    // 保留 swipeDx：旧页在退出过渡中保持手指松手时的位置，避免先弹回再滑出。
+                                    resetSwipe(committed = true)
+                                    if (dir < 0) latestSwipe.onPrev() else latestSwipe.onNext()
+                                } else {
+                                    resetSwipe()
+                                }
+                            }
+                            break
+                        }
+                        // 子级横向滚动容器（例如表格）先消费时让给子级，不抢手势。
+                        if (!dragging && change.isConsumed) break
+                        val dx = change.position.x - startX
+                        val dy = change.position.y - startY
+                        if (!dragging) {
+                            if (kotlin.math.abs(dx) >= touchSlop &&
+                                kotlin.math.abs(dx) >= kotlin.math.abs(dy)
+                            ) {
+                                dragging = true
+                                swipeDx = 0f
+                                swipeDir = 0
+                                swipeArmed = false
+                                swipeCommitted = false
+                                swipeDragging = true
+                                Diag.log("swipe", "start dx=" + dx.toInt())
+                                change.consume()
+                                applySwipeDrag(dx)
+                            } else if (kotlin.math.abs(dy) >= touchSlop) {
+                                // 纵向滚动，交给正文 LazyColumn 接管。
+                                break
+                            }
                         } else {
-                            resetSwipe()
+                            change.consume()
+                            applySwipeDrag(dx)
                         }
-                    },
-                    onDragCancel = { resetSwipe() }
-                ) { change, dragAmount ->
-                    change.consume()
-                    val raw = (swipeDx + dragAmount).coerceIn(-swipeMax, swipeMax)
-                    val dir = when {
-                        raw > 10f -> -1
-                        raw < -10f -> 1
-                        else -> 0
                     }
-                    if (dir == 0) {
-                        swipeDx = 0f
-                        swipeDir = 0
-                        swipeArmed = false
-                    } else {
-                        val hasTarget = if (dir < 0) swipe.hasPrev else swipe.hasNext
-                        // 没有相邻帖时只保留轻微跟手位移，不触发震动和切帖。
-                        swipeDx = if (hasTarget) raw else raw * 0.2f
-                        swipeDir = dir
-                        val armed = hasTarget && kotlin.math.abs(raw) >= swipeThreshold
-                        if (armed && !swipeArmed) {
-                            haptics.performHapticFeedback(
-                                androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
-                            )
-                        }
-                        swipeArmed = armed
+                    if (dragging && !handled && swipeDragging) {
+                        Diag.log("swipe", "cancel loop dx=" + swipeDx.toInt())
+                        resetSwipe()
                     }
                 }
             }
@@ -14368,6 +14429,7 @@ private fun pointsDateLabel(raw: String): String =
 @Composable
 private fun PointsView(
     state: PointsState,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     onRetry: () -> Unit,
     onQuery: (CreditFilter) -> Unit,
     onPage: (Int) -> Unit,
@@ -14397,6 +14459,7 @@ private fun PointsView(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(colors.background),
+        state = listState,
         contentPadding = PaddingValues(
             start = 12.dp, end = 12.dp,
             top = 8.dp + LocalBarInset.current, bottom = 110.dp

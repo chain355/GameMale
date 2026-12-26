@@ -4803,6 +4803,9 @@ class MainActivity : ComponentActivity() {
             .distinctBy { it.version }
 
         if (target.isEmpty()) {
+            // 当前版本在 Changelog 里没有条目（例如发版时漏写）：不要提前记为已展示，
+            // 否则补上日志后的下一个版本也不会再弹出这一版；等包含该版本日志的版本再补。
+            if (Changelog.find(current) == null) return
             prefs.edit()
                 .putString("lastSeenVersion", current)
                 .putString("logShownVersion", current)
