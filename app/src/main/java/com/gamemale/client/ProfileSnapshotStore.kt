@@ -165,6 +165,7 @@ object ProfileSnapshotStore {
                     .put("sticky", t.sticky).put("thumbs", thumbs)
                     .put("avatar", t.avatar).put("board", t.board)
                     .put("authorUid", t.authorUid)
+                    .put("typeUrl", t.typeUrl).put("boardUrl", t.boardUrl)
             )
         }
         return JSONObject()
@@ -203,7 +204,9 @@ object ProfileSnapshotStore {
                     thumbs = thumbs,
                     avatar = t.optString("avatar"),
                     board = t.optString("board"),
-                    authorUid = t.optString("authorUid")
+                    authorUid = t.optString("authorUid"),
+                    typeUrl = t.optString("typeUrl"),
+                    boardUrl = t.optString("boardUrl")
                 )
             )
         }

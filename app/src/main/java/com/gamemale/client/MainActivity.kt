@@ -74,7 +74,28 @@ data class OverlayDeps(
     /** 帖子翻页 / 手动刷新时覆盖在当前页上的 COUI 加载弹窗文案。 */
     val threadLoadingMessage: String? = null,
     val update: UpdateDeps = UpdateDeps(),
-    val profile: ProfileDeps = ProfileDeps()
+    val profile: ProfileDeps = ProfileDeps(),
+    val points: PointsDeps = PointsDeps(),
+    val swipe: ThreadSwipeDeps = ThreadSwipeDeps(),
+    /** 列表/帖子详情标签点击：传入目标版块或细分标签地址与标题。 */
+    val onOpenTag: (String, String) -> Unit = { _, _ -> }
+)
+
+/** 「我的积分」页状态与回调。 */
+data class PointsDeps(
+    val state: PointsState = PointsState(),
+    val onRetry: () -> Unit = {},
+    val onQuery: (CreditFilter) -> Unit = {},
+    val onPage: (Int) -> Unit = {},
+    val onOpenThread: (String, String) -> Unit = { _, _ -> }
+)
+
+/** 帖子详情左右滑动切上一帖/下一帖。 */
+data class ThreadSwipeDeps(
+    val hasPrev: Boolean = false,
+    val hasNext: Boolean = false,
+    val onPrev: () -> Unit = {},
+    val onNext: () -> Unit = {}
 )
 
 /** 个人主页与屏蔽用户状态/回调聚合，避免给 AppUi 调用增加过多参数。 */
@@ -96,7 +117,8 @@ data class ProfileDeps(
     val onAlbum: (ProfileAlbum) -> Unit = {},
     val onCloseAlbum: () -> Unit = {},
     val onOpenBlog: (ProfileBlog) -> Unit = {},
-    val onLocalSearch: (String, Boolean) -> Unit = { _, _ -> }
+    val onLocalSearch: (String, Boolean) -> Unit = { _, _ -> },
+    val onOpenPoints: () -> Unit = {}
 )
 
 /** 设置 - 关于里的手动检查更新状态与回调。 */
@@ -444,6 +466,12 @@ class MainActivity : ComponentActivity() {
         Thread(r, "gm-update").apply { isDaemon = true }
     }
     /** 调整存储上限时的后台清理状态；为 true 时由原生 LoadingDialog 展示加载动画。 */
+    private var pointsState by mutableStateOf(PointsState())
+    private var pointsSummaryGen = 0
+    private var pointsLogGen = 0
+    /** 当前打开帖子时的来源列表，用于详情页左右横滑切换上一帖/下一帖。 */
+    private var threadSwipeList by mutableStateOf<List<ThreadItem>>(emptyList())
+    private var threadSwipeTid by mutableStateOf("")
     private var cacheLimitBusy by mutableStateOf(false)
     private var cacheAutoTrimQueued = false
     private val cacheMaintPool = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -833,6 +861,7 @@ class MainActivity : ComponentActivity() {
                             is AppRoute.Thread -> reloadThread(top.url)
                             is AppRoute.Blog -> loadBlog(top.url, force = true)
                             is AppRoute.Forum -> load(top.url, fresh = true)
+                            AppRoute.Points -> loadPointsAll(reset = false)
                             else -> Unit
                         }
                     },
@@ -1202,7 +1231,8 @@ class MainActivity : ComponentActivity() {
         onAlbum = { album -> openProfileAlbum(album) },
         onCloseAlbum = { profileVm.albumOpen = null },
         onOpenBlog = { blog -> openProfileBlog(blog) },
-        onLocalSearch = { query, self -> openProfileSearch(query, self) }
+        onLocalSearch = { query, self -> openProfileSearch(query, self) },
+        onOpenPoints = { openPoints() }
     )
 
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
@@ -1272,7 +1302,16 @@ class MainActivity : ComponentActivity() {
             onIgnoreVersion = ::ignoreUpdateVersion,
             onDismissDialog = ::dismissUpdateDialog
         ),
-        profile = profileDeps()
+        profile = profileDeps(),
+        points = PointsDeps(
+            state = pointsState,
+            onRetry = { loadPointsAll(reset = false) },
+            onQuery = { filter -> loadPointsLog(filter, 1) },
+            onPage = { page -> loadPointsLog(pointsState.filter, page) },
+            onOpenThread = { url, title -> openFromHistory(url, title) }
+        ),
+        swipe = currentSwipeDeps(),
+        onOpenTag = { url, title -> openTagPage(url, title) }
     )
 
     /** 文本里的本站帖子链接。其他网站即使路径里有 thread- 也不接管。 */
@@ -1574,7 +1613,7 @@ class MainActivity : ComponentActivity() {
             val label = e.name
             for (t in page.threads) {
                 if (!seen.add(t.tid)) continue
-                merged.add(t.copy(board = label))
+                merged.add(t.copy(board = label, boardUrl = Site.boardListUrl(u)))
             }
         }
         return sortAllFollow(ForumPage("全部关注", emptyList(), merged, emptyList(), 1, 1))
@@ -2595,6 +2634,10 @@ class MainActivity : ComponentActivity() {
         when (val n = routes.top) {
             AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep,
             is AppRoute.ProfileSearch -> report(false)
+            AppRoute.Points -> {
+                loadPointsAll(reset = false)
+                report(false)
+            }
             is AppRoute.Profile -> {
                 loadProfile(n.uid, n.name, force = true)
                 report(false)
@@ -2877,6 +2920,157 @@ class MainActivity : ComponentActivity() {
         load(url)
     }
 
+    private fun currentSwipeDeps(): ThreadSwipeDeps {
+        val top = routes.top as? AppRoute.Thread ?: return ThreadSwipeDeps()
+        val tid = tidOf(canonicalThreadUrl(top.url)).orEmpty()
+        if (tid.isBlank() || threadSwipeList.isEmpty() || tid != threadSwipeTid) return ThreadSwipeDeps()
+        val idx = threadSwipeList.indexOfFirst { tidOf(canonicalThreadUrl(it.url)) == tid }
+        if (idx < 0) return ThreadSwipeDeps()
+        return ThreadSwipeDeps(
+            hasPrev = idx > 0,
+            hasNext = idx < threadSwipeList.lastIndex,
+            onPrev = { switchSwipeThread(-1) },
+            onNext = { switchSwipeThread(1) }
+        )
+    }
+
+    private fun switchSwipeThread(direction: Int) {
+        val top = routes.top as? AppRoute.Thread ?: return
+        val tid = tidOf(canonicalThreadUrl(top.url)).orEmpty()
+        if (threadSwipeList.isEmpty() || tid != threadSwipeTid) return
+        val idx = threadSwipeList.indexOfFirst { tidOf(canonicalThreadUrl(it.url)) == tid }
+        if (idx < 0) return
+        val target = threadSwipeList.getOrNull(idx + direction) ?: return
+        Diag.log("nav", "swipe thread " + (if (direction > 0) "next" else "prev") + " -> " + target.url)
+        // 横滑切帖留在同一页、沿用来源列表；返回时仍回到原列表，不会在返回栈里堆满帖子。
+        openThreadUrl(target.url, target.title, listContext = threadSwipeList, replaceTop = true)
+    }
+
+    /** 帖子列表/详情里的标签：打开对应板块或细分标签的详情列表。 */
+    private fun openTagPage(rawUrl: String, title: String) {
+        val raw = rawUrl.trim()
+        if (raw.isBlank()) return
+        val target = if (raw.contains("mod=forumdisplay")) mobileListUrl(raw) else Site.boardListUrl(raw)
+        val top = routes.top
+        val tagTitle = title.ifBlank { "版块" }
+        val sameBoard = top is AppRoute.Forum && boardFidOf(top.url) != null &&
+            boardFidOf(top.url) == boardFidOf(target)
+        if (sameBoard) {
+            // 同板块内切标签：先更新标题与地址，再沿用 linkLoad 的原地刷新（旧列表暂时保留到新页返回）。
+            routes.replaceTop(AppRoute.Forum(target, tagTitle, top.icon), NavArrival.InPlace)
+            linkLoad(target, NavArrival.InPlace)
+            return
+        }
+        routes.push(AppRoute.Forum(target, tagTitle))
+        threadPage = null
+        forumPage = null
+        loadedForumUrl = null
+        load(target)
+    }
+
+    private fun openPoints() {
+        if (!loggedIn) {
+            openLogin()
+            return
+        }
+        routes.push(AppRoute.Points)
+        loadPointsAll(reset = true)
+    }
+
+    private fun loadPointsAll(reset: Boolean) {
+        val filter = if (reset) CreditFilter() else pointsState.filter
+        val page = if (reset) 1 else pointsState.logPage?.pageNo ?: 1
+        // 首次进入立刻显示骨架；重试时保留已有数据，只在原内容上更新。
+        pointsState = pointsState.copy(
+            filter = filter,
+            summaryLoading = true,
+            logLoading = true,
+            refreshing = pointsState.summary != null || pointsState.logPage != null,
+            error = null,
+            logError = null,
+            needLogin = false
+        )
+        loadPointsSummary()
+        loadPointsLog(filter, page)
+    }
+
+    private fun loadPointsSummary() {
+        val gen = ++pointsSummaryGen
+        Diag.log("points", "summary load gen=" + gen)
+        HttpFetch.getPage(Points.BASE_URL, fresh = true) { r ->
+            runOnUiThread {
+                if (gen != pointsSummaryGen) return@runOnUiThread
+                r.onSuccess { html ->
+                    if (Points.isLoginPage(html)) {
+                        pointsState = pointsState.copy(
+                            summaryLoading = false, logLoading = false, refreshing = false,
+                            needLogin = true, error = null
+                        )
+                        return@onSuccess
+                    }
+                    val summary = runCatching { Points.parseSummary(html) }.getOrNull()
+                    if (summary == null) {
+                        pointsState = pointsState.copy(
+                            summaryLoading = false, refreshing = false,
+                            error = "积分明细解析失败"
+                        )
+                    } else {
+                        pointsState = pointsState.copy(
+                            summary = summary, summaryLoading = false, refreshing = false,
+                            error = null, needLogin = false
+                        )
+                    }
+                }.onFailure { e ->
+                    pointsState = pointsState.copy(
+                        summaryLoading = false, refreshing = false,
+                        error = e.message ?: "积分明细加载失败"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadPointsLog(filter: CreditFilter, page: Int) {
+        val gen = ++pointsLogGen
+        val safePage = page.coerceAtLeast(1)
+        pointsState = pointsState.copy(filter = filter, logLoading = true, logError = null)
+        Diag.log("points", "log load page=" + safePage + " filter=" + filter.formBody())
+        Points.fetchLog(filter, safePage) { r ->
+            runOnUiThread {
+                if (gen != pointsLogGen) return@runOnUiThread
+                r.onSuccess { html ->
+                    if (Points.isLoginPage(html)) {
+                        pointsState = pointsState.copy(
+                            summaryLoading = false, logLoading = false, refreshing = false,
+                            needLogin = true, logError = null
+                        )
+                        return@onSuccess
+                    }
+                    val parsed = runCatching { Points.parseLog(html) }.getOrNull()
+                    if (parsed == null) {
+                        pointsState = pointsState.copy(
+                            logLoading = false, refreshing = false,
+                            logError = "积分记录解析失败"
+                        )
+                    } else {
+                        pointsState = pointsState.copy(
+                            logPage = parsed,
+                            options = if (parsed.options.usable()) parsed.options else pointsState.options,
+                            filter = filter,
+                            logLoading = false, refreshing = false,
+                            logError = null, needLogin = false
+                        )
+                    }
+                }.onFailure { e ->
+                    pointsState = pointsState.copy(
+                        logLoading = false, refreshing = false,
+                        logError = e.message ?: "积分记录加载失败"
+                    )
+                }
+            }
+        }
+    }
+
     private fun tidOf(url: String): String? =
         Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
             ?: Regex("tid=(\\d+)").find(url)?.groupValues?.get(1)
@@ -2899,17 +3093,80 @@ class MainActivity : ComponentActivity() {
     private fun looksLikeThread(html: String): Boolean =
         html.contains("id=\"postlist\"") || html.contains("id='postlist'")
 
-    private fun openThread(item: ThreadItem) = openThreadUrl(canonicalThreadUrl(item.url), item.title)
+    /** 找到点击帖子时所在的那个列表（帖子/板块/关注/发现/个人主题），顺序用于左右滑切帖。 */
+    private fun threadListContextFor(item: ThreadItem): List<ThreadItem> {
+        val tid = item.tid.ifBlank { tidOf(item.url).orEmpty() }
+        fun pick(page: ForumPage?): List<ThreadItem>? {
+            val list = page?.threads ?: return null
+            return list.takeIf { ts -> ts.any { it.tid == tid } }
+        }
+        fun exploreList(): List<ThreadItem>? {
+            val feed = exploreHome?.feeds?.getOrNull(exploreFeed) ?: return null
+            val list = feed.threads.map {
+                ThreadItem(
+                    tid = it.tid, title = it.title, url = it.url, typeName = null,
+                    author = it.author, date = "", replies = "", views = "", sticky = false,
+                    thumbs = it.thumbs, board = it.board, authorUid = it.authorUid,
+                    boardUrl = it.boardUrl
+                )
+            }
+            return list.takeIf { ts -> ts.any { it.tid == tid } }
+        }
+        val route = routes.top
+        val inRoute: List<ThreadItem>? = when (route) {
+            is AppRoute.Forum -> pick(forumPage)
+            is AppRoute.Profile -> pick(profileVm.threads)
+            AppRoute.Home -> when (homeTab) {
+                FOLLOW_TAB -> {
+                    if (currentFollowUrl() == FollowStore.ALL_URL) {
+                        pick(homeVm.followAllPage)
+                    } else {
+                        pick(currentFollowPage()) ?: pick(homeVm.followAllPage)
+                    }
+                }
+                EXPLORE_TAB -> exploreList()
+                else -> pick(profileVm.threads)
+            }
+            else -> null
+        }
+        return inRoute
+            ?: pick(forumPage)
+            ?: pick(homeVm.followAllPage)
+            ?: pick(currentFollowPage())
+            ?: pick(profileVm.threads)
+            ?: listOf(item)
+    }
+
+    private fun openThread(item: ThreadItem) {
+        openThreadUrl(canonicalThreadUrl(item.url), item.title, listContext = threadListContextFor(item))
+    }
 
     /** 从任意入口（列表 / 搜索 / 浏览记录 / 深链）打开帖子 */
-    private fun openThreadUrl(rawUrl: String, title: String) {
+    private fun openThreadUrl(
+        rawUrl: String,
+        title: String,
+        listContext: List<ThreadItem>? = null,
+        replaceTop: Boolean = false
+    ) {
         val url = canonicalThreadUrl(rawUrl)
         openThreadTid = tidOf(url)
+        val contextTid = tidOf(url).orEmpty()
+        threadSwipeList = listContext?.takeIf { list ->
+            list.any { tidOf(canonicalThreadUrl(it.url)) == contextTid }
+        }?.map { it.copy(url = canonicalThreadUrl(it.url)) }.orEmpty()
+        threadSwipeTid = if (threadSwipeList.isNotEmpty()) contextTid else ""
+        val routeTitle = title.takeIf(HistoryTitle::usable) ?: "帖子"
         // 浏览记录推迟到正文真的解析成功后再写：
         // 帖子被删/审核中时不应该留下一条「帖子」这种空标题记录。
         // 历史里已经存成「网页无法打开」的脏标题也先收起来，等正文解析出真标题再换。
-        routes.push(AppRoute.Thread(url, title.takeIf(HistoryTitle::usable) ?: "帖子"))
-        Diag.log("nav", "push thread " + url + " -> " + navTrace())
+        val topNow = routes.top
+        if (replaceTop && topNow is AppRoute.Thread) {
+            routes.replaceTop(AppRoute.Thread(url, routeTitle), NavArrival.InPlace)
+            Diag.log("nav", "replace thread " + url + " -> " + navTrace())
+        } else {
+            routes.push(AppRoute.Thread(url, routeTitle))
+            Diag.log("nav", "push thread " + url + " -> " + navTrace())
+        }
         val tid = tidOf(url)
         threadPage = null
         editPage(url) { it.copy(loading = false, error = null) }
@@ -5521,7 +5778,8 @@ class MainActivity : ComponentActivity() {
                     views = "",
                     sticky = false,
                     thumbs = it.thumbs,
-                    board = it.board
+                    board = it.board,
+                    boardUrl = it.boardUrl
                 )
             },
             onlyWhileForum = false,
@@ -5681,7 +5939,8 @@ class MainActivity : ComponentActivity() {
             feed.threads.forEach { item ->
                 out += ThreadItem(
                     item.tid, item.title, item.url, null, item.author,
-                    "", "", "", false, item.thumbs, board = item.board, authorUid = item.authorUid
+                    "", "", "", false, item.thumbs, board = item.board, authorUid = item.authorUid,
+                    boardUrl = item.boardUrl
                 )
             }
         }

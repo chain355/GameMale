@@ -372,7 +372,9 @@ object SnapshotStore {
                         thumbs = thumbs,
                         avatar = t.optString("avatar"),
                         board = t.optString("board"),
-                        authorUid = t.optString("authorUid")
+                        authorUid = t.optString("authorUid"),
+                        typeUrl = t.optString("typeUrl"),
+                        boardUrl = t.optString("boardUrl")
                     )
                 )
             }
@@ -405,6 +407,8 @@ object SnapshotStore {
                         .put("avatar", t.avatar)
                         .put("board", t.board)
                         .put("authorUid", t.authorUid)
+                        .put("typeUrl", t.typeUrl)
+                        .put("boardUrl", t.boardUrl)
                 )
             }
             val json = JSONObject().put("url", url).put("title", page.title)

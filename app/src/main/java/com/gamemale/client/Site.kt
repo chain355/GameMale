@@ -96,7 +96,11 @@ data class ThreadItem(
     /** 「全部关注」合并列表里这条帖子的来源板块名；普通板块列表为空。 */
     val board: String = "",
     /** 发帖人 UID，用于屏蔽用户（列表里拿不到时为空，回退按用户名匹配）。 */
-    val authorUid: String = ""
+    val authorUid: String = "",
+    /** 分类标签链接（forum.php?mod=forumdisplay&fid=..&filter=typeid&typeid=..）。 */
+    val typeUrl: String = "",
+    /** 来源板块根地址，合并关注列表里的板块标签点击后进入该板块。 */
+    val boardUrl: String = ""
 )
 
 data class CatTab(val label: String, val url: String)
@@ -314,7 +318,9 @@ data class ThreadPage(
     val pageCount: Int,
     val forumUrl: String?,
     val lastEdit: String = "",
-    val poll: ThreadPoll? = null
+    val poll: ThreadPoll? = null,
+    val typeUrl: String = "",
+    val forumTitle: String = ""
 )
 
 /**
@@ -1017,7 +1023,9 @@ object Site {
             val tr = tb.selectFirst("tr") ?: continue
             val a = tr.selectFirst("a.s.xst") ?: tr.selectFirst("th a[href*=thread-]") ?: continue
             val tid = tb.attr("id").removePrefix("normalthread_")
-            val typeName = tr.selectFirst("th em a")?.text()?.trim()
+            val typeAnchor = tr.selectFirst("th em a")
+            val typeName = typeAnchor?.text()?.trim()
+            val typeUrl = typeAnchor?.absUrl("href").orEmpty()
             val author = tr.selectFirst("td.by cite a")?.text() ?: ""
             val date = tr.selectFirst("td.by em")?.text() ?: ""
             val num = tr.selectFirst("td.num")?.text()?.trim() ?: ""
@@ -1028,6 +1036,7 @@ object Site {
                     title = a.text().trim(),
                     url = a.absUrl("href"),
                     typeName = typeName,
+                    typeUrl = typeUrl,
                     author = author,
                     date = date,
                     replies = parts.getOrNull(0)?.trim() ?: "",
@@ -1110,10 +1119,12 @@ object Site {
             val subject = li.selectFirst("h3.threadSubject")?.text()?.trim().orEmpty()
             if (subject.isEmpty()) continue
             // 移动版部分模板会在标题附近保留 typeid 分类链接，能取到就补上原标签
-            val typeName = li.selectFirst("a[href*=typeid=]")?.text()?.trim()
+            val typeAnchor = li.selectFirst("a[href*=typeid=]")
+            val typeName = typeAnchor?.text()?.trim()
                 ?.removeSurrounding("[", "]")
                 ?.removeSurrounding("【", "】")
                 ?.takeIf { it.isNotEmpty() }
+            val typeUrl = typeAnchor?.absUrl("href").orEmpty()
             val avatar = li.selectFirst(".h_avatar img")?.let { img ->
                 listOf("src", "data-src").firstNotNullOfOrNull { key ->
                     preferHttps(img.absUrl(key)).takeIf { it.startsWith("http") }
@@ -1130,6 +1141,7 @@ object Site {
                     title = subject,
                     url = SITE + "thread-$tid-1-1.html",
                     typeName = typeName,
+                    typeUrl = typeUrl,
                     author = li.selectFirst(".threadListTit h4")?.ownText()?.trim().orEmpty(),
                     date = date,
                     replies = li.selectFirst(".replies")?.text()?.trim().orEmpty(),
@@ -1165,8 +1177,11 @@ object Site {
         }.orEmpty()
         val subject = doc.selectFirst("#thread_subject")?.text()?.trim()
             ?.takeIf { it.isNotEmpty() } ?: fallbackTitle
-        val typeName = doc.selectFirst("h1.ts a")?.text()?.trim()?.removeSurrounding("[", "]")
+        val typeAnchor = doc.selectFirst("h1.ts a")
+        val typeName = typeAnchor?.text()?.trim()?.removeSurrounding("[", "]")
+        val typeUrl = typeAnchor?.absUrl("href").orEmpty()
         val forumUrl = doc.selectFirst("#pt a[href*=forumdisplay], #pt a[href*=forum-]")?.absUrl("href")
+        val forumTitle = doc.select("#pt .z a[href*=forum-]").lastOrNull()?.text()?.trim().orEmpty()
 
         val posts = ArrayList<PostItem>()
         // 正常帖子是 table.plhin；个别页面（比如带 highlight 参数、或某些模板）会退化成别的 table/div
@@ -1324,7 +1339,10 @@ object Site {
             ?.let { t -> Regex("于\\s*(.+?)\\s*编辑").find(t)?.groupValues?.get(1) ?: t }
             .orEmpty().trim()
         val (pages, pageNo, pageCount) = pagination(doc)
-        return ThreadPage(subject, typeName, posts, pages, pageNo, pageCount, forumUrl, lastEdit, parsePoll(doc))
+        return ThreadPage(
+            subject, typeName, posts, pages, pageNo, pageCount, forumUrl, lastEdit,
+            parsePoll(doc), typeUrl, forumTitle
+        )
     }
 
     /**
@@ -1478,7 +1496,9 @@ object Site {
             val author = li.select("p a[href*=space-uid]").lastOrNull()?.text()?.trim().orEmpty()
             val date = li.select("p span").firstOrNull { it.text().contains("-") || it.text().contains(":") }
                 ?.text()?.trim().orEmpty()
-            val typeName = li.selectFirst("p a[href*=forum-]")?.text()?.trim()
+            val typeAnchor = li.selectFirst("p a[href*=forum-]")
+            val typeName = typeAnchor?.text()?.trim()
+            val boardUrl = typeAnchor?.absUrl("href").orEmpty()
             if (out.any { it.tid == tid }) continue
             out.add(
                 ThreadItem(
@@ -1490,7 +1510,8 @@ object Site {
                     date = date,
                     replies = replies,
                     views = views,
-                    sticky = false
+                    sticky = false,
+                    boardUrl = boardUrl
                 )
             )
             if (out.size >= 60) break

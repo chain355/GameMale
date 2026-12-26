@@ -304,6 +304,8 @@ import com.itos.coui.text.CouiTextKind
 import com.itos.coui.theme.LocalCouiTextStyle
 import com.itos.coui.text.Text as CouiText
 import com.itos.coui.menu.rememberCouiWindowBackdrop
+import com.itos.coui.picker.CalendarPicker
+import java.time.LocalDate
 import com.itos.coui.chip.ChipTab
 import com.itos.coui.chip.ChipTabRow
 import com.itos.coui.chip.CouiChipTabDefaults
@@ -1897,7 +1899,8 @@ fun AppUi(
     val update = overlay.update
     CompositionLocalProvider(
         LocalDensity provides Density(baseDensity.density, fontScale),
-        LocalThreadHint provides { tid -> ThreadHintStore.hint(tid) }
+        LocalThreadHint provides { tid -> ThreadHintStore.hint(tid) },
+        LocalOpenTag provides overlay.onOpenTag
     ) {
     val forumListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
@@ -2390,6 +2393,7 @@ fun AppUi(
                     AppRoute.Settings -> "设置"
                     AppRoute.Search -> "搜索"
                     AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
+                    AppRoute.Points -> "我的积分"
                     is AppRoute.Forum -> page.title.ifEmpty { "版块" }
                     is AppRoute.Profile -> overlay.profile.vm?.overview?.username?.takeIf { it.isNotBlank() }
                         ?: page.name.ifEmpty { "个人主页" }
@@ -2659,6 +2663,8 @@ fun AppUi(
                                                     showFollow = false,
                                                     readTids = readTids,
                                                     isMyPage = true,
+                                                    onOpenPoints = overlay.profile.onOpenPoints,
+                                                    showPoints = true,
                                                     watchEntries = watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts, it.tag) },
                                                     historyEntries = history,
                                                     watchListState = watchListState,
@@ -2883,7 +2889,8 @@ fun AppUi(
                                                 onOpenProfile = overlay.profile.onOpenProfile,
                                                 blockedUsers = overlay.profile.blockedUsers,
                                                 onFloorSend = onFloorSend,
-                                                postStandard = dataManage.postStandardMode
+                                                postStandard = dataManage.postStandardMode,
+                                                swipe = overlay.swipe
                                             )
                                         }
                                     }
@@ -2931,6 +2938,20 @@ fun AppUi(
                                         blurBg = blurBg,
                                         pageBackdrop = chromeBackdrop,
                                         chromeActive = true,
+                                        onOpenPoints = overlay.profile.onOpenPoints,
+                                        showPoints = profile.uid == currentAccountId,
+                                    )
+                                }
+                            }
+                            entry<AppRoute.Points> {
+                                ScenePage(AppRoute.Points) {
+                                    PointsView(
+                                        state = overlay.points.state,
+                                        onRetry = overlay.points.onRetry,
+                                        onQuery = overlay.points.onQuery,
+                                        onPage = overlay.points.onPage,
+                                        onOpenThread = overlay.points.onOpenThread,
+                                        onLogin = onLogin
                                     )
                                 }
                             }
@@ -6011,7 +6032,7 @@ private fun HistoryView(
                         }
                     ) {
                         Column {
-                            val shownTags = threadTagsOf(e.tag)
+                            val shownTags = threadTagLinksOf(e.tag to "")
                             if (shownTags.isNotEmpty()) {
                                 ThreadTagRow(shownTags)
                                 Spacer(Modifier.height(6.dp))
@@ -7022,12 +7043,12 @@ private fun DiscoverThreadList(
                     .clickable { onOpenThread(item) }
             ) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    val tags = threadTagsOf(thread.board)
+                    val tags = threadTagLinksOf(thread.board to thread.boardUrl)
                     if (tags.isNotEmpty()) {
                         ThreadTagRow(
                             tags,
-                            onTagClick = {
-                                if (thread.boardUrl.isNotEmpty()) onOpenBoard(thread.board, thread.boardUrl, "")
+                            onTagClick = { tag ->
+                                if (tag.url.isNotEmpty()) onOpenBoard(tag.label, tag.url, "")
                             }
                         )
                         Spacer(Modifier.height(6.dp))
@@ -7598,29 +7619,42 @@ private fun HomeBoardPage(
     }
 }
 
+private val LocalOpenTag = androidx.compose.runtime.staticCompositionLocalOf<(String, String) -> Unit> {
+    { _, _ -> }
+}
+
+private data class ThreadTag(val label: String, val url: String)
+
 /**
  * 帖子标签收集与去重：
- * - 完全相同的标签只保留一个；
+ * - 完全相同的标签只保留一个（同标签优先保留有链接的）；
  * - 被更长标签包含的短标签省略（如「和谐动漫 - 兽人向」与「兽人向」同时存在时只留前者）；
  * - 保持原顺序，列表卡片统一显示在标题上方。
  */
-private fun threadTagsOf(vararg raw: String?): List<String> {
-    val unique = ArrayList<String>()
-    for (r in raw) {
-        val tag = r?.trim().orEmpty()
-        if (tag.isNotEmpty() && tag !in unique) unique.add(tag)
+private fun threadTagLinksOf(vararg raw: Pair<String?, String?>): List<ThreadTag> {
+    val unique = ArrayList<ThreadTag>()
+    for ((labelRaw, urlRaw) in raw) {
+        val label = labelRaw?.trim().orEmpty()
+        val url = urlRaw?.trim().orEmpty()
+        if (label.isEmpty()) continue
+        val at = unique.indexOfFirst { it.label == label }
+        if (at >= 0) {
+            if (unique[at].url.isBlank() && url.isNotBlank()) unique[at] = ThreadTag(label, url)
+            continue
+        }
+        unique.add(ThreadTag(label, url))
     }
     if (unique.size <= 1) return unique
     return unique.filter { tag ->
-        unique.none { other -> other.length > tag.length && other.contains(tag) }
+        unique.none { other -> other.label.length > tag.label.length && other.label.contains(tag.label) }
     }
 }
 
 @Composable
 private fun ThreadTagRow(
-    tags: List<String>,
+    tags: List<ThreadTag>,
     modifier: Modifier = Modifier,
-    onTagClick: ((String) -> Unit)? = null,
+    onTagClick: ((ThreadTag) -> Unit)? = null,
 ) {
     if (tags.isEmpty()) return
     val colors = CouiTheme.colorScheme
@@ -7630,16 +7664,17 @@ private fun ThreadTagRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         tags.forEach { tag ->
+            val clickable = onTagClick != null && tag.url.isNotBlank()
             Box(
                 Modifier
                     .weight(1f, fill = false)
                     .clip(RoundedCornerShape(8.dp))
                     .background(colors.accent.copy(alpha = 0.14f))
-                    .then(if (onTagClick != null) Modifier.clickable { onTagClick(tag) } else Modifier)
+                    .then(if (clickable) Modifier.clickable { onTagClick?.invoke(tag) } else Modifier)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Txt(
-                    tag,
+                    tag.label,
                     size = 11.sp,
                     color = colors.accent,
                     maxLines = 1,
@@ -7673,6 +7708,7 @@ private fun ForumView(
     listHeader: (@Composable () -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
+    val openTag = LocalOpenTag.current
     val density = LocalDensity.current
     val thresholdPx = with(density) { 64.dp.toPx() }
     val restPx = with(density) { 48.dp.toPx() }
@@ -7807,9 +7843,12 @@ private fun ForumView(
                     boundsKey = if (markBounds) threadBoundsKey(t.url) else null
                 ) {
                     Column {
-                        val tags = threadTagsOf(t.board, t.typeName)
+                        val tags = threadTagLinksOf(
+                            t.board to t.boardUrl,
+                            t.typeName to t.typeUrl.ifBlank { t.boardUrl }
+                        )
                         if (tags.isNotEmpty()) {
-                            ThreadTagRow(tags)
+                            ThreadTagRow(tags, onTagClick = { tag -> if (tag.url.isNotBlank()) openTag(tag.url, tag.label) })
                             Spacer(Modifier.height(6.dp))
                         }
                         Txt(
@@ -8461,8 +8500,10 @@ private fun ThreadView(
     blockedUsers: List<BlockedUser> = emptyList(),
     onFloorSend: (String, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, done -> done(false, "") },
     postStandard: Boolean = false,
+    swipe: ThreadSwipeDeps = ThreadSwipeDeps(),
 ) {
     val colors = CouiTheme.colorScheme
+    val openTag = LocalOpenTag.current
     val attachOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
     val pollTop = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
     var pollJump by remember { mutableStateOf(0) }
@@ -8525,7 +8566,63 @@ private fun ThreadView(
     fun openFloorComposer(pid: String, uid: String, target: String) {
         FloorReplyUi.show(floorOwner, pid, uid, target, onFloorSend)
     }
-    Box(Modifier.fillMaxSize()) {
+    // 帖子详情横滑切帖：先随着滑动距离渐显左右竖排提示，越过阈值震动并改为「松手后查看」；
+    // 回滑到阈值以内恢复原文案且可再次震动，松手时只在已越过阈值时切帖。
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val swipeThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 88.dp.toPx() }
+    val swipeMax = with(androidx.compose.ui.platform.LocalDensity.current) { 140.dp.toPx() }
+    var swipeDx by remember { mutableStateOf(0f) }
+    var swipeDir by remember { mutableStateOf(0) } // -1 上一帖 / 1 下一帖
+    var swipeArmed by remember { mutableStateOf(false) }
+    val swipeTarget = if (swipeDir < 0) swipe.hasPrev else if (swipeDir > 0) swipe.hasNext else false
+    fun resetSwipe() {
+        swipeDx = 0f
+        swipeDir = 0
+        swipeArmed = false
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(swipe.hasPrev, swipe.hasNext, page?.posts?.firstOrNull()?.pid) {
+                detectHorizontalDragGestures(
+                    onDragStart = { resetSwipe() },
+                    onDragEnd = {
+                        val trigger = swipeArmed && swipeDir != 0 && kotlin.math.abs(swipeDx) >= swipeThreshold
+                        val dir = swipeDir
+                        resetSwipe()
+                        if (trigger) {
+                            if (dir < 0) swipe.onPrev() else swipe.onNext()
+                        }
+                    },
+                    onDragCancel = { resetSwipe() }
+                ) { change, dragAmount ->
+                    change.consume()
+                    val raw = (swipeDx + dragAmount).coerceIn(-swipeMax, swipeMax)
+                    val dir = when {
+                        raw > 10f -> -1
+                        raw < -10f -> 1
+                        else -> 0
+                    }
+                    if (dir == 0) {
+                        swipeDx = 0f
+                        swipeDir = 0
+                        swipeArmed = false
+                    } else {
+                        val hasTarget = if (dir < 0) swipe.hasPrev else swipe.hasNext
+                        // 没有相邻帖时只保留轻微跟手位移，不触发震动和切帖。
+                        swipeDx = if (hasTarget) raw else raw * 0.2f
+                        swipeDir = dir
+                        val armed = hasTarget && kotlin.math.abs(raw) >= swipeThreshold
+                        if (armed && !swipeArmed) {
+                            haptics.performHapticFeedback(
+                                androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                            )
+                        }
+                        swipeArmed = armed
+                    }
+                }
+            }
+    ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         state = listState,
@@ -8539,10 +8636,25 @@ private fun ThreadView(
                     if (!p.typeName.isNullOrEmpty() || p.poll != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (!p.typeName.isNullOrEmpty()) {
+                                val tagUrl = p.typeUrl.ifBlank {
+                                    p.forumUrl?.let { Site.boardListUrl(it) }.orEmpty()
+                                }
+                                val tagTitle = if (p.typeUrl.contains("typeid=") && !p.typeName.isNullOrBlank() &&
+                                    !p.forumTitle.isNullOrBlank() && p.forumTitle != p.typeName
+                                ) {
+                                    p.forumTitle + " · " + p.typeName
+                                } else {
+                                    p.forumTitle.ifBlank { p.typeName.orEmpty() }
+                                }
                                 Box(
                                     Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(colors.accent.copy(alpha = 0.14f))
+                                        .then(
+                                            if (tagUrl.isNotBlank()) {
+                                                Modifier.clickable { openTag(tagUrl, tagTitle) }
+                                            } else Modifier
+                                        )
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) { Txt(p.typeName, size = 11.sp, color = colors.accent) }
                             }
@@ -8833,6 +8945,29 @@ private fun ThreadView(
         }
         if (p.pageCount > 1) {
             item { PagerRow(p.pageNo, p.pageCount, p.pages, onLoad) }
+        }
+    }
+    if (swipeDir != 0 && swipeTarget && swipeDx != 0f) {
+        val progress = (kotlin.math.abs(swipeDx) / swipeThreshold).coerceIn(0f, 1f)
+        val label = if (swipeArmed) {
+            if (swipeDir > 0) "松手后查看下一帖" else "松手后查看上一帖"
+        } else {
+            if (swipeDir > 0) "继续滑动查看下一帖" else "继续滑动查看上一帖"
+        }
+        Box(
+            Modifier
+                .align(if (swipeDir > 0) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 3.dp)
+                .graphicsLayer { alpha = progress }
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                label.forEach { ch ->
+                    Txt(ch.toString(), size = 13.sp, color = colors.accent)
+                }
+            }
         }
     }
     }
@@ -12345,6 +12480,8 @@ private fun ProfileContent(
     blurBg: Boolean = false,
     pageBackdrop: CouiBackdrop? = null,
     chromeActive: Boolean = false,
+    onOpenPoints: () -> Unit = {},
+    showPoints: Boolean = false,
 ) {
     val overlayChrome = LocalOverlayChrome.current
     val vm = pvm ?: return
@@ -12614,6 +12751,15 @@ private fun ProfileContent(
                 if (showFollow) {
                     Spacer(Modifier.width(10.dp))
                     FollowToggleButton(followed, onToggleFollow)
+                } else if (showPoints) {
+                    Spacer(Modifier.width(10.dp))
+                    // 与头像信息整行中线对齐的 COUI 次级按钮，进入积分二级页。
+                    CouiCapsuleButton(
+                        text = "我的积分",
+                        onClick = onOpenPoints,
+                        primary = false,
+                        modifier = Modifier.height(38.dp)
+                    )
                 }
             }
             if (own) {
@@ -12723,6 +12869,7 @@ private fun ProfileThreadsPane(
     topInset: Dp = 0.dp,
 ) {
     val colors = CouiTheme.colorScheme
+    val openPointTag = LocalOpenTag.current
     val q = query.trim()
     val shown = if (q.isEmpty()) threads else threads.filter {
         it.title.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true)
@@ -12758,9 +12905,14 @@ private fun ProfileThreadsPane(
                 boundsKey = threadBoundsKey(t.url)
             ) {
                 Column {
-                    val tags = threadTagsOf(t.board, t.typeName)
+                    val tags = threadTagLinksOf(
+                        t.board to t.boardUrl,
+                        t.typeName to t.typeUrl.ifBlank { t.boardUrl }
+                    )
                     if (tags.isNotEmpty()) {
-                        ThreadTagRow(tags)
+                        ThreadTagRow(tags, onTagClick = { tag ->
+                            if (tag.url.isNotBlank()) openPointTag(tag.url, tag.label)
+                        })
                         Spacer(Modifier.height(6.dp))
                     }
                     Txt(
@@ -14123,5 +14275,584 @@ private fun FollowManageList(
                 }
             }
         }
+    }
+}
+
+// ———————————————————————— 我的积分 ————————————————————————
+
+private fun pointsDateOf(raw: String): LocalDate? =
+    runCatching { LocalDate.parse(raw.trim()) }.getOrNull()
+
+private fun pointsDateLabel(raw: String): String =
+    raw.trim().ifBlank { "不限" }
+
+@Composable
+private fun PointsView(
+    state: PointsState,
+    onRetry: () -> Unit,
+    onQuery: (CreditFilter) -> Unit,
+    onPage: (Int) -> Unit,
+    onOpenThread: (String, String) -> Unit,
+    onLogin: () -> Unit = {}
+) {
+    val colors = CouiTheme.colorScheme
+    var appeared by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { appeared = true }
+    // 进程重建后恢复在积分页时兜底拉一次；已有数据不重复请求。
+    LaunchedEffect(Unit) {
+        if (!state.summaryLoading && !state.logLoading && state.summary == null &&
+            state.logPage == null && state.error == null && state.logError == null && !state.needLogin
+        ) {
+            onRetry()
+        }
+    }
+    var draft by remember { mutableStateOf(state.filter) }
+    LaunchedEffect(state.filter) { draft = state.filter }
+    var dateDialog by remember { mutableStateOf("") } // "start" / "end"
+    var draftDate by remember { mutableStateOf(LocalDate.now()) }
+    val options = remember(state.options) {
+        if (state.options.usable()) state.options else CreditFilterOptions.defaults()
+    }
+    val today = LocalDate.now()
+    val firstDay = LocalDate.of(2000, 1, 1)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().background(colors.background),
+        contentPadding = PaddingValues(
+            start = 12.dp, end = 12.dp,
+            top = 8.dp + LocalBarInset.current, bottom = 110.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (state.needLogin) {
+            item {
+                AnimatedVisibility(
+                    visible = appeared,
+                    enter = fadeIn(tween(240)) + slideInVertically(tween(280)) { it / 6 },
+                    exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 6 }
+                ) {
+                    CardBox {
+                        Column(
+                            Modifier.fillMaxWidth().padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Txt("登录后查看我的积分", size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface)
+                            Spacer(Modifier.height(10.dp))
+                            CouiCapsuleButton(
+                                text = "去登录",
+                                onClick = onLogin,
+                                primary = true,
+                                modifier = Modifier.height(40.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            return@LazyColumn
+        }
+
+        item {
+            AnimatedVisibility(
+                visible = appeared && (state.summary != null || state.summaryLoading || state.error != null),
+                enter = fadeIn(tween(260)) + slideInVertically(tween(300)) { -it / 6 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { -it / 6 }
+            ) {
+                PointsSummaryCard(state, onRetry)
+            }
+        }
+
+        item {
+            AnimatedVisibility(
+                visible = appeared && (state.logPage != null || state.logLoading || state.logError != null),
+                enter = fadeIn(tween(280, delayMillis = 40)) +
+                    slideInVertically(tween(320, delayMillis = 40)) { -it / 6 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { -it / 6 }
+            ) {
+                PointsFilterCard(
+                    filter = draft,
+                    options = options,
+                    busy = state.logLoading,
+                    onFilter = { draft = it },
+                    onQuery = { onQuery(draft) },
+                    onReset = {
+                        val reset = CreditFilter()
+                        draft = reset
+                        onQuery(reset)
+                    },
+                    onPickStart = {
+                        draftDate = pointsDateOf(draft.starttime) ?: today
+                        dateDialog = "start"
+                    },
+                    onPickEnd = {
+                        draftDate = pointsDateOf(draft.endtime) ?: today
+                        dateDialog = "end"
+                    }
+                )
+            }
+        }
+
+        val page = state.logPage
+        if (page != null) {
+            if (page.records.isEmpty()) {
+                item {
+                    Box(
+                        Modifier.fillMaxWidth().padding(vertical = 26.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Txt("没有符合条件的积分记录", size = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                }
+            } else {
+                itemsIndexed(
+                    page.records,
+                    key = { idx, rec -> "${page.pageNo}-$idx-${rec.time}-${rec.opName}" }
+                ) { _, rec ->
+                    PointsRecordCard(rec, onOpenThread)
+                }
+            }
+            if (page.pageCount > 1) {
+                item {
+                    PagerRow(page.pageNo, page.pageCount, page.pages) { url, _ ->
+                        onPage(Points.pageOf(url))
+                    }
+                }
+            }
+        } else if (state.logLoading) {
+            item {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Txt("正在加载积分记录…", size = 13.sp, color = colors.onSurfaceVariant)
+                }
+            }
+        }
+
+        if (state.logError != null) {
+            item {
+                PointsMessageRow(state.logError, onRetry)
+            }
+        }
+    }
+
+    if (dateDialog.isNotEmpty()) {
+        val startMode = dateDialog == "start"
+        val start = pointsDateOf(draft.starttime)
+        val end = pointsDateOf(draft.endtime)
+        val minDate = if (startMode) firstDay else (start ?: firstDay).coerceAtMost(today)
+        val maxDate = if (startMode) (end ?: today).coerceAtMost(today) else today
+        PointsDateDialog(
+            title = if (startMode) "选择开始日期" else "选择结束日期",
+            initial = draftDate,
+            minDate = minDate,
+            maxDate = maxDate.coerceAtLeast(minDate),
+            onDismiss = { dateDialog = "" },
+            onConfirm = { picked ->
+                draft = if (startMode) {
+                    val oldEnd = pointsDateOf(draft.endtime)
+                    val next = draft.copy(starttime = picked.toString())
+                    if (oldEnd != null && picked > oldEnd) next.copy(endtime = "") else next
+                } else {
+                    draft.copy(endtime = picked.toString())
+                }
+                dateDialog = ""
+            }
+        )
+    }
+}
+
+@Composable
+private fun PointsSummaryCard(state: PointsState, onRetry: () -> Unit) {
+    val colors = CouiTheme.colorScheme
+    CardBox {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(
+                    "积分明细", Modifier.weight(1f),
+                    size = 16.sp, weight = FontWeight.Bold, color = colors.onSurface
+                )
+                AnimatedVisibility(
+                    visible = state.summaryLoading,
+                    enter = fadeIn(tween(160)),
+                    exit = fadeOut(tween(160))
+                ) {
+                    Txt("加载中…", size = 11.sp, color = colors.onSurfaceVariant)
+                }
+            }
+            val summary = state.summary
+            if (summary == null) {
+                Spacer(Modifier.height(10.dp))
+                if (state.error != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt(
+                            state.error, Modifier.weight(1f),
+                            size = 13.sp, color = colors.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        CouiCapsuleButton(
+                            text = "重试", onClick = onRetry, primary = false,
+                            modifier = Modifier.height(34.dp)
+                        )
+                    }
+                } else {
+                    Txt("正在加载积分明细…", size = 13.sp, color = colors.onSurfaceVariant)
+                }
+            } else {
+                Spacer(Modifier.height(10.dp))
+                summary.balances.chunked(2).forEach { rowItems ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { b ->
+                            PointsBalanceCell(b, Modifier.weight(1f))
+                        }
+                        if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Txt("总积分", size = 12.sp, color = colors.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Txt(
+                        summary.total.ifBlank { "—" },
+                        size = 21.sp, weight = FontWeight.Bold, color = colors.accent
+                    )
+                }
+                if (summary.formula.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Txt(summary.formula, size = 11.sp, color = colors.onSurfaceVariant)
+                }
+                if (state.error != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt(
+                            state.error, Modifier.weight(1f),
+                            size = 12.sp, color = colors.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        CouiCapsuleButton(
+                            text = "重试", onClick = onRetry, primary = false,
+                            modifier = Modifier.height(32.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PointsBalanceCell(balance: CreditBalance, modifier: Modifier = Modifier) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.background.copy(alpha = 0.48f))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Txt(balance.name, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+        Spacer(Modifier.height(3.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Txt(
+                balance.amount.ifBlank { "—" },
+                size = 16.sp, weight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1
+            )
+            if (balance.unit.isNotBlank()) {
+                Spacer(Modifier.width(3.dp))
+                Txt(balance.unit, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PointsFilterCard(
+    filter: CreditFilter,
+    options: CreditFilterOptions,
+    busy: Boolean,
+    onFilter: (CreditFilter) -> Unit,
+    onQuery: () -> Unit,
+    onReset: () -> Unit,
+    onPickStart: () -> Unit,
+    onPickEnd: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    CardBox {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(
+                    "积分记录", Modifier.weight(1f),
+                    size = 16.sp, weight = FontWeight.Bold, color = colors.onSurface
+                )
+                AnimatedVisibility(
+                    visible = busy,
+                    enter = fadeIn(tween(160)),
+                    exit = fadeOut(tween(160))
+                ) {
+                    Txt("正在查询…", size = 11.sp, color = colors.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PointsDropdown(
+                    label = "积分类型",
+                    selected = filter.exttype,
+                    options = options.exttypes,
+                    onPick = { onFilter(filter.copy(exttype = it)) },
+                    modifier = Modifier.weight(1f)
+                )
+                PointsDropdown(
+                    label = "收支",
+                    selected = filter.income,
+                    options = options.incomes,
+                    onPick = { onFilter(filter.copy(income = it)) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            PointsDropdown(
+                label = "操作类型",
+                selected = filter.optype,
+                options = options.optypes,
+                onPick = { onFilter(filter.copy(optype = it)) },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PointsDateField(
+                    label = "开始日期", value = filter.starttime, onClick = onPickStart,
+                    modifier = Modifier.weight(1f)
+                )
+                PointsDateField(
+                    label = "结束日期", value = filter.endtime, onClick = onPickEnd,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CouiCapsuleButton(
+                    text = "重置", onClick = onReset, primary = false,
+                    enabled = !busy, modifier = Modifier.height(38.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                CouiCapsuleButton(
+                    text = "查询", onClick = onQuery, primary = true,
+                    enabled = !busy, modifier = Modifier.height(38.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PointsDropdown(
+    label: String,
+    selected: String,
+    options: List<Pair<String, String>>,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = CouiTheme.colorScheme
+    var open by remember { mutableStateOf(false) }
+    val anchor = rememberCouiMenuAnchor()
+    val shown = options.firstOrNull { it.first == selected }?.second
+        ?: options.firstOrNull()?.second.orEmpty()
+    Column(modifier) {
+        Txt(label, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.background.copy(alpha = 0.55f))
+                .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                .couiMenuAnchor(anchor)
+                .clickable { anchor.open { open = true } }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Txt(
+                shown, Modifier.weight(1f),
+                size = 13.sp, color = colors.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(4.dp))
+            IconImg(CouiIcons.Filled.Popup, 13.dp, colors.onSurfaceVariant)
+        }
+    }
+    CouiMenu(
+        expanded = open,
+        onDismissRequest = { open = false },
+        items = options.map { (value, text) ->
+            CouiMenuItem(value = value, text = text, selected = value == selected)
+        },
+        onItemClick = { picked ->
+            open = false
+            onPick(picked.value)
+        },
+        anchor = anchor,
+        offset = DpOffset(0.dp, 6.dp),
+        showSelectionCheckmark = false
+    )
+}
+
+@Composable
+private fun PointsDateField(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = CouiTheme.colorScheme
+    Column(modifier) {
+        Txt(label, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.background.copy(alpha = 0.55f))
+                .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                .clickable { onClick() }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Txt(
+                pointsDateLabel(value), Modifier.weight(1f),
+                size = 13.sp,
+                color = if (value.isBlank()) colors.onSurfaceVariant else colors.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(4.dp))
+            Txt("选择", size = 11.sp, color = colors.accent, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun PointsDateDialog(
+    title: String,
+    initial: LocalDate,
+    minDate: LocalDate,
+    maxDate: LocalDate,
+    onDismiss: () -> Unit,
+    onConfirm: (LocalDate) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (glassAllowed() && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    val safeMin = minDate.coerceAtMost(maxDate)
+    val safeMax = maxDate.coerceAtLeast(safeMin)
+    var picked by remember(title, initial, safeMin, safeMax) {
+        mutableStateOf(initial.coerceIn(safeMin, safeMax))
+    }
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = onDismiss,
+        title = title,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+        confirmAction = CouiDialogAction(
+            text = "确定",
+            onClick = { onConfirm(picked) },
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+        ),
+        dismissAction = CouiDialogAction(text = "取消", onClick = onDismiss),
+        content = {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+                CalendarPicker(
+                    value = picked,
+                    onValueChange = { picked = it },
+                    dark = dark,
+                    accent = colors.accent,
+                    minDate = safeMin,
+                    maxDate = safeMax,
+                    today = LocalDate.now(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    )
+}
+
+@Composable
+private fun PointsRecordCard(record: CreditLogRecord, onOpenThread: (String, String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val link = record.detailUrl
+    CardBox(onClick = link?.let { { onOpenThread(it, "帖子") } }) {
+        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Txt(
+                    record.opName.ifBlank { "积分变更" }, Modifier.weight(1f),
+                    size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(8.dp))
+                Txt(record.time, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+            }
+            if (record.changes.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    record.changes.take(3).forEach { c ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Txt(c.name, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                            Spacer(Modifier.width(3.dp))
+                            Txt(
+                                c.amount, size = 13.sp, weight = FontWeight.SemiBold,
+                                color = if (c.positive) Color(0xFF2F9E63) else Color(0xFFE5484D),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+            if (record.detailText.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(
+                        record.detailText,
+                        Modifier.weight(1f),
+                        size = 12.sp,
+                        color = if (link != null) colors.accent else colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        decoration = if (link != null) TextDecoration.Underline else null
+                    )
+                    if (link != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Txt("查看帖子", size = 11.sp, color = colors.accent, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PointsMessageRow(message: String, onRetry: () -> Unit) {
+    val colors = CouiTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Txt(
+            message, Modifier.weight(1f),
+            size = 13.sp, color = colors.onSurfaceVariant
+        )
+        Spacer(Modifier.width(8.dp))
+        CouiCapsuleButton(
+            text = "重试", onClick = onRetry, primary = false,
+            modifier = Modifier.height(34.dp)
+        )
     }
 }
