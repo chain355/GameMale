@@ -22,6 +22,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.navigationevent.NavigationEvent
@@ -1345,6 +1346,7 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     AppRoute.Search -> "search"
     AppRoute.Settings -> "settings"
     AppRoute.Attachments -> "attachments"
+    AppRoute.Points -> "points"
     else -> null
 }
 
@@ -2407,7 +2409,8 @@ fun AppUi(
                 // 背景、顶栏、内容和本页按钮在同一层里，返回时才是整页一起动。
                 // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
-                val inPlace = nav.arrivalOf(page) == NavArrival.InPlace
+                // Enter 才从点击处展开；InPlace 原地刷新，Swipe 由 NavDisplay 负责横向平移。
+                val inPlace = nav.arrivalOf(page) != NavArrival.Enter
                 // Android 14 才支持 COUI 大顶栏里的 #version 300 着色器；Android 13 退回普通 56dp 顶栏，
                 // 否则首页/设置页首帧就会在 CouiLargeTopAppBar 的按钮渲染器里编译失败闪退。
                 val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting && floatingChromeAllowed()
@@ -3047,7 +3050,26 @@ fun AppUi(
                 entries = entries,
                 modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
-                    val inPlace = nav.arrivalOf(nav.top) == NavArrival.InPlace
+                    val arrival = nav.arrivalOf(nav.top)
+                    val inPlace = arrival == NavArrival.InPlace
+                    // 横滑切帖：新帖从手指滑入的一侧进入，旧帖继续滑出。
+                    if (arrival == NavArrival.SwipeNext || arrival == NavArrival.SwipePrev) {
+                        NavMotion.popping = false
+                        NavMotion.predictive = false
+                        NavMotion.gestureCommit = false
+                        NavMotion.enterHeld = false
+                        val next = arrival == NavArrival.SwipeNext
+                        ContentTransform(
+                            targetContentEnter = slideInHorizontally(
+                                tween(300, easing = pageMotionEasing)
+                            ) { width -> if (next) width else -width },
+                            initialContentExit = slideOutHorizontally(
+                                tween(300, easing = pageMotionEasing)
+                            ) { width -> if (next) -width else width },
+                            targetContentZIndex = 1f,
+                            sizeTransform = null,
+                        )
+                    } else {
                     // 手势取消不改 enterToken，但导航库会走这条正向过渡。已经展开过的页不能再设 enterHeld。
                     val gestureReturn = NavMotion.predictive || NavMotion.gestureCommit ||
                         (nav.enterToken > 0 && nav.enterToken == NavMotion.settledToken)
@@ -3075,6 +3097,7 @@ fun AppUi(
                         } else {
                             pageBoundsTransform(incomingOnTop = true)
                         }
+                    }
                     }
                 },
                 popTransitionSpec = {
@@ -8104,11 +8127,20 @@ private fun PagerRow(pageNo: Int, pageCount: Int, pages: List<Pair<Int, String>>
             for (n in start until (start + 7).coerceAtMost(pageCount)) shown.add(n)
             if (pageCount !in shown) shown.add(pageCount)
         }
-        shown.forEach { n ->
-            val url = byNo[n] ?: return@forEach
+        shown.forEachIndexed { idx, n ->
+            // 当前页附近的连续页码与尾页之间补省略号，避免出现「7」「71」紧挨着。
+            if (idx > 0 && n > shown[idx - 1] + 1) {
+                Box(
+                    Modifier.size(width = 20.dp, height = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Txt("…", size = 14.sp, color = colors.onSurfaceVariant)
+                }
+            }
+            val url = byNo[n] ?: return@forEachIndexed
             Box(
                 Modifier
-                    .padding(horizontal = 3.dp)
+                    .padding(horizontal = 2.dp)
                     .size(width = 34.dp, height = 32.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(if (n == pageNo) colors.accent else colors.container)
@@ -8568,30 +8600,140 @@ private fun ThreadView(
     }
     // 帖子详情横滑切帖：先随着滑动距离渐显左右竖排提示，越过阈值震动并改为「松手后查看」；
     // 回滑到阈值以内恢复原文案且可再次震动，松手时只在已越过阈值时切帖。
+    // 手势期间整个正文列表跟着手指平移；取消时弹性回位，触发后旧页保持当前位移交给导航层滑出。
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val swipeThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 88.dp.toPx() }
-    val swipeMax = with(androidx.compose.ui.platform.LocalDensity.current) { 140.dp.toPx() }
+    val swipeMax = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.toPx() }
     var swipeDx by remember { mutableStateOf(0f) }
     var swipeDir by remember { mutableStateOf(0) } // -1 上一帖 / 1 下一帖
     var swipeArmed by remember { mutableStateOf(false) }
+    var swipeDragging by remember { mutableStateOf(false) }
+    var swipeCommitted by remember { mutableStateOf(false) }
+    val contentShift by animateFloatAsState(
+        targetValue = if (swipeDragging || swipeCommitted) swipeDx else 0f,
+        animationSpec = if (swipeDragging || swipeCommitted) snap()
+        else tween(220, easing = pageMotionEasing),
+        label = "thread-swipe-shift"
+    )
     val swipeTarget = if (swipeDir < 0) swipe.hasPrev else if (swipeDir > 0) swipe.hasNext else false
-    fun resetSwipe() {
-        swipeDx = 0f
+    fun resetSwipe(committed: Boolean = false) {
         swipeDir = 0
         swipeArmed = false
+        swipeDragging = false
+        swipeCommitted = committed
+        if (!committed) swipeDx = 0f
+    }
+    // 楼层内所有附件（含正文内插入的附件）共用同一套卡片与下载状态。
+    val renderAttachment: @Composable (AttachItem) -> Unit = { at ->
+        val key = attachKey(threadTid, at.name)
+        val load = attachLoads[key]
+        val entry = attachments.firstOrNull {
+            it.tid == (threadTid ?: 0L) && it.name == at.name.trim()
+        }
+        val txt = attachTexts[key]
+        val downloaded = entry != null || load?.done == true
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .onGloballyPositioned { attachOffsets[key] = it.positionInParent().y }
+        ) {
+            if (downloadTxt(entry, txt, key, downloaded, onNeedAttachText)) {
+                // txt：正文直接替换附件区内容
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(postInsetCardColor())
+                        .padding(10.dp)
+                ) {
+                    Txt(at.name, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
+                    Spacer(Modifier.height(6.dp))
+                    LinkifiedText(
+                        txt.orEmpty(),
+                        size = 14.sp,
+                        color = colors.onSurface,
+                        lineHeight = 1.55f,
+                        onOpen = onExternal
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                AttachActionRow(
+                    downloaded = downloaded,
+                    txt = txt,
+                    onOpen = {
+                        entry?.let(onOpenAttachment) ?: onAttach(at)
+                    },
+                    onCopy = { onCopyText(txt.orEmpty()) },
+                    onFree = { onFreeCopyText(at.name, txt.orEmpty()) }
+                )
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(postInsetCardColor())
+                        .clickable { if (entry != null) onOpenAttachment(entry) else onAttach(at) }
+                        .padding(10.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FileTypeIcon(at.name, 22.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Txt(at.name, size = 14.sp, weight = FontWeight.Medium, color = colors.accent)
+                                val meta = listOfNotNull(
+                                    at.meta.takeIf { it.isNotEmpty() }, at.price
+                                ).joinToString("  ")
+                                if (meta.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Txt(meta, size = 12.sp, color = colors.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        if (load != null && !load.done && !load.failed) {
+                            Spacer(Modifier.height(8.dp))
+                            CouiSpotlightProgress(load.progress)
+                            Spacer(Modifier.height(4.dp))
+                            Txt(
+                                if (load.failed) "下载失败，点一下重试"
+                                else "正在下载 ${(load.progress * 100).toInt()}%",
+                                size = 11.sp,
+                                color = if (load.failed) Color(0xFFB0392F) else colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (downloaded) {
+                    Spacer(Modifier.height(6.dp))
+                    AttachActionRow(
+                        downloaded = true,
+                        txt = null,
+                        onOpen = { entry?.let(onOpenAttachment) ?: onAttach(at) },
+                        onCopy = null,
+                        onFree = null
+                    )
+                }
+            }
+        }
     }
     Box(
         Modifier
             .fillMaxSize()
             .pointerInput(swipe.hasPrev, swipe.hasNext, page?.posts?.firstOrNull()?.pid) {
                 detectHorizontalDragGestures(
-                    onDragStart = { resetSwipe() },
+                    onDragStart = {
+                        resetSwipe()
+                        swipeDragging = true
+                    },
                     onDragEnd = {
                         val trigger = swipeArmed && swipeDir != 0 && kotlin.math.abs(swipeDx) >= swipeThreshold
                         val dir = swipeDir
-                        resetSwipe()
                         if (trigger) {
+                            // 保留 swipeDx：旧页在退出过渡中保持手指松手时的位置，避免先弹回再滑出。
+                            resetSwipe(committed = true)
                             if (dir < 0) swipe.onPrev() else swipe.onNext()
+                        } else {
+                            resetSwipe()
                         }
                     },
                     onDragCancel = { resetSwipe() }
@@ -8624,7 +8766,9 @@ private fun ThreadView(
             }
     ) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationX = contentShift },
         state = listState,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp + LocalBarInset.current, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -8652,7 +8796,8 @@ private fun ThreadView(
                                         .background(colors.accent.copy(alpha = 0.14f))
                                         .then(
                                             if (tagUrl.isNotBlank()) {
-                                                Modifier.clickable { openTag(tagUrl, tagTitle) }
+                                                // 先登记标签位置，板块页从被点中的标签展开。
+                                                Modifier.tapSpot(boardBoundsKey(tagUrl)) { openTag(tagUrl, tagTitle) }
                                             } else Modifier
                                         )
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -8813,104 +8958,25 @@ private fun ThreadView(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
-                    // 正文：按论坛 HTML 还原颜色、字号、对齐、引用、表格、列表等
-                    PostBlocks(post.blocks, onImage, onExternal, standard = postStandard)
-                    // 附件
-                    if (post.attachments.isNotEmpty()) {
+                    // 正文：按论坛 HTML 还原颜色、字号、对齐、引用、表格、列表等。
+                    // 正文内插入的附件就地渲染为附件卡片，其内部重复的附件名/下载次数文本已被解析器忽略。
+                    val inlineAttachmentUrls = remember(post.blocks) {
+                        PostHtml.attachmentUrls(post.blocks).toSet()
+                    }
+                    val tailAttachments = post.attachments.filter { it.url !in inlineAttachmentUrls }
+                    CompositionLocalProvider(
+                        LocalPostAttachments provides post.attachments.associateBy { it.url },
+                        LocalPostAttachmentRenderer provides renderAttachment
+                    ) {
+                        PostBlocks(post.blocks, onImage, onExternal, standard = postStandard)
+                    }
+                    // 文末只保留未插入正文的附件，避免同一附件重复出现。
+                    if (tailAttachments.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
                         Txt("附件", size = 12.sp, weight = FontWeight.SemiBold, color = colors.onSurfaceVariant)
-                        post.attachments.forEach { at ->
-                            val key = attachKey(threadTid, at.name)
-                            val load = attachLoads[key]
-                            val entry = attachments.firstOrNull {
-                                it.tid == (threadTid ?: 0L) && it.name == at.name.trim()
-                            }
-                            val txt = attachTexts[key]
-                            val downloaded = entry != null || load?.done == true
+                        tailAttachments.forEach { at ->
                             Spacer(Modifier.height(6.dp))
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .onGloballyPositioned { attachOffsets[key] = it.positionInParent().y }
-                            ) {
-                                if (downloadTxt(entry, txt, key, downloaded, onNeedAttachText)) {
-                                    // txt：正文直接替换附件区内容
-                                    Column(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(postInsetCardColor())
-                                            .padding(10.dp)
-                                    ) {
-                                        Txt(at.name, size = 13.sp, weight = FontWeight.Medium, color = colors.accent)
-                                        Spacer(Modifier.height(6.dp))
-                                        LinkifiedText(
-                                            txt.orEmpty(),
-                                            size = 14.sp,
-                                            color = colors.onSurface,
-                                            lineHeight = 1.55f,
-                                            onOpen = onExternal
-                                        )
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    AttachActionRow(
-                                        downloaded = downloaded,
-                                        txt = txt,
-                                        onOpen = {
-                                            entry?.let(onOpenAttachment) ?: onAttach(at)
-                                        },
-                                        onCopy = { onCopyText(txt.orEmpty()) },
-                                        onFree = { onFreeCopyText(at.name, txt.orEmpty()) }
-                                    )
-                                } else {
-                                    Box(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(postInsetCardColor())
-                                            .clickable { if (entry != null) onOpenAttachment(entry) else onAttach(at) }
-                                            .padding(10.dp)
-                                    ) {
-                                        Column {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                FileTypeIcon(at.name, 22.dp)
-                                                Spacer(Modifier.width(8.dp))
-                                                Column(Modifier.weight(1f)) {
-                                                    Txt(at.name, size = 14.sp, weight = FontWeight.Medium, color = colors.accent)
-                                                    val meta = listOfNotNull(
-                                                        at.meta.takeIf { it.isNotEmpty() }, at.price
-                                                    ).joinToString("  ")
-                                                    if (meta.isNotEmpty()) {
-                                                        Spacer(Modifier.height(6.dp))
-                                                        Txt(meta, size = 12.sp, color = colors.onSurfaceVariant)
-                                                    }
-                                                }
-                                            }
-                                            if (load != null && !load.done && !load.failed) {
-                                                Spacer(Modifier.height(8.dp))
-                                                CouiSpotlightProgress(load.progress)
-                                                Spacer(Modifier.height(4.dp))
-                                                Txt(
-                                                    if (load.failed) "下载失败，点一下重试"
-                                                    else "正在下载 ${(load.progress * 100).toInt()}%",
-                                                    size = 11.sp,
-                                                    color = if (load.failed) Color(0xFFB0392F) else colors.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (downloaded) {
-                                        Spacer(Modifier.height(6.dp))
-                                        AttachActionRow(
-                                            downloaded = true,
-                                            txt = null,
-                                            onOpen = { entry?.let(onOpenAttachment) ?: onAttach(at) },
-                                            onCopy = null,
-                                            onFree = null
-                                        )
-                                    }
-                                }
-                            }
+                            renderAttachment(at)
                         }
                     }
                     if (idx == 0) {
@@ -9968,6 +10034,10 @@ private fun PostSignature(
     }
 }
 
+/** 当前楼层的附件表与附件卡片渲染器：正文出现 Block.Attachment 时就地复用文末附件卡片。 */
+private val LocalPostAttachments = staticCompositionLocalOf<Map<String, AttachItem>> { emptyMap() }
+private val LocalPostAttachmentRenderer = staticCompositionLocalOf<(@Composable (AttachItem) -> Unit)?> { null }
+
 @Composable
 private fun PostBlocks(
     blocks: List<Block>,
@@ -9999,6 +10069,15 @@ private fun PostBlocks(
                 lineHeight = if (standard) 23f / 15f else 1.55f
             )
             is Block.Image -> PostImage(item, onImage)
+            is Block.Attachment -> {
+                val at = LocalPostAttachments.current[item.url]
+                val render = LocalPostAttachmentRenderer.current
+                if (at != null && render != null) {
+                    render(at)
+                } else {
+                    Txt(item.name, size = 14.sp, color = colors.accent)
+                }
+            }
             is Block.Chip -> PostChip(item, onExternal)
             is Block.Spoiler -> SpoilerBox(item, onImage, onExternal, standard = standard)
             is Block.Quote -> QuoteBox(item, onImage, onExternal, standard = standard)
@@ -12758,7 +12837,7 @@ private fun ProfileContent(
                         text = "我的积分",
                         onClick = onOpenPoints,
                         primary = false,
-                        modifier = Modifier.height(38.dp)
+                        modifier = Modifier.height(38.dp).markSpot("points")
                     )
                 }
             }
@@ -14403,11 +14482,31 @@ private fun PointsView(
                     }
                 }
             } else {
-                itemsIndexed(
-                    page.records,
-                    key = { idx, rec -> "${page.pageNo}-$idx-${rec.time}-${rec.opName}" }
-                ) { _, rec ->
-                    PointsRecordCard(rec, onOpenThread)
+                // 整页记录共用一张自适应高度的大卡片，条目采用接近设置页的紧凑内边距。
+                item(key = "points-records-${page.pageNo}") {
+                    AnimatedVisibility(
+                        visible = appeared,
+                        enter = fadeIn(tween(280, delayMillis = 60)) +
+                            slideInVertically(tween(320, delayMillis = 60)) { it / 8 },
+                        exit = fadeOut(tween(180))
+                    ) {
+                        CardBox {
+                            Column(Modifier.fillMaxWidth()) {
+                                page.records.forEachIndexed { idx, rec ->
+                                    if (idx > 0) {
+                                        Box(
+                                            Modifier
+                                                .padding(horizontal = 16.dp)
+                                                .fillMaxWidth()
+                                                .height(1.dp)
+                                                .background(colors.onSurfaceVariant.copy(alpha = 0.14f))
+                                        )
+                                    }
+                                    PointsRecordRow(rec, onOpenThread)
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if (page.pageCount > 1) {
@@ -14633,17 +14732,20 @@ private fun PointsFilterCard(
             Spacer(Modifier.height(10.dp))
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CouiCapsuleButton(
                     text = "重置", onClick = onReset, primary = false,
-                    enabled = !busy, modifier = Modifier.height(38.dp)
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).height(38.dp),
+                    fillWidth = true
                 )
-                Spacer(Modifier.width(8.dp))
                 CouiCapsuleButton(
                     text = "查询", onClick = onQuery, primary = true,
-                    enabled = !busy, modifier = Modifier.height(38.dp)
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f).height(38.dp),
+                    fillWidth = true
                 )
             }
         }
@@ -14663,43 +14765,47 @@ private fun PointsDropdown(
     val anchor = rememberCouiMenuAnchor()
     val shown = options.firstOrNull { it.first == selected }?.second
         ?: options.firstOrNull()?.second.orEmpty()
-    Column(modifier) {
-        Txt(label, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
-        Spacer(Modifier.height(4.dp))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(colors.background.copy(alpha = 0.55f))
-                .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
-                .couiMenuAnchor(anchor)
-                .clickable { anchor.open { open = true } }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Txt(
-                shown, Modifier.weight(1f),
-                size = 13.sp, color = colors.onSurface,
-                maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.width(4.dp))
-            IconImg(CouiIcons.Filled.Popup, 13.dp, colors.onSurfaceVariant)
+    // 根节点只向父级 Row 暴露一个布局节点：菜单弹出/锚点测量不会改变选项框的权重宽度。
+    // 锚点仍绑定在内部选项框上，菜单继续从手指点中的位置展开。
+    Box(modifier) {
+        Column(Modifier.fillMaxWidth()) {
+            Txt(label, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+            Spacer(Modifier.height(4.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.background.copy(alpha = 0.55f))
+                    .border(1.dp, colors.onSurfaceVariant.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                    .couiMenuAnchor(anchor)
+                    .clickable { anchor.open { open = true } }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Txt(
+                    shown, Modifier.weight(1f),
+                    size = 13.sp, color = colors.onSurface,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(4.dp))
+                IconImg(CouiIcons.Filled.Popup, 13.dp, colors.onSurfaceVariant)
+            }
         }
+        CouiMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            items = options.map { (value, text) ->
+                CouiMenuItem(value = value, text = text, selected = value == selected)
+            },
+            onItemClick = { picked ->
+                open = false
+                onPick(picked.value)
+            },
+            anchor = anchor,
+            offset = DpOffset(0.dp, 6.dp),
+            showSelectionCheckmark = false
+        )
     }
-    CouiMenu(
-        expanded = open,
-        onDismissRequest = { open = false },
-        items = options.map { (value, text) ->
-            CouiMenuItem(value = value, text = text, selected = value == selected)
-        },
-        onItemClick = { picked ->
-            open = false
-            onPick(picked.value)
-        },
-        anchor = anchor,
-        offset = DpOffset(0.dp, 6.dp),
-        showSelectionCheckmark = false
-    )
 }
 
 @Composable
@@ -14786,54 +14892,52 @@ private fun PointsDateDialog(
 }
 
 @Composable
-private fun PointsRecordCard(record: CreditLogRecord, onOpenThread: (String, String) -> Unit) {
+private fun PointsRecordRow(record: CreditLogRecord, onOpenThread: (String, String) -> Unit) {
     val colors = CouiTheme.colorScheme
     val link = record.detailUrl
-    CardBox(onClick = link?.let { { onOpenThread(it, "帖子") } }) {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Txt(
-                    record.opName.ifBlank { "积分变更" }, Modifier.weight(1f),
-                    size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.width(8.dp))
-                Txt(record.time, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
-            }
-            if (record.changes.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    record.changes.take(3).forEach { c ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Txt(c.name, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
-                            Spacer(Modifier.width(3.dp))
-                            Txt(
-                                c.amount, size = 13.sp, weight = FontWeight.SemiBold,
-                                color = if (c.positive) Color(0xFF2F9E63) else Color(0xFFE5484D),
-                                maxLines = 1
-                            )
-                        }
+    val rowModifier = if (link != null) {
+        Modifier.fillMaxWidth().tapSpot(threadBoundsKey(link)) { onOpenThread(link, "帖子") }
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Column(rowModifier.padding(horizontal = 16.dp, vertical = 9.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Txt(
+                record.opName.ifBlank { "积分变更" }, Modifier.weight(1f),
+                size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(8.dp))
+            Txt(record.time, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+        }
+        if (record.changes.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                record.changes.take(3).forEach { c ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Txt(c.name, size = 12.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                        Spacer(Modifier.width(3.dp))
+                        Txt(
+                            c.amount, size = 13.sp, weight = FontWeight.SemiBold,
+                            color = if (c.positive) Color(0xFF2F9E63) else Color(0xFFE5484D),
+                            maxLines = 1
+                        )
                     }
                 }
             }
-            if (record.detailText.isNotBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Txt(
-                        record.detailText,
-                        Modifier.weight(1f),
-                        size = 12.sp,
-                        color = if (link != null) colors.accent else colors.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        decoration = if (link != null) TextDecoration.Underline else null
-                    )
-                    if (link != null) {
-                        Spacer(Modifier.width(6.dp))
-                        Txt("查看帖子", size = 11.sp, color = colors.accent, maxLines = 1)
-                    }
-                }
-            }
+        }
+        if (record.detailText.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            // 有帖子链接时明细文案本身就是可点击链接，不再额外显示「查看帖子」按钮。
+            Txt(
+                record.detailText,
+                Modifier.fillMaxWidth(),
+                size = 12.sp,
+                color = if (link != null) colors.accent else colors.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                decoration = if (link != null) TextDecoration.Underline else null
+            )
         }
     }
 }

@@ -26,6 +26,10 @@ import kotlinx.serialization.Serializable
 enum class NavArrival {
     Enter,
     InPlace,
+    /** 横滑切帖：下一帖从右侧滑入，当前帖滑向左。 */
+    SwipeNext,
+    /** 横滑切帖：上一帖从左侧滑入，当前帖滑向右。 */
+    SwipePrev,
 }
 
 @Serializable

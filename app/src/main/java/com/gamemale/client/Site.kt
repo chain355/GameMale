@@ -178,6 +178,8 @@ sealed interface Block {
     ) : Block
     /** 正文里的内联超链接（点一下直接调浏览器） */
     data class Link(val text: String, val url: String) : Block
+    /** 正文内插入的普通文件附件；渲染时复用文末附件卡片，不再显示重复的附件名/下载次数文本。 */
+    data class Attachment(val url: String, val name: String) : Block
     /** [spoiler] 折叠按钮块 */
     data class Spoiler(val title: String, val blocks: List<Block>) : Block
     /** Discuz [quote] / 回复引用 */

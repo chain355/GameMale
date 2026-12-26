@@ -995,13 +995,18 @@ class MainActivity : ComponentActivity() {
                     onQuickForum = { url, title -> openQuick(url, title) },
                     onOpenHistoryTab = { openHistory() },
                     history = history,
-                    onOpenHistory = { url, title -> openFromHistory(url, title) },
+                    // 从收藏/浏览记录列表点进帖子时带上同一列表，支持在详情页继续横滑上一帖/下一帖。
+                    onOpenHistory = { url, title ->
+                        openThreadUrl(url, title, listContext = historyThreadList(history))
+                    },
                     watchLater = watchLater,
                     watchSelecting = watchSelecting,
                     watchSelectionCount = watchSelectionCount,
                     onWatchSelectionCount = { watchSelectionCount = it },
                     onWatchSelecting = { watchSelecting = it },
-                    onOpenWatch = { url, title -> openFromHistory(url, title) },
+                    onOpenWatch = { url, title ->
+                        openThreadUrl(url, title, listContext = watchThreadList(watchLater))
+                    },
                     onClearWatch = {
                         watchLater = WatchStore.clear(this)
                         toast("收藏已清空")
@@ -2943,8 +2948,46 @@ class MainActivity : ComponentActivity() {
         val target = threadSwipeList.getOrNull(idx + direction) ?: return
         Diag.log("nav", "swipe thread " + (if (direction > 0) "next" else "prev") + " -> " + target.url)
         // 横滑切帖留在同一页、沿用来源列表；返回时仍回到原列表，不会在返回栈里堆满帖子。
-        openThreadUrl(target.url, target.title, listContext = threadSwipeList, replaceTop = true)
+        // SwipeNext/SwipePrev 让导航层按手势方向做整页平移过渡。
+        openThreadUrl(
+            target.url, target.title,
+            listContext = threadSwipeList,
+            replaceTop = true,
+            swipeDirection = direction
+        )
     }
+
+    /** 收藏/浏览记录也视作帖子列表：横滑切帖顺序与当前列表一致。 */
+    private fun historyThreadList(entries: List<HistoryStore.Entry>): List<ThreadItem> =
+        entries.map { e ->
+            ThreadItem(
+                tid = e.tid.toString(),
+                title = e.title,
+                url = e.url,
+                typeName = e.tag.takeIf { it.isNotBlank() },
+                author = "",
+                date = "",
+                replies = "",
+                views = "",
+                sticky = false
+            )
+        }
+
+    /** 收藏列表同样作为横滑切帖的来源列表。 */
+    private fun watchThreadList(entries: List<WatchStore.Entry>): List<ThreadItem> =
+        entries.map { e ->
+            ThreadItem(
+                tid = e.tid.toString(),
+                title = e.title,
+                url = e.url,
+                typeName = e.tag.takeIf { it.isNotBlank() },
+                author = "",
+                date = "",
+                replies = "",
+                views = "",
+                sticky = false
+            )
+        }
 
     /** 帖子列表/详情里的标签：打开对应板块或细分标签的详情列表。 */
     private fun openTagPage(rawUrl: String, title: String) {
@@ -3096,9 +3139,11 @@ class MainActivity : ComponentActivity() {
     /** 找到点击帖子时所在的那个列表（帖子/板块/关注/发现/个人主题），顺序用于左右滑切帖。 */
     private fun threadListContextFor(item: ThreadItem): List<ThreadItem> {
         val tid = item.tid.ifBlank { tidOf(item.url).orEmpty() }
+        fun List<ThreadItem>.hasTid(): Boolean =
+            any { it.tid == tid || tidOf(canonicalThreadUrl(it.url)) == tid }
         fun pick(page: ForumPage?): List<ThreadItem>? {
             val list = page?.threads ?: return null
-            return list.takeIf { ts -> ts.any { it.tid == tid } }
+            return list.takeIf { it.hasTid() }
         }
         fun exploreList(): List<ThreadItem>? {
             val feed = exploreHome?.feeds?.getOrNull(exploreFeed) ?: return null
@@ -3110,12 +3155,13 @@ class MainActivity : ComponentActivity() {
                     boardUrl = it.boardUrl
                 )
             }
-            return list.takeIf { ts -> ts.any { it.tid == tid } }
+            return list.takeIf { it.hasTid() }
         }
         val route = routes.top
         val inRoute: List<ThreadItem>? = when (route) {
             is AppRoute.Forum -> pick(forumPage)
             is AppRoute.Profile -> pick(profileVm.threads)
+            is AppRoute.ProfileSearch -> LocalSearchStore.get(route.id)?.threads?.takeIf { it.hasTid() }
             AppRoute.Home -> when (homeTab) {
                 FOLLOW_TAB -> {
                     if (currentFollowUrl() == FollowStore.ALL_URL) {
@@ -3129,12 +3175,8 @@ class MainActivity : ComponentActivity() {
             }
             else -> null
         }
-        return inRoute
-            ?: pick(forumPage)
-            ?: pick(homeVm.followAllPage)
-            ?: pick(currentFollowPage())
-            ?: pick(profileVm.threads)
-            ?: listOf(item)
+        // 只采用当前路由对应的列表，避免从非列表入口进入时误用上一个页面的残留列表。
+        return inRoute ?: listOf(item)
     }
 
     private fun openThread(item: ThreadItem) {
@@ -3146,7 +3188,8 @@ class MainActivity : ComponentActivity() {
         rawUrl: String,
         title: String,
         listContext: List<ThreadItem>? = null,
-        replaceTop: Boolean = false
+        replaceTop: Boolean = false,
+        swipeDirection: Int = 0
     ) {
         val url = canonicalThreadUrl(rawUrl)
         openThreadTid = tidOf(url)
@@ -3161,8 +3204,13 @@ class MainActivity : ComponentActivity() {
         // 历史里已经存成「网页无法打开」的脏标题也先收起来，等正文解析出真标题再换。
         val topNow = routes.top
         if (replaceTop && topNow is AppRoute.Thread) {
-            routes.replaceTop(AppRoute.Thread(url, routeTitle), NavArrival.InPlace)
-            Diag.log("nav", "replace thread " + url + " -> " + navTrace())
+            val arrival = when {
+                swipeDirection > 0 -> NavArrival.SwipeNext
+                swipeDirection < 0 -> NavArrival.SwipePrev
+                else -> NavArrival.InPlace
+            }
+            routes.replaceTop(AppRoute.Thread(url, routeTitle), arrival)
+            Diag.log("nav", "replace thread " + url + " arrival=" + arrival + " -> " + navTrace())
         } else {
             routes.push(AppRoute.Thread(url, routeTitle))
             Diag.log("nav", "push thread " + url + " -> " + navTrace())

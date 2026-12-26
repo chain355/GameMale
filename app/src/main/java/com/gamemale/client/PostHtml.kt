@@ -38,6 +38,49 @@ internal object PostHtml {
         return out
     }
 
+    /** 正文内联附件 URL，顺序与正文出现顺序一致；供文末附件区判重。 */
+    fun attachmentUrls(blocks: List<Block>): List<String> {
+        val out = ArrayList<String>()
+        fun walk(list: List<Block>) {
+            for (b in list) when (b) {
+                is Block.Attachment -> out.add(b.url)
+                is Block.Spoiler -> walk(b.blocks)
+                is Block.Quote -> walk(b.blocks)
+                is Block.Notice -> walk(b.blocks)
+                is Block.Table -> b.rows.forEach { row -> row.forEach { walk(it.blocks) } }
+                is Block.BulletList -> b.items.forEach { walk(it) }
+                else -> {}
+            }
+        }
+        walk(blocks)
+        return out
+    }
+
+    private val attachmentLabels = setOf("下载附件", "保存到相册", "购买", "记录")
+
+    /**
+     * Discuz 正文插入的附件（ignore_js_op / dl.tattl / span#attach_...）：
+     * 只认普通文件附件，图片附件仍走图片渲染；提示浮层里的“下载附件”链接不算。
+     */
+    private fun inlineAttachmentAnchor(node: Element): Element? {
+        val tag = node.tagName().lowercase()
+        val candidate = when {
+            tag == "ignore_js_op" -> true
+            tag == "dl" && node.hasClass("tattl") -> true
+            tag == "span" && node.id().startsWith("attach_") && node.selectFirst("em.xg1") != null -> true
+            else -> false
+        }
+        if (!candidate) return null
+        if (node.selectFirst("img[zoomfile], img[file]") != null) return null
+        val a = node.selectFirst("a[href*=mod=attachment], a[href*=action=attachpay]") ?: return null
+        if (a.closest(".tip") != null) return null
+        if (a.selectFirst("img") != null) return null
+        val name = a.text().trim()
+        if (name.length < 2 || name in attachmentLabels) return null
+        if (a.absUrl("href").isBlank()) return null
+        return a
+    }
+
     fun containsText(blocks: List<Block>, probe: String): Boolean {
         if (probe.isEmpty()) return false
         fun walk(list: List<Block>): Boolean {
@@ -47,6 +90,7 @@ internal object PostHtml {
                     is Block.Link -> b.text.contains(probe)
                     is Block.Code -> b.text.contains(probe)
                     is Block.Chip -> b.text.contains(probe)
+                    is Block.Attachment -> b.name.contains(probe)
                     is Block.Spoiler -> b.title.contains(probe) || walk(b.blocks)
                     is Block.Quote -> walk(b.blocks)
                     is Block.Notice -> b.title.contains(probe) || walk(b.blocks)
@@ -146,6 +190,7 @@ internal object PostHtml {
         private val buf = StringBuilder()
         private val marks = ArrayList<TextMark>()
         private val inlines = ArrayList<InlineImage>()
+        private val attachmentSeen = HashSet<String>()
         var align: PostAlign = initialAlign
 
         fun flush() {
@@ -214,6 +259,18 @@ internal object PostHtml {
             val tag = node.tagName().lowercase()
             if (tag == "script" || tag == "style") return
             if (node.hasClass("tip") || node.hasClass("aimg_tip")) return
+            // 正文内插入的普通附件先收成 Attachment 块；其内部的附件名、大小、下载次数等
+            // 说明文本不再进入正文，由帖子页在对应位置渲染完整附件卡片。
+            val attachAnchor = inlineAttachmentAnchor(node)
+            if (attachAnchor != null) {
+                val name = attachAnchor.text().trim()
+                val url = attachAnchor.absUrl("href")
+                if (attachmentSeen.add(url)) {
+                    flush()
+                    out.add(Block.Attachment(url, name))
+                }
+                return
+            }
             if (node.hasClass("spoiler")) {
                 flush()
                 val title = node.selectFirst("input.spoilerbutton")?.attr("value")
