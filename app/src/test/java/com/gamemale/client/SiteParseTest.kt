@@ -121,6 +121,21 @@ class SiteParseTest {
         assertTrue(page.threads.size > 3)
         assertTrue(page.cats.size > 1)
         assertTrue(page.threads.any { it.tid.isNotEmpty() })
+        assertTrue(page.cats.any { it.label == "全部" })
+        assertTrue(page.cats.any { it.label == "兽人向" })
+    }
+
+    @Test
+    fun currentTagKeepsOwnChipWhenSiteRewritesLinkToBoardRoot() {
+        val html = """
+            <ul id="thread_types">
+              <li id="ttp_all"><a href="https://www.gamemale.com/forum-150-1.html">全部</a></li>
+              <li><a href="https://www.gamemale.com/forum.php?mod=forumdisplay&amp;fid=150&amp;filter=typeid&amp;typeid=730">日漫</a></li>
+              <li class="xw1 a"><a href="https://www.gamemale.com/forum-150-1.html">兽人向</a></li>
+            </ul>
+        """.trimIndent()
+        val cats = Site.parseCatsFromHtml(html)
+        assertEquals(listOf("全部", "日漫", "兽人向"), cats.map { it.label })
     }
 
     @Test
@@ -770,5 +785,41 @@ class SiteParseTest {
         val lyrics = spoiler.blocks.filterIsInstance<Block.Text>().joinToString("\n") { it.text }
         assertTrue(lyrics.contains("不许有后悔 在我眼前乱飞\n\n将照片撕毁 以为就会OK"))
         assertTrue(lyrics.contains("束一个马尾 束起所有伤悲\n不许有后悔 在我眼前乱飞"))
+    }
+
+    @Test
+    fun findPostLinksKeepTidAndPid() {
+        val find = Site.findPostTarget(
+            "https://www.gamemale.com/forum.php?mod=redirect&goto=findpost&ptid=12026&pid=115544&fromuid=613610"
+        )
+        assertEquals("12026", find!!.tid)
+        assertEquals("115544", find.pid)
+        assertEquals("12026", Site.threadTidOf("https://www.gamemale.com/forum.php?mod=redirect&goto=findpost&ptid=12026&pid=115544"))
+        assertEquals("12025", Site.threadTidOf("https://www.gamemale.com/thread-12025-1-28.html"))
+        assertEquals("89068", Site.threadTidOf("https://www.gamemale.com/forum.php?mod=redirect&tid=89068&goto=lastpost"))
+        assertEquals(null, Site.findPostTarget("https://www.gamemale.com/thread-12025-1-28.html"))
+    }
+
+    @Test
+    fun threadTableLinksKeepFindPostAndThreadUrls() {
+        val html = """
+            <div id="postlist">
+            <table class="plhin" id="pid1">
+            <tr><td class="plc">
+            <div class="pi"><strong>楼主</strong><div class="authi"><a class="xi2" href="space-uid-1.html">楼主</a><em>2026-12-27 17:00</em></div></div>
+            <table><tr><td class="t_f" id="postmessage_1">
+            <table cellspacing="0" class="t_table"><tr>
+            <td><a href="https://www.gamemale.com/forum.php?mod=redirect&amp;goto=findpost&amp;ptid=12026&amp;pid=115544&amp;fromuid=613610">游戏男从 Male</a></td>
+            <td><a href="https://www.gamemale.com/thread-12025-1-28.html"><strong>詹姆斯·维加</strong></a></td>
+            </tr></table>
+            </td></tr></table>
+            </td></tr></table>
+            </div>
+        """.trimIndent()
+        val table = Site.parseThread(html).posts.single().blocks.filterIsInstance<Block.Table>().single()
+        val left = table.rows[0][0].blocks.filterIsInstance<Block.Text>().single()
+        val right = table.rows[0][1].blocks.filterIsInstance<Block.Text>().single()
+        assertTrue(left.marks.any { it.url.contains("goto=findpost") && it.url.contains("pid=115544") })
+        assertTrue(right.marks.any { it.url.contains("thread-12025-1-28.html") })
     }
 }

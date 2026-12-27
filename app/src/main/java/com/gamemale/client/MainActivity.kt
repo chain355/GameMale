@@ -280,6 +280,13 @@ class MainActivity : ComponentActivity() {
     private var threadPage: ThreadPage?
         get() = threadVm.threadPage
         set(value) { threadVm.threadPage = value }
+    private var postFocus: String?
+        get() = ThreadJump.postFocus
+        set(value) { ThreadJump.postFocus = value }
+    private var pendingFindPid: String? = null
+    private var pendingFindTid: String? = null
+    private var pendingFindPostUrl: String? = null
+    private var findPostLoading = false
 
     /** 记下这篇帖子的正文，返回时底下那一页仍能画出它，而不是当前这篇。 */
     private fun keepShown(url: String, page: ThreadPage) {
@@ -302,6 +309,7 @@ class MainActivity : ComponentActivity() {
         rememberUserLevels(page)
         threadPage = page
         loadedThreadUrl = url
+        maybeFocusFindPost(page)
     }
 
     /** 缓存帖子详情里解析到的作者等级，并按 UID 回填个人主页与已加载日志。 */
@@ -1341,9 +1349,7 @@ class MainActivity : ComponentActivity() {
     /** 文本里的本站帖子链接。其他网站即使路径里有 thread- 也不接管。 */
     private fun threadUrlFromText(raw: String?): String? {
         if (raw.isNullOrBlank() || !raw.contains("gamemale.com", ignoreCase = true)) return null
-        val tid = Regex("thread-(\\d+)").find(raw)?.groupValues?.get(1)
-            ?: Regex("tid=(\\d+)").find(raw)?.groupValues?.get(1)
-            ?: return null
+        val tid = Site.threadTidOf(raw) ?: return null
         return SITE + "thread-" + tid + "-1-1.html"
     }
 
@@ -3223,9 +3229,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun tidOf(url: String): String? =
-        Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
-            ?: Regex("tid=(\\d+)").find(url)?.groupValues?.get(1)
+    private fun tidOf(url: String): String? = Site.threadTidOf(url)
 
     /** 统一成帖子正文页地址，丢掉 highlight 之类的搜索参数，避免拿到奇怪的页面 */
     private fun canonicalThreadUrl(url: String): String {
@@ -5452,10 +5456,8 @@ class MainActivity : ComponentActivity() {
     /** 两个地址指向同一个目标页：帖子比 tid，版块比 fid+页码（忽略 mobile=no、highlight 这类装饰参数） */
     private fun sameTarget(a: String?, b: String?): Boolean {
         if (a == null || b == null) return false
-        val tidA = Regex("thread-(\\d+)").find(a)?.groupValues?.get(1)
-            ?: Regex("[?&]tid=(\\d+)").find(a)?.groupValues?.get(1)
-        val tidB = Regex("thread-(\\d+)").find(b)?.groupValues?.get(1)
-            ?: Regex("[?&]tid=(\\d+)").find(b)?.groupValues?.get(1)
+        val tidA = Site.threadTidOf(a)
+        val tidB = Site.threadTidOf(b)
         if (tidA != null && tidB != null) return tidA == tidB
         val fidA = Regex("[?&]fid=(\\d+)").find(a)?.groupValues?.get(1)
         val fidB = Regex("[?&]fid=(\\d+)").find(b)?.groupValues?.get(1)
@@ -8455,6 +8457,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternal(url: String) {
+        val find = Site.findPostTarget(url)
+        if (find != null) {
+            Diag.log("nav", "in-app findpost tid=" + find.tid + " pid=" + find.pid + " url=" + url)
+            openFindPost(url, find)
+            return
+        }
         val thread = threadUrlFromText(url)
         if (thread != null) {
             Diag.log("nav", "in-app link " + url)
@@ -8462,6 +8470,69 @@ class MainActivity : ComponentActivity() {
             return
         }
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
+    /** 目录表里的 findpost：同帖滚到对应楼，跨帖先打开再定位；楼层不在当前页就再抓跳转页。 */
+    private fun openFindPost(raw: String, target: FindPostTarget) {
+        pendingFindTid = target.tid
+        pendingFindPid = target.pid
+        pendingFindPostUrl = raw
+        val top = routes.top as? AppRoute.Thread
+        if (top != null && tidOf(top.url) == target.tid) {
+            val page = threadPage
+            if (page != null) maybeFocusFindPost(page)
+            return
+        }
+        openThreadUrl(SITE + "thread-" + target.tid + "-1-1.html", "帖子")
+    }
+
+    private fun maybeFocusFindPost(page: ThreadPage) {
+        val pid = pendingFindPid ?: return
+        val tid = pendingFindTid ?: return
+        val top = routes.top as? AppRoute.Thread ?: return
+        if (tidOf(top.url) != tid) return
+        if (page.posts.any { it.pid == pid }) {
+            postFocus = pid
+            pendingFindPid = null
+            pendingFindTid = null
+            pendingFindPostUrl = null
+            return
+        }
+        val raw = pendingFindPostUrl ?: return
+        if (findPostLoading) return
+        findPostLoading = true
+        fetchPage(raw, fresh = true) { r ->
+            runOnUiThread {
+                findPostLoading = false
+                val html = r.getOrNull()
+                if (html.isNullOrBlank() || !looksLikeThread(html)) {
+                    pendingFindPid = null
+                    pendingFindTid = null
+                    pendingFindPostUrl = null
+                    return@runOnUiThread
+                }
+                bgParse({ Site.parseThread(html) }) { parsed ->
+                    val tp = parsed.getOrNull()
+                    val wantPid = pendingFindPid
+                    val wantTid = pendingFindTid
+                    if (tp == null || wantPid == null || wantTid == null) return@bgParse
+                    val now = routes.top as? AppRoute.Thread ?: return@bgParse
+                    if (tidOf(now.url) != wantTid) return@bgParse
+                    if (tp.posts.none { it.pid == wantPid }) {
+                        pendingFindPid = null
+                        pendingFindTid = null
+                        pendingFindPostUrl = null
+                        return@bgParse
+                    }
+                    val pageUrl = SITE + "thread-" + wantTid + "-" + tp.pageNo.coerceAtLeast(1) + "-1.html"
+                    if (pageKey(now.url) != pageKey(pageUrl)) {
+                        routes.replaceTop(AppRoute.Thread(pageUrl, tp.subject.takeIf(HistoryTitle::usable) ?: now.title), NavArrival.InPlace)
+                    }
+                    lastHtml = html
+                    showThread(pageUrl, tp)
+                }
+            }
+        }
     }
 
     /**

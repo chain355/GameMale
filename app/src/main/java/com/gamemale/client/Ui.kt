@@ -1331,6 +1331,28 @@ private class ThreadSwipeState {
 
 private val LocalThreadSwipeState = staticCompositionLocalOf<ThreadSwipeState?> { null }
 
+/** 楼内跳转目标。不走帖子页那长串参数，避免 onCreate 的 Compose 方法超过 64KB。 */
+internal object ThreadJump {
+    var postFocus by mutableStateOf<String?>(null)
+}
+
+@Composable
+private fun JumpToPostEffect(
+    page: ThreadPage?,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+) {
+    val postFocus = ThreadJump.postFocus
+    LaunchedEffect(postFocus, page?.posts?.size, page?.pageNo) {
+        val pid = postFocus ?: return@LaunchedEffect
+        val idx = page?.posts?.indexOfFirst { it.pid == pid } ?: -1
+        if (idx >= 0) {
+            // 第 0 项是标题卡，楼层从 1 开始。
+            listState.scrollToItem(idx + 1)
+        }
+        ThreadJump.postFocus = null
+    }
+}
+
 /** 帖子正文/评论区的系统文本选择容器，并在选区菜单追加「分享」。 */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -6680,7 +6702,7 @@ private fun BoardDetailHeader(
     onOpenTag: (String) -> Unit = {},
 ) {
     val boardRoot = Site.boardListUrl(boardUrl)
-    val followed = followedKeys.contains(boardRoot)
+    val followed = FollowStore.hits(followedKeys, boardRoot)
     val colors = CouiTheme.colorScheme
     val dark = CouiTheme.isDark
     val localTagSource = rememberCouiBackdrop()
@@ -6717,28 +6739,24 @@ private fun BoardDetailHeader(
         if (cats.isNotEmpty()) {
             Spacer(Modifier.height(16.dp))
             // 标签栏放「当前标签 + 前后相邻标签」，其余收进「更多」的 COUI menu。
-            val curType = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
-            val curIndex = if (curType == null) 0 else
-                cats.indexOfFirst {
-                    Regex("[?&]typeid=(\\d+)").find(it.url)?.groupValues?.get(1) == curType
-                }.let { if (it < 0) 0 else it }
-            val allFit = cats.size <= 3
-            val visibleIdx: List<Int> = if (allFit) cats.indices.toList() else {
-                listOf(curIndex - 1, curIndex, curIndex + 1)
-                    .filter { it in cats.indices }
-                    .distinct()
-            }
-            val moreIdx = cats.indices.filter { it !in visibleIdx }
             fun tagTarget(cat: CatTab): String {
-                val curFid = Regex("[?&]fid=(\\d+)").find(boardUrl)?.groupValues?.get(1)
-                    ?: return cat.url
+                val curFid = Site.boardFid(boardUrl) ?: return cat.url
                 val base = boardUrl.substringBefore("?")
                 val isAll = cat.label.contains("全部")
-                val catFid = Regex("[?&]fid=(\\d+)").find(cat.url)?.groupValues?.get(1)
-                val catTid = Regex("[?&]typeid=(\\d+)").find(cat.url)?.groupValues?.get(1)
+                val catFid = Site.boardFid(cat.url)
+                val catTid = Site.boardTypeId(cat.url)
                 if (isAll) {
                     return base + "?mod=forumdisplay&fid=" + curFid +
                         "&filter=dateline&orderby=dateline&mobile=yes"
+                }
+                // 分类页上当前标签常被站点改成板块首页地址，用当前 typeid 补回去。
+                if (catTid == null) {
+                    val curTid = Site.boardTypeId(currentUrl)
+                    val boardRootLink = catFid == curFid || cat.url.contains("forum-$curFid-")
+                    if (curTid != null && boardRootLink) {
+                        return SITE + "forum.php?mod=forumdisplay&fid=" + curFid +
+                            "&filter=typeid&typeid=" + curTid
+                    }
                 }
                 if (catFid != null && catFid != curFid) {
                     return base + "?mod=forumdisplay&fid=" + curFid +
@@ -6749,10 +6767,21 @@ private fun BoardDetailHeader(
             }
             fun isCurrent(cat: CatTab): Boolean =
                 currentUrl.isNotBlank() && run {
-                    val curT = Regex("[?&]typeid=(\\d+)").find(currentUrl)?.groupValues?.get(1)
-                    val catT = Regex("[?&]typeid=(\\d+)").find(cat.url)?.groupValues?.get(1)
+                    val curT = Site.boardTypeId(currentUrl)
+                    val catT = Site.boardTypeId(tagTarget(cat))
                     curT != null && curT == catT
                 }
+            val curType = Site.boardTypeId(currentUrl)
+            val curIndex = if (curType == null) 0 else
+                cats.indexOfFirst { Site.boardTypeId(tagTarget(it)) == curType }
+                    .let { if (it < 0) 0 else it }
+            val allFit = cats.size <= 3
+            val visibleIdx: List<Int> = if (allFit) cats.indices.toList() else {
+                listOf(curIndex - 1, curIndex, curIndex + 1)
+                    .filter { it in cats.indices }
+                    .distinct()
+            }
+            val moreIdx = cats.indices.filter { it !in visibleIdx }
             var moreOpen by remember { mutableStateOf(false) }
             val moreAnchor = rememberCouiMenuAnchor()
             val localTagSource = rememberCouiBackdrop()
@@ -6764,16 +6793,20 @@ private fun BoardDetailHeader(
                 val places = visibleIdx.map { i ->
                     val cat = cats[i]
                     subcompose("tag$i") {
+                        val tagUrl = tagTarget(cat)
+                        val canFollowTag = !cat.label.contains("全部")
                         BoardTagChip(
                             label = cat.label,
                             selected = isCurrent(cat),
-                            followed = followedKeys.contains(cat.url),
+                            followed = canFollowTag && FollowStore.hits(followedKeys, tagUrl),
                             backdrop = backdrop ?: localTagSource,
                             dark = dark,
-                            onOpen = { onOpenTag(tagTarget(cat)) },
-                            onFollow = {
-                                // 关注标签统一按「板块名 - 标签名」记录
-                                onToggleFollow("$name - ${cat.label}", tagTarget(cat), "", "tag")
+                            onOpen = { onOpenTag(tagUrl) },
+                            onFollow = if (!canFollowTag) null else {
+                                {
+                                    // 关注标签统一按「板块名 - 标签名」记录
+                                    onToggleFollow("$name - ${cat.label}", tagUrl, "", "tag")
+                                }
                             },
                         )
                     }.first().measure(androidx.compose.ui.unit.Constraints())
@@ -8782,6 +8815,7 @@ private fun ThreadView(
         }
         onFocusConsumed()
     }
+    JumpToPostEffect(page, listState)
     LaunchedEffect(pollJump) {
         if (pollJump == 0 || page?.poll == null) return@LaunchedEffect
         val y = pollTop.floatValue
@@ -8802,7 +8836,7 @@ private fun ThreadView(
         val no = page?.pageNo ?: return@LaunchedEffect
         val prev = seenThreadPage
         seenThreadPage = no
-        if (prev < 0 || prev == no || attachFocus != null) return@LaunchedEffect
+        if (prev < 0 || prev == no || attachFocus != null || ThreadJump.postFocus != null) return@LaunchedEffect
         listState.scrollToItem(0)
     }
     val floorOwner = remember(threadTid) { Any() }
@@ -14753,7 +14787,7 @@ private fun UpgradeView(loading: Boolean, onOpenSite: () -> Unit) {
     }
 }
 
-/** 板块标签：ChipTab 原样渲染。点标签切列表，只有右侧「+」才关注。 */
+/** 板块标签：ChipTab 原样渲染。点标签切列表，右侧图标负责关注/取消关注。 */
 @Composable
 private fun BoardTagChip(
     label: String,
@@ -14780,18 +14814,13 @@ private fun BoardTagChip(
                 fontWeight = FontWeight.Medium,
                 platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
             ),
-            icon = if (onFollow == null || followed) null else {
+            icon = if (onFollow == null) null else {
                 {
-                    // 关注热区单独吃掉点击，避免顺带触发标签切换。
-                    Box(
-                        Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onFollow),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        IconImg(CouiIcons.Filled.Add, 12.dp, CouiChipTabDefaults.contentColor(dark))
-                    }
+                    TagFollowIcon(
+                        followed = followed,
+                        color = if (selected) Color.White else CouiChipTabDefaults.contentColor(dark),
+                        onFollow = onFollow,
+                    )
                 }
             },
         )
@@ -14809,16 +14838,12 @@ private fun BoardTagChip(
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
             modifier = Modifier.height(28.dp)
         ) {
-            if (onFollow != null && !followed) {
-                Box(
-                    Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onFollow),
-                    contentAlignment = Alignment.Center
-                ) {
-                    IconImg(CouiIcons.Filled.Add, 12.dp, contentColor)
-                }
+            if (onFollow != null) {
+                TagFollowIcon(
+                    followed = followed,
+                    color = contentColor,
+                    onFollow = onFollow,
+                )
                 Spacer(Modifier.width(2.dp))
             }
             CouiText(
@@ -14827,6 +14852,25 @@ private fun BoardTagChip(
                 color = contentColor
             )
         }
+    }
+}
+
+/** 标签关注热区：未关注显示 +，已关注显示 ✓，再点一次取消。点击不带动标签切换。 */
+@Composable
+private fun TagFollowIcon(
+    followed: Boolean,
+    color: Color,
+    onFollow: () -> Unit,
+) {
+    Box(
+        Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onFollow),
+        contentAlignment = Alignment.Center
+    ) {
+        if (followed) DailyMarkCheck(color)
+        else IconImg(CouiIcons.Filled.Add, 14.dp, color)
     }
 }
 

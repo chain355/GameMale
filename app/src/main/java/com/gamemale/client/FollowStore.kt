@@ -95,12 +95,27 @@ object FollowStore {
         }
     }
 
+    /**
+     * 同一关注目标：细分标签按 fid+typeid，板块按 fid 且双方都不带 typeid。
+     * 用户主页等没有 fid 的地址仍按完整字符串比较。
+     */
+    fun sameTarget(a: String, b: String): Boolean {
+        if (a == b) return true
+        val fa = Site.boardFid(a)
+        val fb = Site.boardFid(b)
+        if (fa == null || fb == null || fa != fb) return false
+        return Site.boardTypeId(a) == Site.boardTypeId(b)
+    }
+
+    fun hits(keys: Collection<String>, url: String): Boolean =
+        keys.any { sameTarget(it, url) }
+
     fun isFollowed(ctx: Context, url: String): Boolean =
-        load(ctx).any { it.url == url || it.key == url }
+        load(ctx).any { sameTarget(it.url, url) || it.key == url }
 
     fun add(ctx: Context, name: String, url: String, icon: String = "", kind: String = "board"): List<Entry> {
         val key = url.ifBlank { return withAll(load(ctx)) }
-        val old = load(ctx).filter { it.url != key && it.key != key }
+        val old = load(ctx).filter { !sameTarget(it.url, key) && it.key != key }
         val clean = if (kind == "tag") Site.cleanCatName(name) else name.trim()
         val next = (listOf(Entry(key, clean, key, icon, kind, System.currentTimeMillis())) + old).take(MAX)
         save(ctx, next)
@@ -116,7 +131,7 @@ object FollowStore {
     }
 
     fun remove(ctx: Context, url: String): List<Entry> {
-        val next = load(ctx).filter { it.url != url && it.key != url }
+        val next = load(ctx).filter { !sameTarget(it.url, url) && it.key != url }
         save(ctx, next)
         return withAll(next)
     }

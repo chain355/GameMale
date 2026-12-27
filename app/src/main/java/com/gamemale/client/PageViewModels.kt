@@ -269,8 +269,7 @@ fun pageKey(raw: String): String {
         val page = Regex("[?&]page=(\\d+)").find(raw)?.groupValues?.get(1) ?: "1"
         return "search:$q:$page"
     }
-    val tid = Regex("thread-(\\d+)").find(raw)?.groupValues?.get(1)
-        ?: Regex("[?&]tid=(\\d+)").find(raw)?.groupValues?.get(1)
+    val tid = Site.threadTidOf(raw)
     if (tid != null) {
         val page = Regex("thread-\\d+-(\\d+)").find(raw)?.groupValues?.get(1)
             ?: Regex("[?&]page=(\\d+)").find(raw)?.groupValues?.get(1)

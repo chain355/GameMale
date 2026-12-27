@@ -338,6 +338,9 @@ data class ThreadPage(
     val forumTitle: String = ""
 )
 
+/** Discuz 楼内跳转：`goto=findpost` 带 ptid/pid，点表格目录时应落到对应楼层。 */
+data class FindPostTarget(val tid: String, val pid: String)
+
 /**
  * 帖子详情页无法查看时站点返回的提示信息（如阅读权限不足、用户组限制、需要登录等）。
  */
@@ -728,11 +731,41 @@ object Site {
         return out
     }
 
+    /**
+     * 识别楼内跳转链接。`ptid=` 里也含有 `tid=` 字样，必须按参数边界取，
+     * 否则目录表里的 findpost 会被当成当前帖本身。
+     */
+    fun findPostTarget(raw: String?): FindPostTarget? {
+        if (raw.isNullOrBlank()) return null
+        if (!raw.contains("gamemale.com", ignoreCase = true) && !raw.contains("goto=findpost")) return null
+        val pid = Regex("[?&]pid=(\\d+)").find(raw)?.groupValues?.get(1).orEmpty()
+        if (pid.isEmpty() && !raw.contains("goto=findpost")) return null
+        val tid = Regex("thread-(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: Regex("[?&]ptid=(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: Regex("[?&]tid=(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: return null
+        if (pid.isEmpty()) return null
+        return FindPostTarget(tid, pid)
+    }
+
+    /** 本站帖子 tid：thread-123、tid=123、ptid=123 都认，且不把 ptid 误当成 tid 的子串。 */
+    fun threadTidOf(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        return Regex("thread-(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: Regex("[?&]ptid=(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: Regex("[?&]tid=(\\d+)").find(raw)?.groupValues?.get(1)
+    }
+
     /** `forum-150-1.html` 或带 fid 的地址，收成版块列表用的手机模板地址。 */
     fun boardListUrl(raw: String): String {
         val fid = forumFid(raw) ?: return raw
         return SITE + "forum.php?mod=forumdisplay&fid=" + fid + "&filter=dateline&orderby=dateline"
     }
+
+    fun boardFid(raw: String): String? = forumFid(raw)
+
+    fun boardTypeId(raw: String): String? =
+        Regex("[?&]typeid=(\\d+)").find(raw)?.groupValues?.get(1)
 
     /** 版块列表排序：false 按发布时间，true 按回复时间。保留 typeid / mobile 等其它参数。 */
     fun reorderBoardUrl(raw: String, byReply: Boolean): String {
@@ -1109,7 +1142,10 @@ object Site {
             val clean = cleanCatName(label)
             if (clean.isEmpty()) return
             if (href.isBlank() || !href.startsWith("http")) return
-            val key = Regex("[?&]typeid=(\\d+)").find(href)?.groupValues?.get(1) ?: href
+            // 分类页上，当前标签常被站点改成和「全部」一样的 forum-{fid}-1.html。
+            // 不能只按地址去重，否则当前标签会被吃掉。
+            val typeId = Regex("[?&]typeid=(\\d+)").find(href)?.groupValues?.get(1)
+            val key = typeId ?: (clean + "|" + href)
             if (!seen.add(key)) return
             out.add(CatTab(clean, href))
         }

@@ -141,6 +141,7 @@ apksigner sign --ks "$KEYSTORE_PATH" --ks-key-alias "${KEY_ALIAS:-gamemale}" \
 只记录用户感知明显的改动，内部实现与不可感知的优化不写入；更早记录见 GitHub Releases 与提交历史。
 
 **7.16.7（vc248）**
+- 板块详情页细分标签关注后可再点对勾取消关注
 - 🐛 修复帖子横切时邻帖顶栏与底部回复条错误模糊出本帖内容
 
 **7.16.6（vc247）**
