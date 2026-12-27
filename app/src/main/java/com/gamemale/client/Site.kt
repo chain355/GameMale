@@ -135,6 +135,9 @@ data class RatingSummary(val people: Int, val parts: List<String>)
 
 enum class PostAlign { Start, Center, End }
 
+/** 正文里的音视频：直链音频、直链视频，或 B 站等嵌入页。 */
+enum class MediaKind { Audio, Video, Embed }
+
 /** 正文一段文字上的局部样式。color/background 为 0 表示未指定；fontSize 为 HTML 1–7，0 表示默认。 */
 data class TextMark(
     val start: Int,
@@ -200,6 +203,16 @@ sealed interface Block {
         val imageHeight: Int = 0,
         val background: Int = 0,
         val border: Int = 0,
+    ) : Block
+    /**
+     * Discuz 播放器：`detectPlayer` 音频、`<audio>`/`<video>`，以及脚本注入的 iframe。
+     * 宽高来自论坛播放器参数，0 表示未知。
+     */
+    data class Media(
+        val url: String,
+        val kind: MediaKind,
+        val width: Int = 0,
+        val height: Int = 0,
     ) : Block
     data object Break : Block
 }

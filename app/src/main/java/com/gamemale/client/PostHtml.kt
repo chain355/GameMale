@@ -234,11 +234,13 @@ internal object PostHtml {
         }
 
         fun newline() {
-            if (buf.isNotEmpty() && !buf.endsWith('\n')) buf.append('\n')
-            else if (buf.isEmpty() && out.lastOrNull() is Block.Text) {
-                // 段间空行：留给 normalize 合并时形成空白行
-                buf.append('\n')
+            if (buf.isEmpty()) {
+                // 上一段已经冲出去后，再遇到 br 就先垫一个换行，normalize 合并时形成段间空行。
+                if (out.lastOrNull() is Block.Text) buf.append('\n')
+                return
             }
+            // 每个 <br> 记一次换行。歌词里 <br /><br /> 就是分段空行，不能收成单行。
+            buf.append('\n')
         }
 
         fun walkChildren(el: Element, style: Style, align: PostAlign) {
@@ -269,6 +271,13 @@ internal object PostHtml {
                     flush()
                     out.add(Block.Attachment(url, name))
                 }
+                return
+            }
+            // Discuz 把播放器写在 ignore_js_op / detectPlayer / 脚本注入的 iframe 里，
+            // 脚本本身会被丢掉，必须在这里收成 Media 块，否则正文里只剩空容器。
+            parseMedia(node)?.let { media ->
+                flush()
+                out.add(media)
                 return
             }
             if (node.hasClass("spoiler")) {
@@ -611,6 +620,119 @@ internal object PostHtml {
         return sb.toString()
     }
 
+    /**
+     * 识别 Discuz 正文播放器。
+     * 电脑模板常见三种写法：detectPlayer 音频、脚本把 iframe 写进空 span、以及原生 audio/video/iframe。
+     */
+    private fun parseMedia(node: Element): Block.Media? {
+        val tag = node.tagName().lowercase()
+        val eligible = tag == "ignore_js_op" || tag == "audio" || tag == "video" ||
+            tag == "iframe" || tag == "embed" || tag == "object" ||
+            node.hasClass("media") || node.id().startsWith("flv_") || node.id().startsWith("mp3_")
+        if (!eligible) return null
+
+        val scripts = buildString {
+            if (tag == "script") append(node.data().ifBlank { node.html() })
+            node.select("script").forEach { script ->
+                if (isNotEmpty()) append('\n')
+                append(script.data().ifBlank { script.html() })
+            }
+        }
+        DETECT_PLAYER.find(scripts)?.let { m ->
+            val type = m.groupValues[1]
+            val url = mediaUrl(m.groupValues[2])
+            if (url.isNotEmpty()) {
+                return Block.Media(
+                    url = url,
+                    kind = mediaKind(type, url),
+                    width = m.groupValues[3].toIntOrNull() ?: 0,
+                    height = m.groupValues[4].toIntOrNull() ?: 0,
+                )
+            }
+        }
+        iframeFromHtml(scripts)?.let { return it }
+        iframeFromHtml(node.html())?.let { return it }
+
+        val mediaEl = when (tag) {
+            "audio", "video", "iframe", "embed" -> node
+            else -> node.selectFirst("audio, video, iframe, embed")
+        }
+        if (mediaEl != null) {
+            val src = mediaUrl(
+                mediaEl.absUrl("src").ifBlank { mediaEl.attr("src") }
+                    .ifBlank { mediaEl.selectFirst("source[src]")?.let { it.absUrl("src").ifBlank { it.attr("src") } }.orEmpty() }
+            )
+            if (src.isNotEmpty()) {
+                val kind = when (mediaEl.tagName().lowercase()) {
+                    "audio" -> MediaKind.Audio
+                    "video" -> MediaKind.Video
+                    else -> mediaKind("", src)
+                }
+                return Block.Media(
+                    url = src,
+                    kind = kind,
+                    width = imagePx(mediaEl, "width"),
+                    height = imagePx(mediaEl, "height"),
+                )
+            }
+        }
+        node.selectFirst("object[data], param[name=movie], param[name=src]")?.let { el ->
+            val raw = when (el.tagName().lowercase()) {
+                "object" -> el.absUrl("data").ifBlank { el.attr("data") }
+                else -> el.attr("value")
+            }
+            val src = mediaUrl(raw)
+            if (src.isNotEmpty()) {
+                return Block.Media(src, mediaKind("", src), imagePx(node, "width"), imagePx(node, "height"))
+            }
+        }
+        // 播放器脚本没跑起来时，Discuz 仍会留下“无法播放，请点击此处”的直链。
+        val fallback = node.selectFirst(".media_tips a[href], a[href]")
+        val href = fallback?.let { mediaUrl(it.absUrl("href").ifBlank { it.attr("href") }) }.orEmpty()
+        if (href.isNotEmpty() && looksLikeMediaUrl(href)) {
+            return Block.Media(href, mediaKind("", href))
+        }
+        return null
+    }
+
+    private fun iframeFromHtml(html: String): Block.Media? {
+        if (html.isBlank() || !html.contains("iframe", ignoreCase = true)) return null
+        val src = IFRAME_SRC.find(html)?.groupValues?.get(1)?.let(::mediaUrl).orEmpty()
+        if (src.isEmpty()) return null
+        val width = IFRAME_WIDTH.find(html)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val height = IFRAME_HEIGHT.find(html)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return Block.Media(src, MediaKind.Embed, width, height)
+    }
+
+    private fun mediaUrl(raw: String): String {
+        val cleaned = raw.trim()
+            .replace("&amp;", "&")
+            .replace("\\/", "/")
+            .replace("\\'", "'")
+            .replace("\\\"", "\"")
+        if (cleaned.isEmpty() || cleaned.startsWith("javascript:", ignoreCase = true)) return ""
+        val https = preferHttps(cleaned)
+        return https.takeIf { it.startsWith("http") }.orEmpty()
+    }
+
+    private fun mediaKind(type: String, url: String): MediaKind {
+        val t = type.trim().lowercase()
+        val u = url.lowercase()
+        if (t in AUDIO_TYPES || AUDIO_EXT.any { u.contains(it) }) return MediaKind.Audio
+        if (EMBED_HINTS.any { u.contains(it) } || t == "swf") return MediaKind.Embed
+        if (t in VIDEO_TYPES || VIDEO_EXT.any { u.contains(it) }) {
+            return if (VIDEO_EXT.any { u.contains(it) }) MediaKind.Video else MediaKind.Embed
+        }
+        if (t == "flv" || u.contains(".flv")) return MediaKind.Embed
+        return if (u.contains("player.") || u.contains("/embed")) MediaKind.Embed else MediaKind.Video
+    }
+
+    private fun looksLikeMediaUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return AUDIO_EXT.any { u.contains(it) } || VIDEO_EXT.any { u.contains(it) } ||
+            EMBED_HINTS.any { u.contains(it) } || u.contains(".flv") || u.contains(".swf")
+    }
+
     private fun cssProp(style: String, name: String): String? {
         if (style.isBlank()) return null
         val re = Regex("""(?:^|;)\s*${Regex.escape(name)}\s*:\s*([^;]+)""", RegexOption.IGNORE_CASE)
@@ -656,6 +778,23 @@ internal object PostHtml {
         val alpha = rgb.groupValues.getOrNull(4)?.toFloatOrNull()?.let { (it.coerceIn(0f, 1f) * 255).toInt() } ?: 0xFF
         return (alpha shl 24) or (r shl 16) or (g shl 8) or b
     }
+
+    private val DETECT_PLAYER = Regex(
+        """detectPlayer\s*\(\s*['"][^'"]+['"]\s*,\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]""" +
+            """(?:\s*,\s*['"]?(\d+)['"]?)?(?:\s*,\s*['"]?(\d+)['"]?)?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val IFRAME_SRC = Regex("""<iframe[^>]*\ssrc\s*=\s*['"]([^'"]+)['"]""", RegexOption.IGNORE_CASE)
+    private val IFRAME_WIDTH = Regex("""<iframe[^>]*\swidth\s*=\s*['"]?(\d+)""", RegexOption.IGNORE_CASE)
+    private val IFRAME_HEIGHT = Regex("""<iframe[^>]*\sheight\s*=\s*['"]?(\d+)""", RegexOption.IGNORE_CASE)
+    private val AUDIO_TYPES = setOf("mp3", "wma", "wav", "ogg", "m4a", "aac", "flac", "ra", "ram")
+    private val VIDEO_TYPES = setOf("mp4", "webm", "mov", "m4v", "3gp", "wmv", "avi", "mpg", "mpeg", "rm", "rmvb", "asf", "flv")
+    private val AUDIO_EXT = listOf(".mp3", ".wma", ".wav", ".ogg", ".m4a", ".aac", ".flac")
+    private val VIDEO_EXT = listOf(".mp4", ".webm", ".mov", ".m4v", ".3gp")
+    private val EMBED_HINTS = listOf(
+        "player.bilibili.com", "youtube.com/embed", "youtube.com/watch", "youtu.be/",
+        "player.youku.com", "v.qq.com", "music.163.com", "open.spotify.com",
+    )
 
     private val URL_RE = Regex(
         "(?i)(?:https?://|www\\.)[^\\s<>\"'（）()【】，。、；]+|" +

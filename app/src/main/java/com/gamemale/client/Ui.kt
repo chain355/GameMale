@@ -10424,7 +10424,7 @@ private fun StepMarkIcon(mark: StepMark) {
 
 /** 帖子内嵌区域（折叠块、附件）的底色：比帖子外层卡片稍深一档，分别适配亮色、深色与高对比度深色。 */
 @Composable
-private fun postInsetCardColor(): Color {
+internal fun postInsetCardColor(): Color {
     val scheme = androidx.compose.material3.MaterialTheme.colorScheme
     return when {
         !CouiTheme.isDark -> scheme.surfaceContainerHigh
@@ -10565,6 +10565,7 @@ private fun PostBlocks(
             is Block.Table -> PostTable(item, onImage, onExternal, standard = standard)
             is Block.BulletList -> PostList(item, onImage, onExternal, standard = standard)
             is Block.Notice -> NoticeBox(item, onImage, onExternal, standard = standard)
+            is Block.Media -> PostMedia(item, onExternal)
             Block.Rule -> Box(
                 Modifier
                     .fillMaxWidth()
@@ -10602,10 +10603,14 @@ private fun standardParagraphs(block: Block.Text): List<Block.Text> {
                 .filter { it.index in a until b }
                 .map { it.copy(index = it.index - a) }
             out += Block.Text(text.substring(a, b), marks, PostAlign.Start, images)
+        } else if (out.isNotEmpty()) {
+            // 标准模式按行拆段时仍留下空行，歌词分段才不会粘在一起。
+            out += Block.Text("", emptyList(), PostAlign.Start, emptyList())
         }
         if (end >= text.length) break
         i = end + 1
     }
+    while (out.lastOrNull()?.text.isNullOrEmpty() && out.size > 1) out.removeAt(out.lastIndex)
     if (out.isEmpty()) {
         return listOf(Block.Text("", emptyList(), PostAlign.Start, emptyList()))
     }
@@ -10625,7 +10630,8 @@ private fun RichPostText(
         Column(Modifier.then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)) {
             paragraphs.forEachIndexed { index, paragraph ->
                 if (index > 0) Spacer(Modifier.height(gap))
-                PostTextParagraph(paragraph, onOpen, fillWidth = true, standard = true)
+                if (paragraph.text.isEmpty()) Spacer(Modifier.height(gap))
+                else PostTextParagraph(paragraph, onOpen, fillWidth = true, standard = true)
             }
         }
     } else {

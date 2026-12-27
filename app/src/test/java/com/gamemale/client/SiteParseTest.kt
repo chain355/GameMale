@@ -708,4 +708,67 @@ class SiteParseTest {
         assertFalse(ReplyRewardStore.postedThisMonth("前天 03:08", dec1))
         assertFalse(ReplyRewardStore.postedThisMonth("5 小时前", dec1))
     }
+
+    @Test
+    fun threadPostKeepsDiscuzAudioAndIframePlayers() {
+        val html = """
+            <div id="postlist">
+            <table class="plhin" id="pid1">
+            <tr><td class="plc">
+            <div class="pi"><strong>楼主</strong><div class="authi"><a class="xi2" href="space-uid-1.html">楼主</a><em>2026-12-27 17:00</em></div></div>
+            <table><tr><td class="t_f" id="postmessage_1">
+            <ignore_js_op><div id="mp3_BLu" class="media"><div id="mp3_BLu_container" class="media_container"></div><div id="mp3_BLu_tips" class="media_tips"><a href="https://dlink.host/1drv/demo.mp3" target="_blank">如果无法播放，请点击此处在新窗口打开</a></div></div><script type="text/javascript">detectPlayer("mp3_BLu", "mp3", "https://dlink.host/1drv/demo.mp3", "400", "66");</script></ignore_js_op><br />
+            <ignore_js_op><span id="flv_lki"></span><script type="text/javascript" reload="1">document.getElementById('flv_lki').innerHTML=("<iframe src='https://player.bilibili.com/player.html?bvid=1tac6z2Est' border='0' scrolling='no' framespacing='0' allowfullscreen='true' style='max-width: 100%' width='600' height='337' frameborder='no'></iframe>");</script></ignore_js_op>
+            </td></tr></table>
+            </td></tr></table>
+            </div>
+        """.trimIndent()
+        val blocks = Site.parseThread(html).posts.single().blocks
+        val media = blocks.filterIsInstance<Block.Media>()
+        assertEquals(2, media.size)
+        assertEquals(MediaKind.Audio, media[0].kind)
+        assertEquals("https://dlink.host/1drv/demo.mp3", media[0].url)
+        assertEquals(400, media[0].width)
+        assertEquals(66, media[0].height)
+        assertEquals(MediaKind.Embed, media[1].kind)
+        assertTrue(media[1].url.contains("player.bilibili.com/player.html?bvid=1tac6z2Est"))
+        assertEquals(600, media[1].width)
+        assertEquals(337, media[1].height)
+        assertTrue(blocks.filterIsInstance<Block.Text>().none { it.text.contains("如果无法播放") })
+    }
+
+    @Test
+    fun threadLyricsKeepStanzaBlankLines() {
+        val html = """
+            <div id="postlist">
+            <table class="plhin" id="pid1">
+            <tr><td class="plc">
+            <div class="pi"><strong>楼主</strong><div class="authi"><a class="xi2" href="space-uid-1.html">楼主</a><em>2026-12-27 17:00</em></div></div>
+            <table><tr><td class="t_f" id="postmessage_1">
+            <div class="quote"><blockquote><font><i>仿佛你只须静静看我一眼<br />
+            <br />
+            就能够解读我爱你这弱点</i></font></blockquote></div>
+            <div class="spoiler"><div class="spoilerheader"><input type="button" class="spoilerbutton" value="点我查看完整歌词" /></div>
+            <div class="spoilerbody" style="display:none"><table><td><br />
+            <div align="center"><font><br />
+            束一个马尾 束起所有伤悲<br />
+            不许有后悔 在我眼前乱飞<br />
+            <br />
+            将照片撕毁 以为就会OK<br />
+            为何有泪水 钻进我枕头内</font><br />
+            </div><br />
+            </td></table></div></div>
+            </td></tr></table>
+            </td></tr></table>
+            </div>
+        """.trimIndent()
+        val post = Site.parseThread(html).posts.single()
+        val quote = post.blocks.filterIsInstance<Block.Quote>().single()
+        val quoteText = quote.blocks.filterIsInstance<Block.Text>().joinToString("\n") { it.text }
+        assertTrue(quoteText.contains("仿佛你只须静静看我一眼\n\n就能够解读我爱你这弱点"))
+        val spoiler = post.blocks.filterIsInstance<Block.Spoiler>().single()
+        val lyrics = spoiler.blocks.filterIsInstance<Block.Text>().joinToString("\n") { it.text }
+        assertTrue(lyrics.contains("不许有后悔 在我眼前乱飞\n\n将照片撕毁 以为就会OK"))
+        assertTrue(lyrics.contains("束一个马尾 束起所有伤悲\n不许有后悔 在我眼前乱飞"))
+    }
 }
