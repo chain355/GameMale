@@ -19,6 +19,16 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.16.3",
+            features = listOf(),
+            changes = listOf(
+                "帖子详情横滑切帖时，左右竖排提示文本随手指同步平移；提示旁并排滑入下一帖/上一帖详情页，已加载显示正文，未加载显示详情加载骨架并在后台预取"
+            ),
+            fixes = listOf(
+                "修复「我的积分」页从帖子详情返回后仍回到顶部：返回时列表不再先折叠成 0 高度，保留之前的浏览位置"
+            )
+        ),
+        Release(
             "7.16.2",
             features = listOf(),
             changes = listOf(

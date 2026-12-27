@@ -2895,7 +2895,13 @@ fun AppUi(
                                                 blockedUsers = overlay.profile.blockedUsers,
                                                 onFloorSend = onFloorSend,
                                                 postStandard = dataManage.postStandardMode,
-                                                swipe = overlay.swipe
+                                                swipe = overlay.swipe,
+                                                swipePrevPage = overlay.swipe.prevUrl
+                                                    .takeIf { it.isNotBlank() }
+                                                    ?.let { threadOf(it) },
+                                                swipeNextPage = overlay.swipe.nextUrl
+                                                    .takeIf { it.isNotBlank() }
+                                                    ?.let { threadOf(it) }
                                             )
                                         }
                                     }
@@ -8536,6 +8542,8 @@ private fun ThreadView(
     onFloorSend: (String, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, done -> done(false, "") },
     postStandard: Boolean = false,
     swipe: ThreadSwipeDeps = ThreadSwipeDeps(),
+    swipePrevPage: ThreadPage? = null,
+    swipeNextPage: ThreadPage? = null,
 ) {
     val colors = CouiTheme.colorScheme
     val openTag = LocalOpenTag.current
@@ -8620,6 +8628,15 @@ private fun ThreadView(
     )
     val swipeTarget = if (swipeDir < 0) swipe.hasPrev else if (swipeDir > 0) swipe.hasNext else false
     val latestSwipe by rememberUpdatedState(swipe)
+    val latestPrevPage by rememberUpdatedState(swipePrevPage)
+    val latestNextPage by rememberUpdatedState(swipeNextPage)
+    // 横滑时紧挨当前帖渲染的邻帖预览；方向和目标在起滑时锁定，
+    // 提交切帖后旧页退出期间继续保留，避免预览突然消失成空白。
+    var swipeNeighborDir by remember { mutableStateOf(0) }
+    var swipeNeighborUrl by remember { mutableStateOf("") }
+    var swipeNeighborTitle by remember { mutableStateOf("") }
+    var swipeNeighborPage by remember { mutableStateOf<ThreadPage?>(null) }
+    var swipePreviewRequestedDir by remember { mutableStateOf(0) }
     fun resetSwipe(committed: Boolean = false) {
         swipeDir = 0
         swipeArmed = false
@@ -8650,6 +8667,20 @@ private fun ThreadView(
                 )
             }
             swipeArmed = armed
+            if (hasTarget) {
+                val targetUrl = if (dir > 0) latestSwipe.nextUrl else latestSwipe.prevUrl
+                val targetTitle = if (dir > 0) latestSwipe.nextTitle else latestSwipe.prevTitle
+                if (swipeNeighborDir != dir || swipeNeighborUrl != targetUrl) {
+                    swipeNeighborDir = dir
+                    swipeNeighborUrl = targetUrl
+                    swipeNeighborTitle = targetTitle
+                    swipeNeighborPage = if (dir > 0) latestNextPage else latestPrevPage
+                }
+                if (swipePreviewRequestedDir != dir) {
+                    swipePreviewRequestedDir = dir
+                    latestSwipe.onPreview(dir)
+                }
+            }
         }
     }
     // 楼层内所有附件（含正文内插入的附件）共用同一套卡片与下载状态。
@@ -8745,7 +8776,19 @@ private fun ThreadView(
             }
         }
     }
-    Box(
+    val livePreviewPage = when {
+        swipeNeighborDir > 0 && swipe.nextUrl == swipeNeighborUrl -> swipeNextPage
+        swipeNeighborDir < 0 && swipe.prevUrl == swipeNeighborUrl -> swipePrevPage
+        else -> null
+    }
+    val previewPage = livePreviewPage ?: swipeNeighborPage
+    SideEffect {
+        if (livePreviewPage != null && swipeNeighborPage !== livePreviewPage) {
+            swipeNeighborPage = livePreviewPage
+        }
+    }
+    val showNeighborPreview = swipeNeighborDir != 0 && (swipeDx != 0f || contentShift != 0f)
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             // 手势检测不绑定帖子 pid / 相邻帖状态：正文加载刷新或重排时不能取消正在进行的横滑。
@@ -8807,6 +8850,11 @@ private fun ThreadView(
                                 swipeArmed = false
                                 swipeCommitted = false
                                 swipeDragging = true
+                                swipeNeighborDir = 0
+                                swipeNeighborUrl = ""
+                                swipeNeighborTitle = ""
+                                swipeNeighborPage = null
+                                swipePreviewRequestedDir = 0
                                 Diag.log("swipe", "start dx=" + dx.toInt())
                                 change.consume()
                                 applySwipeDrag(dx)
@@ -8826,6 +8874,29 @@ private fun ThreadView(
                 }
             }
     ) {
+    val previewPageWidthPx = constraints.maxWidth.toFloat()
+    if (showNeighborPreview) {
+        // 邻帖详情页与当前页紧挨着，和手指位移同步平移；正文还没到也先显示详情页骨架。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = contentShift + if (swipeNeighborDir > 0) {
+                        previewPageWidthPx
+                    } else {
+                        -previewPageWidthPx
+                    }
+                }
+        ) {
+            ThreadPreviewPane(
+                page = previewPage,
+                title = swipeNeighborTitle,
+                postStandard = postStandard,
+                onImage = onImage,
+                onExternal = onExternal
+            )
+        }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -9085,7 +9156,10 @@ private fun ThreadView(
             Modifier
                 .align(if (swipeDir > 0) Alignment.CenterEnd else Alignment.CenterStart)
                 .padding(horizontal = 3.dp)
-                .graphicsLayer { alpha = progress }
+                .graphicsLayer {
+                    translationX = contentShift
+                    alpha = progress
+                }
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -9097,6 +9171,147 @@ private fun ThreadView(
             }
         }
     }
+    }
+}
+
+/** 横滑切帖时紧挨当前页的邻帖详情预览：已加载则画标题与首屏楼层，未加载则用同款详情骨架。 */
+@Composable
+private fun ThreadPreviewPane(
+    page: ThreadPage?,
+    title: String,
+    postStandard: Boolean,
+    onImage: (String) -> Unit,
+    onExternal: (String) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    Box(Modifier.fillMaxSize().background(colors.background)) {
+        if (page == null) {
+            val shift = rememberSkeletonShift()
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .padding(start = 12.dp, end = 12.dp, top = 12.dp + LocalBarInset.current),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CardBox {
+                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                        Txt(
+                            title.ifBlank { "帖子" },
+                            size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
+                            maxLines = 2
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Txt("正在加载帖子详情…", size = 12.sp, color = colors.onSurfaceVariant)
+                    }
+                }
+                repeat(2) {
+                    SkeletonCard {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Bone(Modifier.size(36.dp), shift, CircleShape)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Bone(Modifier.width(96.dp).height(13.dp), shift)
+                                Spacer(Modifier.height(6.dp))
+                                Bone(Modifier.width(64.dp).height(10.dp), shift)
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Bone(Modifier.fillMaxWidth().height(13.dp), shift)
+                        Spacer(Modifier.height(8.dp))
+                        Bone(Modifier.fillMaxWidth(0.92f).height(13.dp), shift)
+                        Spacer(Modifier.height(8.dp))
+                        Bone(Modifier.fillMaxWidth(0.68f).height(13.dp), shift)
+                    }
+                }
+            }
+        } else {
+            val previewState = remember(page) { LazyListState() }
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = previewState,
+                contentPadding = PaddingValues(
+                    start = 12.dp, end = 12.dp,
+                    top = 12.dp + LocalBarInset.current, bottom = 96.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    CardBox {
+                        Column {
+                            if (!page.typeName.isNullOrEmpty()) {
+                                Box(
+                                    Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) { Txt(page.typeName, size = 11.sp, color = colors.accent) }
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            Txt(
+                                page.subject, size = 18.sp,
+                                weight = FontWeight.Bold, color = colors.onSurface
+                            )
+                        }
+                    }
+                }
+                itemsIndexed(page.posts.take(2), key = { i, _ -> i }) { idx, post ->
+                    CardBox {
+                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (!post.avatar.isNullOrEmpty()) {
+                                    AsyncImage(
+                                        model = post.avatar,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(36.dp).clip(CircleShape)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Txt(
+                                            post.author, size = 14.sp,
+                                            weight = FontWeight.SemiBold,
+                                            color = colors.onSurface, maxLines = 1
+                                        )
+                                        if (post.authorLevel.isNotBlank()) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Txt(
+                                                post.authorLevel, size = 10.sp,
+                                                color = colors.accent, maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    if (post.time.isNotBlank()) {
+                                        Txt(
+                                            post.time, size = 11.sp,
+                                            color = colors.onSurfaceVariant, maxLines = 1
+                                        )
+                                    }
+                                }
+                                if (post.floor.isNotEmpty()) {
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(colors.accent.copy(alpha = 0.12f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) { Txt(post.floor, size = 11.sp, color = colors.accent) }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            CompositionLocalProvider(
+                                LocalPostAttachments provides post.attachments.associateBy { it.url }
+                            ) {
+                                PostBlocks(
+                                    post.blocks, onImage, onExternal,
+                                    standard = postStandard
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -14437,8 +14652,15 @@ private fun PointsView(
     onLogin: () -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
-    var appeared by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { appeared = true }
+    // 从帖子详情返回时列表条目原先会以 appeared=false 进入组合，AnimatedVisibility
+    // 先把所有条目折叠成 0 高度，LazyColumn 会把保存的滚动位置钳回顶部。
+    // 如果外层列表状态已经滚动过，就直接按可见状态进入，保证恢复的位置不被裁掉。
+    var appeared by remember {
+        mutableStateOf(
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        )
+    }
+    LaunchedEffect(Unit) { if (!appeared) appeared = true }
     // 进程重建后恢复在积分页时兜底拉一次；已有数据不重复请求。
     LaunchedEffect(Unit) {
         if (!state.summaryLoading && !state.logLoading && state.summary == null &&

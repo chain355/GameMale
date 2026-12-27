@@ -94,6 +94,11 @@ data class PointsDeps(
 data class ThreadSwipeDeps(
     val hasPrev: Boolean = false,
     val hasNext: Boolean = false,
+    val prevUrl: String = "",
+    val prevTitle: String = "",
+    val nextUrl: String = "",
+    val nextTitle: String = "",
+    val onPreview: (Int) -> Unit = {},
     val onPrev: () -> Unit = {},
     val onNext: () -> Unit = {}
 )
@@ -2931,12 +2936,98 @@ class MainActivity : ComponentActivity() {
         if (tid.isBlank() || threadSwipeList.isEmpty() || tid != threadSwipeTid) return ThreadSwipeDeps()
         val idx = threadSwipeList.indexOfFirst { tidOf(canonicalThreadUrl(it.url)) == tid }
         if (idx < 0) return ThreadSwipeDeps()
+        val prev = threadSwipeList.getOrNull(idx - 1)
+        val next = threadSwipeList.getOrNull(idx + 1)
         return ThreadSwipeDeps(
-            hasPrev = idx > 0,
-            hasNext = idx < threadSwipeList.lastIndex,
+            hasPrev = prev != null,
+            hasNext = next != null,
+            prevUrl = prev?.let { canonicalThreadUrl(it.url) }.orEmpty(),
+            prevTitle = prev?.title.orEmpty(),
+            nextUrl = next?.let { canonicalThreadUrl(it.url) }.orEmpty(),
+            nextTitle = next?.title.orEmpty(),
+            onPreview = { direction -> ensureSwipePreview(direction) },
             onPrev = { switchSwipeThread(-1) },
             onNext = { switchSwipeThread(1) }
         )
+    }
+
+    private val swipePreviewLoading = mutableSetOf<String>()
+
+    /**
+     * 手指刚开始横滑时就在后台准备相邻帖的正文，用来在松手前原地滑出下一帖/上一帖的详情页。
+     * 只写入 shownThreads 缓存供预览读取，不改当前路由、正文和浏览记录；未加载完时由骨架承接。
+     */
+    private fun ensureSwipePreview(direction: Int) {
+        val top = routes.top as? AppRoute.Thread ?: return
+        val currentTid = tidOf(canonicalThreadUrl(top.url)).orEmpty()
+        if (currentTid.isBlank() || threadSwipeList.isEmpty() || currentTid != threadSwipeTid) return
+        val idx = threadSwipeList.indexOfFirst { tidOf(canonicalThreadUrl(it.url)) == currentTid }
+        if (idx < 0) return
+        val target = threadSwipeList.getOrNull(idx + direction) ?: return
+        val url = canonicalThreadUrl(target.url)
+        if (threadFor(url) != null) return
+        val tid = tidOf(url) ?: return
+        if (!swipePreviewLoading.add(tid)) return
+        Diag.log("swipe", "preview start " + (if (direction > 0) "next" else "prev") + " tid=" + tid)
+        val mem = threadCache[tid]
+        if (!mem.isNullOrBlank() && looksLikeThread(mem)) {
+            parseSwipePreview(url, tid, mem, persist = false) { fetchSwipePreview(url, tid) }
+            return
+        }
+        bgParse({ cache.read(tid)?.first }) { disk ->
+            val local = disk.getOrNull()
+            if (!local.isNullOrBlank() && looksLikeThread(local)) {
+                parseSwipePreview(url, tid, local, persist = false) {
+                    fetchSwipePreview(url, tid)
+                }
+            } else {
+                fetchSwipePreview(url, tid)
+            }
+        }
+    }
+
+    private fun parseSwipePreview(
+        url: String,
+        tid: String,
+        html: String,
+        persist: Boolean,
+        onFail: (() -> Unit)? = null
+    ) {
+        bgParse({
+            runCatching {
+                val parsed = Site.parseThread(html)
+                if (parsed.posts.isEmpty() || Site.threadMissing(html)) return@runCatching null
+                if (persist) runCatching { cache.save(tid, parsed.subject, parsed.lastEdit, html) }
+                parsed
+            }.getOrNull()
+        }) { r ->
+            val page = r.getOrNull()
+            if (page == null) {
+                if (onFail != null) onFail()
+                else swipePreviewLoading.remove(tid)
+                return@bgParse
+            }
+            swipePreviewLoading.remove(tid)
+            rememberThreadHtml(tid, html)
+            keepShown(url, page)
+            Diag.log("swipe", "preview ready tid=" + tid + " posts=" + page.posts.size)
+        }
+    }
+
+    private fun fetchSwipePreview(url: String, tid: String) {
+        HttpFetch.getPage(url, fresh = false) { r ->
+            val html = r.getOrNull().orEmpty()
+            if (html.isBlank() || !looksLikeThread(html)) {
+                swipePreviewLoading.remove(tid)
+                Diag.log("swipe", "preview fail tid=" + tid)
+                return@getPage
+            }
+            parseSwipePreview(url, tid, html, persist = true) {
+                swipePreviewLoading.remove(tid)
+                Diag.log("swipe", "preview fail tid=" + tid)
+            }
+            return@getPage
+        }
     }
 
     private fun switchSwipeThread(direction: Int) {
