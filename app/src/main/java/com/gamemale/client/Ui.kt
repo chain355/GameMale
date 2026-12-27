@@ -2542,9 +2542,12 @@ fun AppUi(
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                .graphicsLayer {
-                                    translationX = swipeCtrl.offsetX +
+                                // 只用绘制位移跟手，不改节点的布局/命中坐标系：
+                                // 否则被平移页面内的横向手势会把局部坐标一起带回，松手前就反复回弹。
+                                .drawWithContent {
+                                    val tx = swipeCtrl.offsetX +
                                         if (dir > 0) pageWidthPx else -pageWidthPx
+                                    translate(left = tx) { this@drawWithContent.drawContent() }
                                 }
                                 .background(colors.background)
                         ) {
@@ -2602,11 +2605,12 @@ fun AppUi(
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .graphicsLayer {
-                                translationX = if (
+                            .drawWithContent {
+                                val tx = if (
                                     swipeCtrl != null && swipeKey.isNotBlank() &&
                                     swipeCtrl.ownerKey == swipeKey
                                 ) swipeCtrl.offsetX else 0f
+                                translate(left = tx) { this@drawWithContent.drawContent() }
                             }
                             .background(colors.background)
                     ) {
@@ -9012,6 +9016,8 @@ private fun ThreadView(
                                 break
                             }
                             if (!dragging && change.isConsumed) break
+                            // 详情页跟手平移是 drawWithContent 绘制位移，不改节点坐标系，
+                            // 这里的局部 x 就是稳定的屏幕位移，不会越滑越回弹。
                             val dx = change.position.x - startX
                             val dy = change.position.y - startY
                             if (!dragging) {
@@ -9303,36 +9309,51 @@ private fun ThreadView(
             item { PagerRow(p.pageNo, p.pageCount, p.pages, onLoad) }
         }
     }
-    val activeSwipe = swipeState?.takeIf {
-        swipe.enabled && it.ownerKey == swipe.currentKey && it.direction != 0 && it.offsetX != 0f
+    val hintDir = if (swipe.enabled && swipeState != null &&
+        swipeState.ownerKey == swipe.currentKey && swipeState.direction != 0
+    ) swipeState.direction else 0
+    if (hintDir != 0 && swipeState != null) {
+        ThreadSwipeHint(
+            state = swipeState,
+            dir = hintDir,
+            thresholdPx = swipeThresholdPx,
+            modifier = Modifier.align(if (hintDir > 0) Alignment.CenterEnd else Alignment.CenterStart)
+        )
     }
-    if (activeSwipe != null) {
-        val dir = activeSwipe.direction
-        val progress = (kotlin.math.abs(activeSwipe.offsetX) / swipeThresholdPx).coerceIn(0f, 1f)
-        val armed = kotlin.math.abs(activeSwipe.offsetX) >= swipeThresholdPx
-        val label = if (armed) {
-            if (dir > 0) "松手后查看下一帖" else "松手后查看上一帖"
-        } else {
-            if (dir > 0) "继续滑动查看下一帖" else "继续滑动查看上一帖"
-        }
-        Box(
-            Modifier
-                .align(if (dir > 0) Alignment.CenterEnd else Alignment.CenterStart)
-                .padding(horizontal = 3.dp)
-                .graphicsLayer {
-                    alpha = progress
-                }
+    }
+}
+
+/** 横滑提示单独成小组合，只让提示文本随 offsetX 重组，避免整页正文每帧跟着重组。 */
+@Composable
+private fun ThreadSwipeHint(
+    state: ThreadSwipeState,
+    dir: Int,
+    thresholdPx: Float,
+    modifier: Modifier = Modifier
+) {
+    val colors = CouiTheme.colorScheme
+    val offset = state.offsetX
+    if (offset == 0f) return
+    val progress = (kotlin.math.abs(offset) / thresholdPx).coerceIn(0f, 1f)
+    val armed = kotlin.math.abs(offset) >= thresholdPx
+    val label = if (armed) {
+        if (dir > 0) "松手后查看下一帖" else "松手后查看上一帖"
+    } else {
+        if (dir > 0) "继续滑动查看下一帖" else "继续滑动查看上一帖"
+    }
+    Box(
+        modifier
+            .padding(horizontal = 3.dp)
+            .graphicsLayer { alpha = progress }
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                label.forEach { ch ->
-                    Txt(ch.toString(), size = 13.sp, color = colors.accent)
-                }
+            label.forEach { ch ->
+                Txt(ch.toString(), size = 13.sp, color = colors.accent)
             }
         }
-    }
     }
 }
 

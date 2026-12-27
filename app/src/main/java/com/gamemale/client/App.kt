@@ -91,17 +91,13 @@ class App : Application(), ImageLoaderFactory {
         runCatching { AnrWatchdog.start(this) }
     }
 
-    /** 崩溃瞬间把日志尾部一起带走，用户导出后不需要再翻 app.log。 */
+    /** 崩溃瞬间把当天日志尾部一起带走，用户导出后不需要再翻 app.log。 */
     private fun recentLog(maxBytes: Int = 120_000): String = runCatching {
-        val f = File(filesDir, "logs/app.log")
-        if (!f.exists()) return@runCatching "(无)"
-        val len = f.length()
-        java.io.RandomAccessFile(f, "r").use { raf ->
-            val start = (len - maxBytes).coerceAtLeast(0L)
-            raf.seek(start)
-            val bytes = ByteArray((len - start).toInt())
-            raf.readFully(bytes)
-            String(bytes, Charsets.UTF_8)
+        val text = Diag.todayLogText(this)
+        when {
+            text.isBlank() -> "(无)"
+            text.length > maxBytes -> text.takeLast(maxBytes)
+            else -> text
         }
     }.getOrDefault("(读取日志失败)")
 

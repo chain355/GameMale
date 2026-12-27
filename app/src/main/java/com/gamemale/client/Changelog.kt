@@ -19,6 +19,16 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.16.6",
+            features = listOf(),
+            changes = listOf(
+                "导出诊断日志（下载、分享及导出到指定目录）仅保留当天日志，不再附带此前日期的日志；崩溃与主线程阻塞报告附带的最近日志也同步只取当天"
+            ),
+            fixes = listOf(
+                "修复帖子详情开启横切上下帖后，手指未松开时画面高频来回抖动：详情页跟手平移改为纯绘制位移，不再扰乱手势坐标，同时横滑提示文本拆分独立刷新，避免整页每个拖动事件反复重组"
+            )
+        ),
+        Release(
             "7.16.5",
             features = listOf(),
             changes = listOf(),

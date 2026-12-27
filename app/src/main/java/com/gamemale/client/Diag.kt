@@ -23,6 +23,29 @@ object Diag {
         log("app", "----- 启动 -----")
     }
 
+    private val lineDate = Regex("^\\d{2}-\\d{2} ")
+
+    /** 读取 app.log 中仅属于今天的行；续行（无日期前缀）跟随上一条是否保留。 */
+    fun todayLogText(ctx: Context): String = runCatching {
+        val f = File(ctx.applicationContext.filesDir, "logs/app.log")
+        if (!f.exists()) return@runCatching ""
+        val today = SimpleDateFormat("MM-dd", Locale.CHINA).format(Date()) + " "
+        val out = StringBuilder()
+        var keep = false
+        f.forEachLine { line ->
+            if (lineDate.containsMatchIn(line)) {
+                keep = line.startsWith(today)
+            }
+            if (keep) out.append(line).append('\n')
+        }
+        out.toString()
+    }.getOrDefault("")
+
+    private fun exportText(ctx: Context): String {
+        val text = todayLogText(ctx)
+        return if (text.isBlank()) "(今天还没有日志)\n" else text
+    }
+
     @Synchronized
     fun log(tag: String, msg: String) {
         val f = file ?: return
@@ -32,13 +55,9 @@ object Diag {
         }
     }
 
-    /** 导出到系统下载目录：不弹分享面板，直接把日志拷进 Download。 */
+    /** 导出到系统下载目录：不弹分享面板，只把当天日志写进 Download。 */
     fun saveToDownload(ctx: Context) {
-        val f = file ?: return
-        if (!f.exists()) {
-            f.parentFile?.mkdirs()
-            f.writeText("(还没有日志)\n")
-        }
+        val text = exportText(ctx)
         val name = "gamemale-log-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
             .format(java.util.Date()) + ".txt"
         runCatching {
@@ -55,7 +74,7 @@ object Diag {
                 android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values
             ) ?: throw IllegalStateException("无法在下载目录创建文件")
             resolver.openOutputStream(uri)?.use { out ->
-                f.inputStream().use { it.copyTo(out) }
+                out.write(text.toByteArray(Charsets.UTF_8))
             }
         }
     }
@@ -63,12 +82,19 @@ object Diag {
     fun hasLog(): Boolean = file?.exists() == true
 
     fun export(ctx: Context) {
-        val f = file ?: return
-        if (!f.exists()) {
-            f.parentFile?.mkdirs()
-            f.writeText("(还没有日志)\n")
+        val dir = File(ctx.applicationContext.filesDir, "logs").apply { mkdirs() }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val outFile = File(dir, "gamemale-log-today-$stamp.txt")
+        runCatching { outFile.writeText(exportText(ctx)) }.getOrElse { return }
+        // 清理之前生成的当天日志分享副本，只保留最近几份。
+        runCatching {
+            dir.listFiles()
+                ?.filter { it.name.startsWith("gamemale-log-today-") && it != outFile }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(2)
+                ?.forEach { it.delete() }
         }
-        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", outFile)
         val i = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -97,11 +123,7 @@ object Diag {
 
     /** 把当前日志写入用户通过系统文件管理器选定的目录，返回生成的文件名。 */
     fun saveToTree(ctx: Context, treeUri: android.net.Uri): String {
-        val f = file ?: throw IllegalStateException("日志未初始化")
-        if (!f.exists()) {
-            f.parentFile?.mkdirs()
-            f.writeText("(还没有日志)\n")
-        }
+        val text = exportText(ctx)
         val name = "gamemale-log-" +
             java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date()) + ".txt"
         val resolver = ctx.contentResolver
@@ -111,7 +133,7 @@ object Diag {
             resolver, parentUri, "text/plain", name
         ) ?: throw IllegalStateException("无法在所选目录创建文件")
         resolver.openOutputStream(docUri)?.use { out ->
-            f.inputStream().use { it.copyTo(out) }
+            out.write(text.toByteArray(Charsets.UTF_8))
         } ?: throw IllegalStateException("无法写入所选目录")
         return name
     }

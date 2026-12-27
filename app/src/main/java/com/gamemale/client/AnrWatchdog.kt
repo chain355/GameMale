@@ -97,15 +97,11 @@ object AnrWatchdog {
     }
 
     private fun recentLog(context: Context, maxBytes: Int = 120_000): String = runCatching {
-        val f = File(context.filesDir, "logs/app.log")
-        if (!f.exists()) return@runCatching "(无)"
-        val len = f.length()
-        val start = (len - maxBytes).coerceAtLeast(0L)
-        java.io.RandomAccessFile(f, "r").use { raf ->
-            raf.seek(start)
-            val bytes = ByteArray((len - start).toInt())
-            raf.readFully(bytes)
-            String(bytes, Charsets.UTF_8)
+        val text = Diag.todayLogText(context)
+        when {
+            text.isBlank() -> "(无)"
+            text.length > maxBytes -> text.takeLast(maxBytes)
+            else -> text
         }
     }.getOrDefault("(读取日志失败)")
 }
