@@ -79,6 +79,8 @@ data class OverlayDeps(
     val update: UpdateDeps = UpdateDeps(),
     val profile: ProfileDeps = ProfileDeps(),
     val points: PointsDeps = PointsDeps(),
+    val medals: MedalDeps = MedalDeps(),
+    val scene: ScenePageDeps = ScenePageDeps(),
     val swipe: ThreadSwipeDeps = ThreadSwipeDeps(),
     /** 列表/帖子详情标签点击：传入目标版块或细分标签地址与标题。 */
     val onOpenTag: (String, String) -> Unit = { _, _ -> }
@@ -91,6 +93,43 @@ data class PointsDeps(
     val onQuery: (CreditFilter) -> Unit = {},
     val onPage: (Int) -> Unit = {},
     val onOpenThread: (String, String) -> Unit = { _, _ -> }
+)
+
+/** 勋章商城 / 我的勋章页状态与回调。 */
+data class MedalDeps(
+    val state: MedalUiState = MedalUiState(),
+    val onRetryShop: () -> Unit = {},
+    val onRetryMine: () -> Unit = {},
+    val onRefreshCache: () -> Unit = {},
+    val onSelectCategory: (String) -> Unit = {},
+    val onQuery: (String) -> Unit = {},
+    val onOpenShopMedal: (ShopMedal) -> Unit = {},
+    val onOpenOwnedMedal: (OwnedMedal) -> Unit = {},
+    val onCloseDetail: () -> Unit = {},
+    val onOpenMuseum: (String, String) -> Unit = { _, _ -> },
+    val onBuy: (ShopMedal) -> Unit = {},
+    val onSearchMuseum: (String) -> Unit = {},
+    val onPickMuseumHit: (String, MuseumMedal) -> Unit = { _, _ -> }
+)
+
+/** 页面顶栏/菜单用到的回调，避免 AppUi 再把这些参数传进 SceneHost。 */
+data class ScenePageDeps(
+    val onLogin: () -> Unit = {},
+    val onShare: () -> Unit = {},
+    val onCopyLink: () -> Unit = {},
+    val onOpenBrowser: () -> Unit = {},
+    val onRefreshThread: () -> Unit = {},
+    val onToggleWatch: () -> Unit = {},
+    val onSettings: () -> Unit = {},
+    val onImage: (String) -> Unit = {},
+    val onExternal: (String) -> Unit = {},
+    val onFollowSelect: (Int) -> Unit = {},
+    val onAvatar: () -> Unit = {},
+    val onBack: () -> Unit = {},
+    val onToggleDark: () -> Unit = {},
+    val onDump: () -> Unit = {},
+    val onDeleteSearchHistory: (String) -> Unit = {},
+    val threadOf: (String) -> ThreadPage? = { null }
 )
 
 /** 帖子详情左右滑动切上一帖/下一帖。 */
@@ -128,7 +167,9 @@ data class ProfileDeps(
     val onCloseAlbum: () -> Unit = {},
     val onOpenBlog: (ProfileBlog) -> Unit = {},
     val onLocalSearch: (String, Boolean) -> Unit = { _, _ -> },
-    val onOpenPoints: () -> Unit = {}
+    val onOpenPoints: () -> Unit = {},
+    val onOpenMedalShop: () -> Unit = {},
+    val onOpenMyMedals: () -> Unit = {}
 )
 
 /** 设置 - 关于里的手动检查更新状态与回调。 */
@@ -487,6 +528,10 @@ class MainActivity : ComponentActivity() {
     private var pointsState by mutableStateOf(PointsState())
     private var pointsSummaryGen = 0
     private var pointsLogGen = 0
+    private var medalState by mutableStateOf(MedalUiState())
+    private var medalCacheGen = 0
+    private var myMedalGen = 0
+    private var medalMuseumGen = 0
     /** 当前打开帖子时的来源列表，用于详情页左右横滑切换上一帖/下一帖。 */
     private var threadSwipeList by mutableStateOf<List<ThreadItem>>(emptyList())
     private var threadSwipeTid by mutableStateOf("")
@@ -700,6 +745,7 @@ class MainActivity : ComponentActivity() {
         UserLevelStore.init(this)
         SnapshotStore.init(this)
         ProfileSnapshotStore.init(this)
+        MedalStore.init(this)
         if (homeVm.followAllPage == null) {
             homeVm.followAllPage = SnapshotStore.get(FollowStore.ALL_URL)
         }
@@ -884,6 +930,8 @@ class MainActivity : ComponentActivity() {
                             is AppRoute.Blog -> loadBlog(top.url, force = true)
                             is AppRoute.Forum -> load(top.url, fresh = true)
                             AppRoute.Points -> loadPointsAll(reset = false)
+                            AppRoute.MedalShop -> refreshMedalCache()
+                            AppRoute.MyMedals -> loadMyMedals(force = true)
                             else -> Unit
                         }
                     },
@@ -1259,7 +1307,9 @@ class MainActivity : ComponentActivity() {
         onCloseAlbum = { profileVm.albumOpen = null },
         onOpenBlog = { blog -> openProfileBlog(blog) },
         onLocalSearch = { query, self -> openProfileSearch(query, self) },
-        onOpenPoints = { openPoints() }
+        onOpenPoints = { openPoints() },
+        onOpenMedalShop = { openMedalShop() },
+        onOpenMyMedals = { openMyMedals() }
     )
 
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
@@ -1341,6 +1391,65 @@ class MainActivity : ComponentActivity() {
             onQuery = { filter -> loadPointsLog(filter, 1) },
             onPage = { page -> loadPointsLog(pointsState.filter, page) },
             onOpenThread = { url, title -> openFromHistory(url, title) }
+        ),
+        medals = MedalDeps(
+            state = medalState,
+            onRetryShop = { refreshMedalCache() },
+            onRetryMine = { loadMyMedals(force = true) },
+            onRefreshCache = { refreshMedalCache() },
+            onSelectCategory = { fid -> medalState = medalState.copy(selectedCategory = fid) },
+            onQuery = { q -> medalState = medalState.copy(query = q) },
+            onOpenShopMedal = { medal -> openShopMedalDetail(medal) },
+            onOpenOwnedMedal = { medal -> openOwnedMedalDetail(medal) },
+            onCloseDetail = { closeMedalDetail() },
+            onOpenMuseum = { url, title -> openFromHistory(url, title) },
+            onBuy = { medal -> buyShopMedal(medal) },
+            onSearchMuseum = { name -> searchMuseumForMedal(name) },
+            onPickMuseumHit = { name, hit -> rememberMuseumHit(name, hit) }
+        ),
+        scene = ScenePageDeps(
+            onLogin = { openLogin() },
+            onShare = { shareThread() },
+            onCopyLink = { copyThreadLink() },
+            onOpenBrowser = {
+                when (val top = routes.top) {
+                    is AppRoute.Thread -> openInBrowser(top.url)
+                    is AppRoute.Blog -> openInBrowser(top.url)
+                    is AppRoute.Forum -> openInBrowser(top.url)
+                    else -> Unit
+                }
+            },
+            onRefreshThread = {
+                when (val top = routes.top) {
+                    is AppRoute.Thread -> reloadThread(top.url)
+                    is AppRoute.Blog -> loadBlog(top.url, force = true)
+                    is AppRoute.Forum -> load(top.url, fresh = true)
+                    AppRoute.Points -> loadPointsAll(reset = false)
+                    AppRoute.MedalShop -> refreshMedalCache()
+                    AppRoute.MyMedals -> loadMyMedals(force = true)
+                    else -> Unit
+                }
+            },
+            onToggleWatch = { toggleWatchLater() },
+            onSettings = { openSettings() },
+            onImage = { url ->
+                imageGroup = previewImagesFor(url)
+                imageUrl = url
+            },
+            onExternal = { openExternal(it) },
+            onFollowSelect = { selectFollow(it) },
+            onAvatar = { },
+            onBack = { goBack() },
+            onToggleDark = {
+                themeMode = if (darkMode) 2 else 1
+                darkMode = !darkMode
+                getSharedPreferences("gm", MODE_PRIVATE).edit()
+                    .putInt("themeMode", themeMode).commit()
+                applyStatusBar()
+            },
+            onDump = { dumpHtml("debug") },
+            onDeleteSearchHistory = { q -> removeSearchHistory(q) },
+            threadOf = { threadFor(it) }
         ),
         swipe = currentSwipeDeps(),
         onOpenTag = { url, title -> openTagPage(url, title) }
@@ -2668,6 +2777,14 @@ class MainActivity : ComponentActivity() {
                 loadPointsAll(reset = false)
                 report(false)
             }
+            AppRoute.MedalShop -> {
+                refreshMedalCache()
+                report(false)
+            }
+            AppRoute.MyMedals -> {
+                loadMyMedals(force = true)
+                report(false)
+            }
             is AppRoute.Profile -> {
                 loadProfile(n.uid, n.name, force = true)
                 report(false)
@@ -3133,6 +3250,394 @@ class MainActivity : ComponentActivity() {
         }
         routes.push(AppRoute.Points)
         loadPointsAll(reset = true)
+    }
+
+    private fun openMedalShop(refreshIfEmpty: Boolean = false) {
+        if (!loggedIn) {
+            openLogin()
+            return
+        }
+        if (routes.top != AppRoute.MedalShop) routes.push(AppRoute.MedalShop)
+        MedalStore.init(this)
+        val shop = medalState.shop ?: MedalStore.loadShop()
+        val museum = medalState.museum ?: MedalStore.loadMuseum()
+        medalState = medalState.copy(
+            shop = shop,
+            museum = museum,
+            selectedCategory = medalState.selectedCategory.ifBlank { shop?.categories?.firstOrNull()?.fid.orEmpty() },
+            error = null,
+            needLogin = false,
+            detailMedalId = null,
+            detailOwnedKey = null
+        )
+        if (shop == null || museum == null || refreshIfEmpty && shop.medals.isEmpty()) {
+            refreshMedalCache()
+        }
+    }
+
+    private fun openMyMedals() {
+        if (!loggedIn) {
+            openLogin()
+            return
+        }
+        if (routes.top != AppRoute.MyMedals) routes.push(AppRoute.MyMedals)
+        MedalStore.init(this)
+        val mine = medalState.mine ?: MedalStore.loadMine()
+        val museum = medalState.museum ?: MedalStore.loadMuseum()
+        medalState = medalState.copy(
+            mine = mine,
+            museum = museum,
+            mineError = null,
+            needLogin = false,
+            detailMedalId = null,
+            detailOwnedKey = null
+        )
+        loadMyMedals(force = true)
+        if (museum == null) refreshMuseumCatalogOnly()
+    }
+
+    private fun closeMedalDetail() {
+        medalMuseumGen++
+        medalState = medalState.copy(
+            detailMedalId = null,
+            detailOwnedKey = null,
+            museumThread = null,
+            museumLoading = false,
+            museumError = null,
+            buyBusy = false,
+            buyMessage = null,
+            museumSearchLoading = false,
+            museumSearchHits = emptyList(),
+            museumSearchError = null
+        )
+    }
+
+    private fun openShopMedalDetail(medal: ShopMedal) {
+        medalState = medalState.copy(
+            detailMedalId = medal.id,
+            detailOwnedKey = null,
+            museumThread = null,
+            museumError = null,
+            buyMessage = null
+        )
+        val matched = Medals.matchMuseum(medal.name, medalState.museum, medal.imageUrl)
+        medalState = medalState.copy(museumSearchHits = emptyList(), museumSearchError = null)
+        if (matched != null) loadMuseumThread(matched.url)
+    }
+
+    private fun openOwnedMedalDetail(medal: OwnedMedal) {
+        medalState = medalState.copy(
+            detailOwnedKey = medal.key,
+            detailMedalId = null,
+            museumThread = null,
+            museumError = null
+        )
+        val matched = Medals.matchMuseum(medal.title.ifBlank { medal.name }, medalState.museum, medal.imageUrl)
+            ?: Medals.matchMuseum(medal.name, medalState.museum, medal.imageUrl)
+        medalState = medalState.copy(museumSearchHits = emptyList(), museumSearchError = null)
+        if (matched != null) loadMuseumThread(matched.url)
+    }
+
+    private fun refreshMedalCache() {
+        val gen = ++medalCacheGen
+        medalState = medalState.copy(
+            cacheRefreshing = true,
+            shopLoading = medalState.shop == null,
+            cacheProgress = "正在读取勋章商城分类…",
+            error = null,
+            needLogin = false
+        )
+        Diag.log("medal", "cache refresh gen=" + gen)
+        fetchPage(Medals.shopUrl("1"), fresh = true) { first ->
+            runOnUiThread {
+                if (gen != medalCacheGen) return@runOnUiThread
+                first.onSuccess { html ->
+                    if (Medals.isLoginPage(html) || Site.isChallengeHtml(html) && html.length < 20_000) {
+                        medalState = medalState.copy(
+                            cacheRefreshing = false, shopLoading = false,
+                            needLogin = Medals.isLoginPage(html),
+                            error = if (Medals.isLoginPage(html)) null else "勋章商城页面没有加载出来"
+                        )
+                        return@onSuccess
+                    }
+                    val categories = Medals.parseCategories(html)
+                    val formhash = Medals.parseFormhash(html)
+                    if (categories.isEmpty()) {
+                        medalState = medalState.copy(
+                            cacheRefreshing = false, shopLoading = false,
+                            error = "勋章分类解析失败"
+                        )
+                        return@onSuccess
+                    }
+                    fetchMedalCategories(gen, categories, formhash, 0, ArrayList(), ArrayList())
+                }.onFailure { e ->
+                    medalState = medalState.copy(
+                        cacheRefreshing = false, shopLoading = false,
+                        error = e.message ?: "勋章商城加载失败"
+                    )
+                }
+            }
+        }
+        refreshMuseumCatalogOnly(gen)
+    }
+
+    private fun fetchMedalCategories(
+        gen: Int,
+        categories: List<MedalCategory>,
+        formhash: String,
+        index: Int,
+        collected: ArrayList<ShopMedal>,
+        pageBuf: ArrayList<ShopMedal>
+    ) {
+        if (gen != medalCacheGen) return
+        if (index >= categories.size) {
+            val catalog = ShopCatalog(categories, collected, formhash, System.currentTimeMillis())
+            MedalStore.saveShop(catalog)
+            medalState = medalState.copy(
+                shop = catalog,
+                selectedCategory = medalState.selectedCategory.ifBlank { categories.firstOrNull()?.fid.orEmpty() },
+                cacheRefreshing = medalState.museum == null,
+                shopLoading = false,
+                cacheProgress = if (medalState.museum == null) "正在匹配勋章博物馆…" else "",
+                error = null
+            )
+            return
+        }
+        val category = categories[index]
+        medalState = medalState.copy(
+            cacheProgress = "正在缓存 ${category.name}（${index + 1}/${categories.size}）"
+        )
+        fetchCategoryPages(gen, category, 1, ArrayList()) { medals ->
+            if (gen != medalCacheGen) return@fetchCategoryPages
+            collected.addAll(medals)
+            val partial = ShopCatalog(categories, collected.toList(), formhash, medalState.shop?.cachedAt ?: 0L)
+            medalState = medalState.copy(shop = partial, shopLoading = false)
+            fetchMedalCategories(gen, categories, formhash, index + 1, collected, pageBuf)
+        }
+    }
+
+    private fun fetchCategoryPages(
+        gen: Int,
+        category: MedalCategory,
+        page: Int,
+        pages: ArrayList<List<ShopMedal>>,
+        done: (List<ShopMedal>) -> Unit
+    ) {
+        if (gen != medalCacheGen) return
+        fetchPage(Medals.shopUrl(category.fid, page), fresh = true) { r ->
+            runOnUiThread {
+                if (gen != medalCacheGen) return@runOnUiThread
+                val html = r.getOrNull()
+                if (html == null) {
+                    done(Medals.mergeShopPages(category, pages))
+                    return@runOnUiThread
+                }
+                val medals = Medals.parseShopPage(html, category)
+                val before = pages.sumOf { it.size }
+                pages.add(medals)
+                val merged = Medals.mergeShopPages(category, pages)
+                val grew = merged.size > before
+                val needMore = page < 8 && grew && medals.isNotEmpty() &&
+                    (category.count <= 0 || merged.size < category.count)
+                if (needMore) {
+                    fetchCategoryPages(gen, category, page + 1, pages, done)
+                } else {
+                    done(merged)
+                }
+            }
+        }
+    }
+
+    private fun refreshMuseumCatalogOnly(parentGen: Int = medalCacheGen) {
+        fetchPage(Medals.MUSEUM_URL, fresh = true) { r ->
+            runOnUiThread {
+                if (parentGen != medalCacheGen && medalState.cacheRefreshing) return@runOnUiThread
+                r.onSuccess { html ->
+                    val parsed = runCatching { Medals.parseMuseumCatalog(html) }.getOrNull()
+                    if (parsed != null) {
+                        val catalog = Medals.mergeMuseumCatalog(
+                            parsed.copy(cachedAt = System.currentTimeMillis()),
+                            medalState.museum ?: MedalStore.loadMuseum()
+                        )
+                        MedalStore.saveMuseum(catalog)
+                        medalState = medalState.copy(
+                            museum = catalog,
+                            cacheRefreshing = false,
+                            cacheProgress = "",
+                            shopLoading = false
+                        )
+                    } else if (medalState.shop != null) {
+                        medalState = medalState.copy(cacheRefreshing = false, cacheProgress = "")
+                    }
+                }.onFailure {
+                    if (medalState.shop != null) {
+                        medalState = medalState.copy(cacheRefreshing = false, cacheProgress = "")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadMyMedals(force: Boolean) {
+        val gen = ++myMedalGen
+        medalState = medalState.copy(mineLoading = true, mineError = null, needLogin = false)
+        fetchPage(Medals.MY_URL, fresh = force) { r ->
+            runOnUiThread {
+                if (gen != myMedalGen) return@runOnUiThread
+                r.onSuccess { html ->
+                    if (Medals.isLoginPage(html)) {
+                        medalState = medalState.copy(mineLoading = false, needLogin = true)
+                        return@onSuccess
+                    }
+                    val parsed = runCatching { Medals.parseMyPage(html) }.getOrNull()
+                    if (parsed == null) {
+                        medalState = medalState.copy(mineLoading = false, mineError = "我的勋章解析失败")
+                    } else {
+                        MedalStore.saveMine(parsed)
+                        medalState = medalState.copy(mine = parsed, mineLoading = false, mineError = null)
+                    }
+                }.onFailure { e ->
+                    medalState = medalState.copy(mineLoading = false, mineError = e.message ?: "我的勋章加载失败")
+                }
+            }
+        }
+    }
+
+    private fun loadMuseumThread(url: String) {
+        val tid = Site.threadTidOf(url) ?: return
+        val gen = ++medalMuseumGen
+        val cached = MedalStore.loadMuseumThread(tid)
+        if (cached != null) {
+            medalState = medalState.copy(museumThread = cached, museumLoading = cached.pageCount > cached.pageNo, museumError = null)
+            if (cached.pageCount <= 1 || cached.posts.size >= 8) {
+                medalState = medalState.copy(museumLoading = false)
+                return
+            }
+        } else {
+            medalState = medalState.copy(museumLoading = true, museumError = null, museumThread = null)
+        }
+        fetchMuseumPages(gen, tid, 1, ArrayList(), cached?.title.orEmpty())
+    }
+
+    private fun fetchMuseumPages(
+        gen: Int,
+        tid: String,
+        page: Int,
+        posts: ArrayList<MuseumPost>,
+        title: String
+    ) {
+        if (gen != medalMuseumGen) return
+        fetchPage(Medals.museumThreadUrl(tid, page), fresh = page == 1 && posts.isEmpty()) { r ->
+            runOnUiThread {
+                if (gen != medalMuseumGen) return@runOnUiThread
+                r.onSuccess { html ->
+                    val parsed = Medals.parseMuseumThread(html, tid)
+                    if (parsed == null) {
+                        if (posts.isEmpty()) {
+                            medalState = medalState.copy(museumLoading = false, museumError = "博物馆帖子解析失败")
+                        } else {
+                            medalState = medalState.copy(museumLoading = false)
+                        }
+                        return@onSuccess
+                    }
+                    parsed.posts.forEach { post ->
+                        if (posts.none { it.pid == post.pid }) posts.add(post)
+                    }
+                    val thread = MuseumThread(
+                        tid = tid,
+                        title = parsed.title.ifBlank { title },
+                        url = Medals.museumThreadUrl(tid),
+                        posts = posts.toList(),
+                        pageNo = parsed.pageNo,
+                        pageCount = parsed.pageCount
+                    )
+                    MedalStore.saveMuseumThread(thread)
+                    val more = parsed.pageNo < parsed.pageCount && parsed.pageNo < 6
+                    medalState = medalState.copy(
+                        museumThread = thread,
+                        museumLoading = more,
+                        museumError = null
+                    )
+                    if (more) fetchMuseumPages(gen, tid, parsed.pageNo + 1, posts, thread.title)
+                }.onFailure { e ->
+                    medalState = medalState.copy(
+                        museumLoading = false,
+                        museumError = if (posts.isEmpty()) e.message ?: "博物馆帖子加载失败" else null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun searchMuseumForMedal(name: String) {
+        if (name.isBlank()) return
+        medalState = medalState.copy(
+            museumSearchLoading = true,
+            museumSearchHits = emptyList(),
+            museumSearchError = null
+        )
+        fetchPage(Medals.museumSearchUrl(name), fresh = true) { r ->
+            runOnUiThread {
+                r.onSuccess { html ->
+                    val hits = Medals.parseMuseumSearch(html, name)
+                    medalState = medalState.copy(
+                        museumSearchLoading = false,
+                        museumSearchHits = hits,
+                        museumSearchError = if (hits.isEmpty()) "博物馆版块里没有搜到对应帖子" else null
+                    )
+                    val best = hits.firstOrNull()
+                    val key = Medals.normalizeName(Medals.museumSearchKeyword(name))
+                    if (best != null && Medals.normalizeName(best.name).contains(key)) {
+                        rememberMuseumHit(name, best)
+                    }
+                }.onFailure { e ->
+                    medalState = medalState.copy(
+                        museumSearchLoading = false,
+                        museumSearchError = e.message ?: "博物馆搜索失败"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun rememberMuseumHit(shopName: String, hit: MuseumMedal) {
+        val catalog = Medals.rememberMuseumMatch(medalState.museum, shopName, hit)
+        MedalStore.saveMuseum(catalog)
+        medalState = medalState.copy(
+            museum = catalog,
+            museumSearchHits = emptyList(),
+            museumSearchError = null,
+            museumSearchLoading = false
+        )
+        loadMuseumThread(hit.url)
+    }
+
+    private fun buyShopMedal(medal: ShopMedal) {
+        val formhash = medalState.shop?.formhash.orEmpty()
+        if (formhash.isBlank()) {
+            toast("购买凭证还没准备好，请先刷新商城缓存")
+            return
+        }
+        if (medalState.buyBusy) return
+        medalState = medalState.copy(buyBusy = true, buyMessage = null)
+        HttpFetch.postForm(Medals.SHOP_URL, Medals.buyBody(formhash, medal.id), Medals.shopUrl(medal.categoryFid)) { r ->
+            runOnUiThread {
+                medalState = medalState.copy(buyBusy = false)
+                r.onSuccess { html ->
+                    val (ok, message) = Medals.parseBuyResult(html)
+                    medalState = medalState.copy(buyMessage = message)
+                    toast(message)
+                    if (ok) {
+                        loadMyMedals(force = true)
+                        refreshMedalCache()
+                    }
+                }.onFailure { e ->
+                    val message = e.message ?: "购买失败"
+                    medalState = medalState.copy(buyMessage = message)
+                    toast(message)
+                }
+            }
+        }
     }
 
     private fun loadPointsAll(reset: Boolean) {
@@ -4961,6 +5466,12 @@ class MainActivity : ComponentActivity() {
 
     private fun goBack() {
         if (loginPage) { closeLogin(); return }
+        if ((routes.top == AppRoute.MedalShop || routes.top == AppRoute.MyMedals) &&
+            (medalState.detailMedalId != null || medalState.detailOwnedKey != null)
+        ) {
+            closeMedalDetail()
+            return
+        }
         val revealed = routes.pop() ?: if (routes.activeStack == AppRoute.Deep) {
             routes.showHome().also { Diag.log("nav", "deep back -> " + navTrace()) }
         } else {

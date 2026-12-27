@@ -48,6 +48,10 @@ sealed interface AppRoute : NavKey {
     @Serializable data object Attachments : AppRoute
     /** 「我的」页进入的积分页：顶部积分明细，下方积分记录与条件筛选。 */
     @Serializable data object Points : AppRoute
+    /** 「我的」页进入的勋章商城：分类、售卖勋章、基本信息与博物馆匹配。 */
+    @Serializable data object MedalShop : AppRoute
+    /** 「我的」页进入的我的勋章：当前等级效果，并可跳转博物馆帖子。 */
+    @Serializable data object MyMedals : AppRoute
 }
 
 private val stackKeys = listOf(

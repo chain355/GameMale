@@ -1434,8 +1434,476 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     AppRoute.DataManage -> "data-manage"
     AppRoute.Attachments -> "attachments"
     AppRoute.Points -> "points"
+    AppRoute.MedalShop -> "medal-shop"
+    AppRoute.MyMedals -> "my-medals"
     else -> null
 }
+
+/** 页面标题放到 AppUi 外面算，避免 ScenePage 再捕获一轮参数把方法撑过寄存器上限。 */
+private fun appSceneTitle(
+    page: AppRoute,
+    homePage: Int,
+    watchSelecting: Boolean,
+    historySelecting: Boolean,
+    watchSelectionCount: Int,
+    historySelectionCount: Int,
+    attachSelecting: Boolean,
+    attachSelectionCount: Int,
+    profileName: String?,
+    blogTitle: String?,
+    threadTitle: String?,
+    medalTitle: String? = null
+): String = when (page) {
+    AppRoute.Home -> when (homePage) {
+        FOLLOW_TAB -> "关注"
+        EXPLORE_TAB -> "发现"
+        else -> when {
+            watchSelecting -> "已选择 " + watchSelectionCount + " 项"
+            historySelecting -> "已选择 " + historySelectionCount + " 项"
+            else -> "我的"
+        }
+    }
+    AppRoute.Settings -> "设置"
+    AppRoute.DataManage -> "数据管理"
+    AppRoute.Search -> "搜索"
+    AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
+    AppRoute.Points -> "我的积分"
+    AppRoute.MedalShop -> medalTitle?.takeIf { it.isNotBlank() } ?: "勋章商城"
+    AppRoute.MyMedals -> medalTitle?.takeIf { it.isNotBlank() } ?: "我的勋章"
+    is AppRoute.Forum -> page.title.ifEmpty { "版块" }
+    is AppRoute.Profile -> profileName?.takeIf { it.isNotBlank() } ?: page.name.ifEmpty { "个人主页" }
+    is AppRoute.ProfileSearch -> "搜索：" + page.query
+    is AppRoute.Thread -> threadTitle?.takeIf { it.isNotBlank() } ?: page.title.ifEmpty { "帖子" }
+    is AppRoute.Blog -> blogTitle?.takeIf { it.isNotBlank() } ?: page.title.ifEmpty { "日志" }
+    AppRoute.Deep -> "帖子"
+}
+
+
+private class SceneHost(
+    val rootPager: androidx.compose.foundation.pager.PagerState,
+    val watchSelecting: Boolean,
+    val historySelecting: Boolean,
+    val attachSelecting: Boolean,
+    val loggedIn: Boolean,
+    val overlay: OverlayDeps,
+    val watchTidSaved: Boolean,
+    val blurBg: Boolean,
+    val nav: AppNavigation,
+    val setMenuBlur: (PageBlur?) -> Unit,
+    val setChromeBackdrop: (CouiBackdrop?) -> Unit,
+    val watchSelectionCount: Int,
+    val historySelectionCount: Int,
+    val attachSelectionCount: Int,
+    val colors: com.itos.coui.theme.CouiColorScheme,
+    val barH: androidx.compose.ui.unit.Dp,
+    val dataManage: DataManageUi,
+    val loginName: String?,
+    val avatarUrl: String?,
+    val dark: Boolean,
+    val topMenuAnchor: com.itos.coui.menu.CouiMenuAnchor,
+    val topMenuOpen: Boolean,
+    val setTopMenuOpen: (Boolean) -> Unit,
+    val bumpHistoryExit: () -> Unit,
+    val bumpSelectAll: () -> Unit,
+    val selectionAllSelected: Boolean,
+    val followTabActive: Boolean,
+    val follows: List<FollowStore.Entry>,
+    val followIndex: Int,
+    val replyOpen: Boolean,
+    val taskUi: PostTaskUi,
+    val searchHistory: List<String>,
+    val homeChrome: @Composable androidx.compose.foundation.layout.BoxScope.(PageBlur, CouiBackdrop?, Boolean) -> Unit,
+    val replyChrome: @Composable androidx.compose.foundation.layout.BoxScope.(PageBlur, CouiBackdrop?, Boolean) -> Unit,
+) {
+    val scene: ScenePageDeps get() = overlay.scene
+}
+
+private val LocalSceneHost = androidx.compose.runtime.compositionLocalOf<SceneHost> {
+    error("SceneHost missing")
+}
+
+@Composable
+private fun rememberSceneHost(
+    rootPager: androidx.compose.foundation.pager.PagerState,
+    watchSelecting: Boolean,
+    historySelecting: Boolean,
+    attachSelecting: Boolean,
+    loggedIn: Boolean,
+    overlay: OverlayDeps,
+    watchTidSaved: Boolean,
+    blurBg: Boolean,
+    nav: AppNavigation,
+    setMenuBlur: (PageBlur?) -> Unit,
+    setChromeBackdrop: (CouiBackdrop?) -> Unit,
+    watchSelectionCount: Int,
+    historySelectionCount: Int,
+    attachSelectionCount: Int,
+    colors: com.itos.coui.theme.CouiColorScheme,
+    barH: androidx.compose.ui.unit.Dp,
+    dataManage: DataManageUi,
+    loginName: String?,
+    avatarUrl: String?,
+    dark: Boolean,
+    topMenuAnchor: com.itos.coui.menu.CouiMenuAnchor,
+    topMenuOpen: Boolean,
+    setTopMenuOpen: (Boolean) -> Unit,
+    bumpHistoryExit: () -> Unit,
+    bumpSelectAll: () -> Unit,
+    selectionAllSelected: Boolean,
+    followTabActive: Boolean,
+    follows: List<FollowStore.Entry>,
+    followIndex: Int,
+    replyOpen: Boolean,
+    taskUi: PostTaskUi,
+    searchHistory: List<String>,
+    homeChrome: @Composable androidx.compose.foundation.layout.BoxScope.(PageBlur, CouiBackdrop?, Boolean) -> Unit,
+    replyChrome: @Composable androidx.compose.foundation.layout.BoxScope.(PageBlur, CouiBackdrop?, Boolean) -> Unit,
+): SceneHost = SceneHost(
+    rootPager, watchSelecting, historySelecting, attachSelecting, loggedIn, overlay,
+    watchTidSaved, blurBg, nav, setMenuBlur, setChromeBackdrop, watchSelectionCount,
+    historySelectionCount, attachSelectionCount, colors, barH, dataManage, loginName,
+    avatarUrl, dark, topMenuAnchor, topMenuOpen, setTopMenuOpen, bumpHistoryExit, bumpSelectAll,
+    selectionAllSelected, followTabActive, follows, followIndex, replyOpen, taskUi,
+    searchHistory, homeChrome, replyChrome
+)
+
+@Composable
+private fun ProvideSceneHost(
+    host: SceneHost,
+    content: @Composable () -> Unit
+) {
+    CompositionLocalProvider(LocalSceneHost provides host, content = content)
+}
+
+@Composable
+private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
+    val host = LocalSceneHost.current
+        val selecting = when (page) {
+            AppRoute.Home -> host.rootPager.currentPage == PROFILE_TAB && (host.watchSelecting || host.historySelecting)
+            AppRoute.Attachments -> host.attachSelecting
+            else -> false
+        }
+        // 板块详情页也要有分享/复制链接/浏览器/刷新/设置这一组。
+        val boardOrThread = page is AppRoute.Thread || page is AppRoute.Blog || page is AppRoute.Forum
+        val pageMenu = buildList {
+            if (!host.loggedIn) add(Triple("登录", 4) { host.scene.onLogin() })
+            if (page is AppRoute.Profile) {
+                add(Triple("分享", 0) { host.overlay.profile.onShare() })
+                add(Triple("复制链接", 5) { host.overlay.profile.onCopyLink() })
+                add(Triple("用浏览器打开", 1) { host.overlay.profile.onOpenBrowser() })
+                add(Triple("刷新", 2) { host.overlay.profile.onRefresh() })
+                add(Triple(if (host.overlay.profile.blocked) "取消屏蔽" else "屏蔽", 12) { host.overlay.profile.onToggleBlock() })
+            } else {
+                if (boardOrThread) add(Triple("分享", 0) { host.scene.onShare() })
+                if (boardOrThread) add(Triple("复制链接", 5) { host.scene.onCopyLink() })
+                if (boardOrThread) add(Triple("用浏览器打开", 1) { host.scene.onOpenBrowser() })
+                if (boardOrThread) add(Triple("刷新", 2) { host.scene.onRefreshThread() })
+                if (page is AppRoute.Thread) add(
+                    Triple(if (host.watchTidSaved) "取消收藏" else "收藏", 8) { host.scene.onToggleWatch() }
+                )
+            }
+            if (page !is AppRoute.Settings && page != AppRoute.Attachments && page != AppRoute.DataManage) add(Triple("设置", 3) { host.scene.onSettings() })
+        }
+        val pageBlur = rememberPageBlur()
+        // 顶栏与菜单单独采样正文录制层，不把自身或浮层录进去，避免自引用。
+        val contentBackdrop = rememberCouiBackdrop(drawSource = {
+            if (pageBlur.ready) drawLayer(pageBlur.layer)
+        })
+        // 首页四栏是 30 条图文长列表，API34 以下每帧录制整页再模糊会把主线程和
+        // 渲染线程压满：日志里 forum ok 之后整 55 秒没有心跳，随后 ANR 被杀，
+        // 干净重启也没有异常栈。这里在低版本为列表页关掉整页录制，顶栏底栏走
+        // 纯色（solidNav），其余页面维持原样。
+        // 发现页需要采样源做顶栏模糊和 ChipTab 材质，单独放行；其余三栏仍走纯色。
+        val exploreTabActive = page is AppRoute.Home && host.rootPager.currentPage == EXPLORE_TAB
+        val homeListSolid = page is AppRoute.Home &&
+            android.os.Build.VERSION.SDK_INT < 34 && !exploreTabActive
+        val pageBlurOn = host.blurBg && !homeListSolid
+        val overlayChrome = remember { mutableStateOf(false) }
+        LaunchedEffect(page, host.rootPager.currentPage) {
+            if (page is AppRoute.Home &&
+                host.rootPager.currentPage != EXPLORE_TAB &&
+                host.rootPager.currentPage != PROFILE_TAB
+            ) overlayChrome.value = false
+            if (page !is AppRoute.Home && page !is AppRoute.Profile) overlayChrome.value = false
+        }
+        if (page == host.nav.top) SideEffect {
+            host.setMenuBlur(pageBlur)
+            host.setChromeBackdrop(contentBackdrop)
+        }
+        val title = appSceneTitle(
+            page = page,
+            homePage = host.rootPager.currentPage,
+            watchSelecting = host.watchSelecting,
+            historySelecting = host.historySelecting,
+            watchSelectionCount = host.watchSelectionCount,
+            historySelectionCount = host.historySelectionCount,
+            attachSelecting = host.attachSelecting,
+            attachSelectionCount = host.attachSelectionCount,
+            profileName = host.overlay.profile.vm?.overview?.username,
+            blogTitle = host.overlay.profile.vm?.blogPage?.subject,
+            threadTitle = (page as? AppRoute.Thread)?.let { host.scene.threadOf(it.url)?.subject },
+            medalTitle = when (page) {
+                AppRoute.MedalShop -> host.overlay.medals.state.selectedShopMedal?.name
+                AppRoute.MyMedals -> host.overlay.medals.state.selectedOwnedMedal?.let {
+                    it.title.ifBlank { it.name }
+                }
+                else -> null
+            }
+        )
+        // 背景、顶栏、内容和本页按钮在同一层里，返回时才是整页一起动。
+        // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
+        // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
+        // Enter 才从点击处展开；InPlace 原地刷新，Swipe 由 NavDisplay 负责横向平移。
+        val inPlace = host.nav.arrivalOf(page) != NavArrival.Enter
+        val swipeCtrl = LocalThreadSwipeState.current
+        val swipeKey = (page as? AppRoute.Thread)?.let { routeTid(it.url).orEmpty() } ?: ""
+        val swipeShowNeighbor = page is AppRoute.Thread &&
+            swipeCtrl != null && swipeKey.isNotBlank() &&
+            swipeCtrl.ownerKey == swipeKey && swipeCtrl.direction != 0
+        // Android 14 才支持 COUI 大顶栏里的 #version 300 着色器；Android 13 退回普通 56dp 顶栏，
+        // 否则首页/设置页首帧就会在 CouiLargeTopAppBar 的按钮渲染器里编译失败闪退。
+        val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting && floatingChromeAllowed()
+        // 折叠状态放在每个页面自己的组合里，既按 tab 保留，也不会被 AppUi 超大组合 lambda 捕获后撑爆方法参数上限。
+        val homeLargeBars = if (page is AppRoute.Home) rememberLargeTopBarBehaviors() else null
+        val settingsLargeBar = if (page is AppRoute.Settings) {
+            CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+        } else null
+        val largeBehavior = if (!largeTopBar) null else if (page is AppRoute.Settings) {
+            settingsLargeBar
+        } else when (host.rootPager.currentPage) {
+            FOLLOW_TAB -> homeLargeBars?.follow
+            EXPLORE_TAB -> homeLargeBars?.explore
+            else -> homeLargeBars?.profile
+        }
+        val statusTop = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
+        val pageBarH = if (largeTopBar) statusTop + CouiTopAppBarDefaults.expandedHeight else host.barH
+        DisposableEffect(page) {
+            onDispose {
+                NavMotion.gestureCommit = false
+                NavMotion.predictive = false
+            }
+        }
+        CompositionLocalProvider(
+            LocalBarInset provides pageBarH,
+            LocalLargeTopBarScroll provides if (largeTopBar) largeBehavior else null,
+            LocalOverlayChrome provides overlayChrome
+        ) {
+        BoxWithConstraints(
+            Modifier
+                .motionFrom(
+                    pageBoundsKey(page),
+                    inPlace = inPlace,
+                    isTop = page == host.nav.top,
+                    enterToken = host.nav.enterToken,
+                )
+                .fillMaxSize()
+                .background(host.colors.background)
+        ) {
+            val pageWidthPx = constraints.maxWidth.toFloat()
+            SideEffect {
+                if (swipeCtrl != null) swipeCtrl.pageWidth = pageWidthPx
+            }
+            if (swipeShowNeighbor && swipeCtrl != null) {
+                // 邻帖整个详情页（含顶栏与回复条）紧挨当前页一起跟手平移，加载中同样保留骨架。
+                val dir = swipeCtrl.direction
+                val neighborTitle = swipeCtrl.targetTitle.ifBlank {
+                    if (dir > 0) host.overlay.swipe.nextTitle else host.overlay.swipe.prevTitle
+                }.ifBlank { "帖子" }
+                val neighborPage = host.scene.threadOf(swipeCtrl.targetUrl)
+                // 邻帖必须有自己的模糊源：共用当前页的 pageBlur 会让邻帖顶栏模糊出本帖正文。
+                val neighborBlur = rememberPageBlur()
+                val neighborBackdrop = rememberCouiBackdrop(drawSource = {
+                    if (neighborBlur.ready) drawLayer(neighborBlur.layer)
+                })
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        // 只用绘制位移跟手，不改节点的布局/命中坐标系：
+                        // 否则被平移页面内的横向手势会把局部坐标一起带回，松手前就反复回弹。
+                        .drawWithContent {
+                            val tx = swipeCtrl.offsetX +
+                                if (dir > 0) pageWidthPx else -pageWidthPx
+                            translate(left = tx) { this@drawWithContent.drawContent() }
+                        }
+                        .background(host.colors.background)
+                ) {
+                    // 登记邻帖自己的 backdrop 采样节点，顶栏主材质与底部回复条都走它。
+                    Box(Modifier.matchParentSize().couiBackdrop(neighborBackdrop))
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(if (pageBlurOn) Modifier.capturePageBlur(neighborBlur) else Modifier)
+                    ) {
+                        ThreadPreviewPane(
+                            page = neighborPage,
+                            title = neighborTitle,
+                            postStandard = host.dataManage.postStandardMode,
+                            onImage = host.scene.onImage,
+                            onExternal = host.scene.onExternal
+                        )
+                    }
+                    TopBar(
+                        title = neighborTitle,
+                        loginName = host.loginName,
+                        canBack = true,
+                        dark = host.dark,
+                        canShare = true,
+                        canRefresh = true,
+                        onRefresh = {},
+                        onOpenBrowser = {},
+                        loggedIn = host.loggedIn,
+                        avatarUrl = host.avatarUrl,
+                        avatarInert = false,
+                        showAvatar = true,
+                        showSettings = true,
+                        onAvatar = {},
+                        onBack = {},
+                        onToggleDark = {},
+                        onSettings = {},
+                        onLogin = {},
+                        onShare = {},
+                        onDump = {},
+                        menuOpen = false,
+                        onToggleMenu = {},
+                        selectionMode = false,
+                        onExitSelection = {},
+                        onSelectAll = {},
+                        selectionAllSelected = false,
+                        source = neighborBlur,
+                        blur = pageBlurOn,
+                        backdrop = if (pageBlurOn) neighborBackdrop else null,
+                        menuAnchor = null,
+                        showMenu = true,
+                        large = false,
+                        fallbackBackdrop = neighborBackdrop,
+                        drawSurface = !overlayChrome.value,
+                        titleClickable = false
+                    )
+                    if (!host.replyOpen && !FloorReplyUi.open) Box(Modifier.fillMaxSize()) {
+                        host.replyChrome(
+                            this,
+                            neighborBlur,
+                            if (host.blurBg) neighborBackdrop else null,
+                            false
+                        )
+                    }
+                }
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .drawWithContent {
+                        val tx = if (
+                            swipeCtrl != null && swipeKey.isNotBlank() &&
+                            swipeCtrl.ownerKey == swipeKey
+                        ) swipeCtrl.offsetX else 0f
+                        translate(left = tx) { this@drawWithContent.drawContent() }
+                    }
+                    .background(host.colors.background)
+            ) {
+            // 这个节点不显示内容，只负责把当前页录制层登记成 COUI 顶栏/底栏/浮动按钮的采样源。
+            // 之前只 remember 了 backdrop 却没挂到节点上，导致顶栏渐变模糊失效、底栏材质发白。
+            Box(Modifier.matchParentSize().couiBackdrop(contentBackdrop))
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (pageBlurOn) Modifier.capturePageBlur(pageBlur) else Modifier)
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (largeTopBar && largeBehavior != null)
+                                Modifier.largeBarContentShift(largeBehavior)
+                                    .nestedScroll(largeBehavior.nestedScrollConnection)
+                            else Modifier
+                        )
+                ) {
+                    Box(Modifier.fillMaxSize().background(host.colors.background))
+                    content()
+                }
+            }
+            TopBar(
+                selectionMode = selecting,
+                onExitSelection = { host.bumpHistoryExit() },
+                onSelectAll = { host.bumpSelectAll() },
+                selectionAllSelected = host.selectionAllSelected,
+                source = pageBlur,
+                blur = pageBlurOn,
+                backdrop = if (pageBlurOn) contentBackdrop else null,
+                menuAnchor = host.topMenuAnchor,
+                showMenu = pageMenu.isNotEmpty() && page !is AppRoute.Settings && page != AppRoute.Attachments && page != AppRoute.DataManage,
+                menuOpen = host.topMenuOpen && page == host.nav.top,
+                onToggleMenu = {
+                    if (page is AppRoute.Settings || page == AppRoute.Attachments || page == AppRoute.DataManage) return@TopBar
+                    if (pageMenu.size == 1 && !host.topMenuOpen) pageMenu.first().third()
+                    else if (pageMenu.isNotEmpty()) host.setTopMenuOpen(!host.topMenuOpen)
+                },
+                loginName = host.loginName,
+                canShare = boardOrThread,
+                canRefresh = boardOrThread,
+                onRefresh = host.scene.onRefreshThread,
+                onOpenBrowser = host.scene.onOpenBrowser,
+                loggedIn = host.loggedIn,
+                avatarUrl = host.avatarUrl,
+                avatarInert = page is AppRoute.Settings || page == AppRoute.Attachments || page == AppRoute.DataManage,
+                showAvatar = page !is AppRoute.Settings && page != AppRoute.DataManage,
+                onShare = host.scene.onShare,
+                onDump = host.scene.onDump,
+                titleClickable = page !is AppRoute.Settings && page != AppRoute.DataManage,
+                title = title,
+                titleContent = if (page == AppRoute.Home && host.followTabActive && host.follows.size > 3) {
+                    { FollowSwitchButton(host.follows, host.followIndex, host.scene.onFollowSelect, large = largeTopBar) }
+                } else {
+                    null
+                },
+                large = largeTopBar,
+                fallbackBackdrop = contentBackdrop,
+                largeScrollBehavior = largeBehavior,
+                drawSurface = !overlayChrome.value,
+                canBack = page != AppRoute.Home,
+                dark = host.dark,
+                onSettings = host.scene.onSettings,
+                showSettings = page is AppRoute.Forum || page is AppRoute.Thread || page == AppRoute.Home,
+                onAvatar = host.scene.onAvatar,
+                onBack = host.scene.onBack,
+                onToggleDark = host.scene.onToggleDark,
+                onLogin = host.scene.onLogin
+            )
+            Box(Modifier.fillMaxSize()) {
+                when (page) {
+                    AppRoute.Home -> host.homeChrome(this, pageBlur, if (pageBlurOn) contentBackdrop else null, !pageBlurOn)
+                    is AppRoute.Thread -> if (!host.replyOpen && !FloorReplyUi.open) host.replyChrome(
+                        this,
+                        pageBlur,
+                        if (host.blurBg) contentBackdrop else null,
+                        routeTid(page.url) in host.taskUi.replyBusy
+                    )
+                    else -> Unit
+                }
+            }
+            if (page is AppRoute.Profile ||
+                (page == AppRoute.Home && host.rootPager.currentPage == PROFILE_TAB)
+            ) {
+                ProfileSearchChrome(
+                    vm = host.overlay.profile.vm,
+                    backdrop = if (pageBlurOn) contentBackdrop else null,
+                    aboveBottomNav = page == AppRoute.Home,
+                    enabled = (page is AppRoute.Profile && !host.overlay.profile.blocked) ||
+                        (page == AppRoute.Home && host.loggedIn),
+                    showFab = page is AppRoute.Profile && !host.overlay.profile.blocked,
+                    searchHistory = host.searchHistory,
+                    onDeleteSearchHistory = host.scene.onDeleteSearchHistory,
+                    onLocalSearch = { q ->
+                        host.overlay.profile.onLocalSearch(q, page == AppRoute.Home)
+                    }
+                )
+            }
+            }
+        }
+        }
+    }
+
 
 /** 跟 motionFrom 的 progress 同一条标准减速曲线，不再叠加三次方造成前段停滞、末段突跳。 */
 private val pageMotionEasing: Easing = FastOutSlowInEasing
@@ -1994,7 +2462,11 @@ fun AppUi(
         LocalDensity provides Density(baseDensity.density, fontScale),
         LocalThreadHint provides { tid -> ThreadHintStore.hint(tid) },
         LocalOpenTag provides overlay.onOpenTag,
-        LocalThreadSwipeState provides threadSwipeState
+        LocalThreadSwipeState provides threadSwipeState,
+        LocalMedalNav provides MedalNavActions(
+            overlay.profile.onOpenMedalShop,
+            overlay.profile.onOpenMyMedals
+        )
     ) {
     val forumListState = rememberLazyListState()
     // 积分页滚动状态提升到 AppUi：进入帖子详情再返回时保留原浏览位置，不回到顶部。
@@ -2422,331 +2894,47 @@ fun AppUi(
                 }
             }
 
+            ProvideSceneHost(
+                rememberSceneHost(
+                    rootPager = rootPager,
+                    watchSelecting = watchSelecting,
+                    historySelecting = historySelecting,
+                    attachSelecting = attachSelecting,
+                    loggedIn = loggedIn,
+                    overlay = overlay,
+                    watchTidSaved = watchTidSaved,
+                    blurBg = blurBg,
+                    nav = nav,
+                    setMenuBlur = { menuBlur = it },
+                    setChromeBackdrop = { chromeBackdrop = it },
+                    watchSelectionCount = watchSelectionCount,
+                    historySelectionCount = historySelectionCount,
+                    attachSelectionCount = attachSelectionCount,
+                    colors = colors,
+                    barH = barH,
+                    dataManage = dataManage,
+                    loginName = loginName,
+                    avatarUrl = avatarUrl,
+                    dark = dark,
+                    topMenuAnchor = topMenuAnchor,
+                    topMenuOpen = topMenuOpen,
+                    setTopMenuOpen = { topMenuOpen = it },
+                    bumpHistoryExit = { historyExitSignal++ },
+                    bumpSelectAll = { selectAllSignal++ },
+                    selectionAllSelected = selectionAllSelected,
+                    followTabActive = followTabActive,
+                    follows = follows,
+                    followIndex = followIndex,
+                    replyOpen = replyOpen,
+                    taskUi = taskUi,
+                    searchHistory = searchHistory,
+                    homeChrome = { source, backdrop, solid -> HomeChrome(source, backdrop, solid) },
+                    replyChrome = { source, backdrop, busy -> ReplyChrome(source, backdrop, busy) },
+                )
+            ) {
             @Composable
             fun ScenePage(page: AppRoute, content: @Composable () -> Unit) {
-                val selecting = when (page) {
-                    AppRoute.Home -> rootPager.currentPage == PROFILE_TAB && (watchSelecting || historySelecting)
-                    AppRoute.Attachments -> attachSelecting
-                    else -> false
-                }
-                // 板块详情页也要有分享/复制链接/浏览器/刷新/设置这一组。
-                val boardOrThread = page is AppRoute.Thread || page is AppRoute.Blog || page is AppRoute.Forum
-                val pageMenu = buildList {
-                    if (!loggedIn) add(Triple("登录", 4) { onLogin() })
-                    if (page is AppRoute.Profile) {
-                        add(Triple("分享", 0) { overlay.profile.onShare() })
-                        add(Triple("复制链接", 5) { overlay.profile.onCopyLink() })
-                        add(Triple("用浏览器打开", 1) { overlay.profile.onOpenBrowser() })
-                        add(Triple("刷新", 2) { overlay.profile.onRefresh() })
-                        add(Triple(if (overlay.profile.blocked) "取消屏蔽" else "屏蔽", 12) { overlay.profile.onToggleBlock() })
-                    } else {
-                        if (boardOrThread) add(Triple("分享", 0) { onShare() })
-                        if (boardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
-                        if (boardOrThread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
-                        if (boardOrThread) add(Triple("刷新", 2) { onRefreshThread() })
-                        if (page is AppRoute.Thread) add(
-                            Triple(if (watchTidSaved) "取消收藏" else "收藏", 8) { onToggleWatch() }
-                        )
-                    }
-                    if (page !is AppRoute.Settings && page != AppRoute.Attachments && page != AppRoute.DataManage) add(Triple("设置", 3) { onSettings() })
-                }
-                val pageBlur = rememberPageBlur()
-                // 顶栏与菜单单独采样正文录制层，不把自身或浮层录进去，避免自引用。
-                val contentBackdrop = rememberCouiBackdrop(drawSource = {
-                    if (pageBlur.ready) drawLayer(pageBlur.layer)
-                })
-                // 首页四栏是 30 条图文长列表，API34 以下每帧录制整页再模糊会把主线程和
-                // 渲染线程压满：日志里 forum ok 之后整 55 秒没有心跳，随后 ANR 被杀，
-                // 干净重启也没有异常栈。这里在低版本为列表页关掉整页录制，顶栏底栏走
-                // 纯色（solidNav），其余页面维持原样。
-                // 发现页需要采样源做顶栏模糊和 ChipTab 材质，单独放行；其余三栏仍走纯色。
-                val exploreTabActive = page is AppRoute.Home && rootPager.currentPage == EXPLORE_TAB
-                val homeListSolid = page is AppRoute.Home &&
-                    android.os.Build.VERSION.SDK_INT < 34 && !exploreTabActive
-                val pageBlurOn = blurBg && !homeListSolid
-                val overlayChrome = remember { mutableStateOf(false) }
-                LaunchedEffect(page, rootPager.currentPage) {
-                    if (page is AppRoute.Home &&
-                        rootPager.currentPage != EXPLORE_TAB &&
-                        rootPager.currentPage != PROFILE_TAB
-                    ) overlayChrome.value = false
-                    if (page !is AppRoute.Home && page !is AppRoute.Profile) overlayChrome.value = false
-                }
-                if (page == nav.top) SideEffect {
-                    menuBlur = pageBlur
-                    chromeBackdrop = contentBackdrop
-                }
-                val title = when (page) {
-                    AppRoute.Home -> when (rootPager.currentPage) {
-                        FOLLOW_TAB -> "关注"
-                        EXPLORE_TAB -> "发现"
-                        else -> when {
-                            watchSelecting -> "已选择 " + watchSelectionCount + " 项"
-                            historySelecting -> "已选择 " + historySelectionCount + " 项"
-                            else -> "我的"
-                        }
-                    }
-                    AppRoute.Settings -> "设置"
-                    AppRoute.DataManage -> "数据管理"
-                    AppRoute.Search -> "搜索"
-                    AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
-                    AppRoute.Points -> "我的积分"
-                    is AppRoute.Forum -> page.title.ifEmpty { "版块" }
-                    is AppRoute.Profile -> overlay.profile.vm?.overview?.username?.takeIf { it.isNotBlank() }
-                        ?: page.name.ifEmpty { "个人主页" }
-                    is AppRoute.ProfileSearch -> "搜索：" + page.query
-                    is AppRoute.Thread -> threadOf(page.url)?.subject?.takeIf { it.isNotBlank() }
-                        ?: page.title.ifEmpty { "帖子" }
-                    is AppRoute.Blog -> overlay.profile.vm?.blogPage?.subject?.takeIf { it.isNotBlank() }
-                        ?: page.title.ifEmpty { "日志" }
-                    AppRoute.Deep -> "帖子"
-                }
-                // 背景、顶栏、内容和本页按钮在同一层里，返回时才是整页一起动。
-                // 正文直接画到屏幕上，另外录一份给顶栏和底栏采样。
-                // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
-                // Enter 才从点击处展开；InPlace 原地刷新，Swipe 由 NavDisplay 负责横向平移。
-                val inPlace = nav.arrivalOf(page) != NavArrival.Enter
-                val swipeCtrl = LocalThreadSwipeState.current
-                val swipeKey = (page as? AppRoute.Thread)?.let { routeTid(it.url).orEmpty() } ?: ""
-                val swipeShowNeighbor = page is AppRoute.Thread &&
-                    swipeCtrl != null && swipeKey.isNotBlank() &&
-                    swipeCtrl.ownerKey == swipeKey && swipeCtrl.direction != 0
-                // Android 14 才支持 COUI 大顶栏里的 #version 300 着色器；Android 13 退回普通 56dp 顶栏，
-                // 否则首页/设置页首帧就会在 CouiLargeTopAppBar 的按钮渲染器里编译失败闪退。
-                val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting && floatingChromeAllowed()
-                // 折叠状态放在每个页面自己的组合里，既按 tab 保留，也不会被 AppUi 超大组合 lambda 捕获后撑爆方法参数上限。
-                val homeLargeBars = if (page is AppRoute.Home) rememberLargeTopBarBehaviors() else null
-                val settingsLargeBar = if (page is AppRoute.Settings) {
-                    CouiTopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-                } else null
-                val largeBehavior = if (!largeTopBar) null else if (page is AppRoute.Settings) {
-                    settingsLargeBar
-                } else when (rootPager.currentPage) {
-                    FOLLOW_TAB -> homeLargeBars?.follow
-                    EXPLORE_TAB -> homeLargeBars?.explore
-                    else -> homeLargeBars?.profile
-                }
-                val statusTop = WindowInsets.systemBars.asPaddingValues().calculateTopPadding()
-                val pageBarH = if (largeTopBar) statusTop + CouiTopAppBarDefaults.expandedHeight else barH
-                DisposableEffect(page) {
-                    onDispose {
-                        NavMotion.gestureCommit = false
-                        NavMotion.predictive = false
-                    }
-                }
-                CompositionLocalProvider(
-                    LocalBarInset provides pageBarH,
-                    LocalLargeTopBarScroll provides if (largeTopBar) largeBehavior else null,
-                    LocalOverlayChrome provides overlayChrome
-                ) {
-                BoxWithConstraints(
-                    Modifier
-                        .motionFrom(
-                            pageBoundsKey(page),
-                            inPlace = inPlace,
-                            isTop = page == nav.top,
-                            enterToken = nav.enterToken,
-                        )
-                        .fillMaxSize()
-                        .background(colors.background)
-                ) {
-                    val pageWidthPx = constraints.maxWidth.toFloat()
-                    SideEffect {
-                        if (swipeCtrl != null) swipeCtrl.pageWidth = pageWidthPx
-                    }
-                    if (swipeShowNeighbor && swipeCtrl != null) {
-                        // 邻帖整个详情页（含顶栏与回复条）紧挨当前页一起跟手平移，加载中同样保留骨架。
-                        val dir = swipeCtrl.direction
-                        val neighborTitle = swipeCtrl.targetTitle.ifBlank {
-                            if (dir > 0) overlay.swipe.nextTitle else overlay.swipe.prevTitle
-                        }.ifBlank { "帖子" }
-                        val neighborPage = threadOf(swipeCtrl.targetUrl)
-                        // 邻帖必须有自己的模糊源：共用当前页的 pageBlur 会让邻帖顶栏模糊出本帖正文。
-                        val neighborBlur = rememberPageBlur()
-                        val neighborBackdrop = rememberCouiBackdrop(drawSource = {
-                            if (neighborBlur.ready) drawLayer(neighborBlur.layer)
-                        })
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                // 只用绘制位移跟手，不改节点的布局/命中坐标系：
-                                // 否则被平移页面内的横向手势会把局部坐标一起带回，松手前就反复回弹。
-                                .drawWithContent {
-                                    val tx = swipeCtrl.offsetX +
-                                        if (dir > 0) pageWidthPx else -pageWidthPx
-                                    translate(left = tx) { this@drawWithContent.drawContent() }
-                                }
-                                .background(colors.background)
-                        ) {
-                            // 登记邻帖自己的 backdrop 采样节点，顶栏主材质与底部回复条都走它。
-                            Box(Modifier.matchParentSize().couiBackdrop(neighborBackdrop))
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .then(if (pageBlurOn) Modifier.capturePageBlur(neighborBlur) else Modifier)
-                            ) {
-                                ThreadPreviewPane(
-                                    page = neighborPage,
-                                    title = neighborTitle,
-                                    postStandard = dataManage.postStandardMode,
-                                    onImage = onImage,
-                                    onExternal = onExternal
-                                )
-                            }
-                            TopBar(
-                                title = neighborTitle,
-                                loginName = loginName,
-                                canBack = true,
-                                dark = dark,
-                                canShare = true,
-                                canRefresh = true,
-                                onRefresh = {},
-                                onOpenBrowser = {},
-                                loggedIn = loggedIn,
-                                avatarUrl = avatarUrl,
-                                avatarInert = false,
-                                showAvatar = true,
-                                showSettings = true,
-                                onAvatar = {},
-                                onBack = {},
-                                onToggleDark = {},
-                                onSettings = {},
-                                onLogin = {},
-                                onShare = {},
-                                onDump = {},
-                                menuOpen = false,
-                                onToggleMenu = {},
-                                selectionMode = false,
-                                onExitSelection = {},
-                                onSelectAll = {},
-                                selectionAllSelected = false,
-                                source = neighborBlur,
-                                blur = pageBlurOn,
-                                backdrop = if (pageBlurOn) neighborBackdrop else null,
-                                menuAnchor = null,
-                                showMenu = true,
-                                large = false,
-                                fallbackBackdrop = neighborBackdrop,
-                                drawSurface = !overlayChrome.value,
-                                titleClickable = false
-                            )
-                            if (!replyOpen && !FloorReplyUi.open) ReplyChrome(
-                                neighborBlur,
-                                if (blurBg) neighborBackdrop else null,
-                                replyBusy = false
-                            )
-                        }
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .drawWithContent {
-                                val tx = if (
-                                    swipeCtrl != null && swipeKey.isNotBlank() &&
-                                    swipeCtrl.ownerKey == swipeKey
-                                ) swipeCtrl.offsetX else 0f
-                                translate(left = tx) { this@drawWithContent.drawContent() }
-                            }
-                            .background(colors.background)
-                    ) {
-                    // 这个节点不显示内容，只负责把当前页录制层登记成 COUI 顶栏/底栏/浮动按钮的采样源。
-                    // 之前只 remember 了 backdrop 却没挂到节点上，导致顶栏渐变模糊失效、底栏材质发白。
-                    Box(Modifier.matchParentSize().couiBackdrop(contentBackdrop))
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .then(if (pageBlurOn) Modifier.capturePageBlur(pageBlur) else Modifier)
-                    ) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .then(
-                                    if (largeTopBar && largeBehavior != null)
-                                        Modifier.largeBarContentShift(largeBehavior)
-                                            .nestedScroll(largeBehavior.nestedScrollConnection)
-                                    else Modifier
-                                )
-                        ) {
-                            Box(Modifier.fillMaxSize().background(colors.background))
-                            content()
-                        }
-                    }
-                    TopBar(
-                        selectionMode = selecting,
-                        onExitSelection = { historyExitSignal++ },
-                        onSelectAll = { selectAllSignal++ },
-                        selectionAllSelected = selectionAllSelected,
-                        source = pageBlur,
-                        blur = pageBlurOn,
-                        backdrop = if (pageBlurOn) contentBackdrop else null,
-                        menuAnchor = topMenuAnchor,
-                        showMenu = pageMenu.isNotEmpty() && page !is AppRoute.Settings && page != AppRoute.Attachments && page != AppRoute.DataManage,
-                        menuOpen = topMenuOpen && page == nav.top,
-                        onToggleMenu = {
-                            if (page is AppRoute.Settings || page == AppRoute.Attachments || page == AppRoute.DataManage) return@TopBar
-                            if (pageMenu.size == 1 && !topMenuOpen) pageMenu.first().third()
-                            else if (pageMenu.isNotEmpty()) topMenuOpen = !topMenuOpen
-                        },
-                        loginName = loginName,
-                        canShare = boardOrThread,
-                        canRefresh = boardOrThread,
-                        onRefresh = onRefreshThread,
-                        onOpenBrowser = onOpenBrowser,
-                        loggedIn = loggedIn,
-                        avatarUrl = avatarUrl,
-                        avatarInert = page is AppRoute.Settings || page == AppRoute.Attachments || page == AppRoute.DataManage,
-                        showAvatar = page !is AppRoute.Settings && page != AppRoute.DataManage,
-                        onShare = onShare,
-                        onDump = onDump,
-                        titleClickable = page !is AppRoute.Settings && page != AppRoute.DataManage,
-                        title = title,
-                        titleContent = if (page == AppRoute.Home && followTabActive && follows.size > 3) {
-                            { FollowSwitchButton(follows, followIndex, onFollowSelect, large = largeTopBar) }
-                        } else {
-                            null
-                        },
-                        large = largeTopBar,
-                        fallbackBackdrop = contentBackdrop,
-                        largeScrollBehavior = largeBehavior,
-                        drawSurface = !overlayChrome.value,
-                        canBack = page != AppRoute.Home,
-                        dark = dark,
-                        onSettings = onSettings,
-                        showSettings = page is AppRoute.Forum || page is AppRoute.Thread || page == AppRoute.Home,
-                        onAvatar = onAvatar,
-                        onBack = onBack,
-                        onToggleDark = onToggleDark,
-                        onLogin = onLogin
-                    )
-                    when (page) {
-                        AppRoute.Home -> HomeChrome(pageBlur, if (pageBlurOn) contentBackdrop else null, solidNav = !pageBlurOn)
-                        is AppRoute.Thread -> if (!replyOpen && !FloorReplyUi.open) ReplyChrome(
-                            pageBlur,
-                            if (blurBg) contentBackdrop else null,
-                            replyBusy = routeTid(page.url) in taskUi.replyBusy
-                        )
-                        else -> Unit
-                    }
-                    if (page is AppRoute.Profile ||
-                        (page == AppRoute.Home && rootPager.currentPage == PROFILE_TAB)
-                    ) {
-                        ProfileSearchChrome(
-                            vm = overlay.profile.vm,
-                            backdrop = if (pageBlurOn) contentBackdrop else null,
-                            aboveBottomNav = page == AppRoute.Home,
-                            enabled = (page is AppRoute.Profile && !overlay.profile.blocked) ||
-                                (page == AppRoute.Home && loggedIn),
-                            showFab = page is AppRoute.Profile && !overlay.profile.blocked,
-                            searchHistory = searchHistory,
-                            onDeleteSearchHistory = onDeleteSearchHistory,
-                            onLocalSearch = { q ->
-                                overlay.profile.onLocalSearch(q, page == AppRoute.Home)
-                            }
-                        )
-                    }
-                    }
-                }
-                }
+                AppScenePage(page, content)
             }
 
                 // 帖子滚动位置按地址留在导航页外面。返回会拆掉那一页，
@@ -3164,6 +3352,16 @@ fun AppUi(
                                     )
                                 }
                             }
+                            entry<AppRoute.MedalShop> {
+                                ScenePage(AppRoute.MedalShop) {
+                                    MedalShopRoute(overlay.medals, overlay.scene.onLogin)
+                                }
+                            }
+                            entry<AppRoute.MyMedals> {
+                                ScenePage(AppRoute.MyMedals) {
+                                    MyMedalsRoute(overlay.medals, overlay.scene.onLogin)
+                                }
+                            }
                             entry<AppRoute.Attachments> {
                                 ScenePage(AppRoute.Attachments) {
                                 AttachManagerPage(
@@ -3382,6 +3580,7 @@ fun AppUi(
                         }
                     }
                 }
+            }
             }
         }
 
@@ -4050,7 +4249,7 @@ private val LocalCouiSheetAction =
  * 不再叠加任何自绘表面、采样层或轮廓 Shader。
  */
 @Composable
-private fun CouiCapsuleButton(
+internal fun CouiCapsuleButton(
     text: String,
     onClick: () -> Unit,
     primary: Boolean,
@@ -4202,7 +4401,7 @@ private fun CouiInfoDialog(
 
 /** 普通确认操作统一走 COUI 原生弹窗。 */
 @Composable
-private fun CouiConfirmDialog(
+internal fun CouiConfirmDialog(
     title: String,
     message: String,
     confirmText: String,
@@ -5893,7 +6092,7 @@ private fun BoxScope.ReadDimScrim() {
 }
 
 @Composable
-private fun CardBox(
+internal fun CardBox(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     read: Boolean = false,
@@ -11379,7 +11578,7 @@ private fun ImageActionDialog(
 
 /** 带明显兜底的网络图片：加载中显示占位，成功后自动替换成原图，失败显示可点提示 */
 @Composable
-private fun NetImage(
+internal fun NetImage(
     url: Any,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
@@ -13428,6 +13627,24 @@ private fun ProfileContent(
                         )
                     }
                 }
+                if (showPoints) {
+                    val medalNav = LocalMedalNav.current
+                    Spacer(Modifier.width(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        CouiCapsuleButton(
+                            text = "积分",
+                            onClick = onOpenPoints,
+                            primary = false,
+                            modifier = Modifier.height(32.dp).markSpot("points")
+                        )
+                        CouiCapsuleButton(
+                            text = "勋章",
+                            onClick = medalNav.onOpenShop,
+                            primary = false,
+                            modifier = Modifier.height(32.dp).markSpot("medal-shop")
+                        )
+                    }
+                }
                 if (showFollow) {
                     Spacer(Modifier.width(10.dp))
                     if (blocked) {
@@ -13450,15 +13667,6 @@ private fun ProfileContent(
                     } else {
                         FollowToggleButton(followed, onToggleFollow)
                     }
-                } else if (showPoints) {
-                    Spacer(Modifier.width(10.dp))
-                    // 与头像信息整行中线对齐的 COUI 次级按钮，进入积分二级页。
-                    CouiCapsuleButton(
-                        text = "我的积分",
-                        onClick = onOpenPoints,
-                        primary = false,
-                        modifier = Modifier.height(38.dp).markSpot("points")
-                    )
                 }
             }
             if (blocked) {
