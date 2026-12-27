@@ -19,6 +19,14 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.16.7",
+            features = listOf(),
+            changes = listOf(),
+            fixes = listOf(
+                "修复帖子详情页横切时邻帖顶栏与底部回复条错误模糊出本帖内容：邻帖预览现在使用独立的模糊采样源与材质源"
+            )
+        ),
+        Release(
             "7.16.6",
             features = listOf(),
             changes = listOf(

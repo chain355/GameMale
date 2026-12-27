@@ -2539,6 +2539,11 @@ fun AppUi(
                             if (dir > 0) overlay.swipe.nextTitle else overlay.swipe.prevTitle
                         }.ifBlank { "帖子" }
                         val neighborPage = threadOf(swipeCtrl.targetUrl)
+                        // 邻帖必须有自己的模糊源：共用当前页的 pageBlur 会让邻帖顶栏模糊出本帖正文。
+                        val neighborBlur = rememberPageBlur()
+                        val neighborBackdrop = rememberCouiBackdrop(drawSource = {
+                            if (neighborBlur.ready) drawLayer(neighborBlur.layer)
+                        })
                         Box(
                             Modifier
                                 .fillMaxSize()
@@ -2551,13 +2556,21 @@ fun AppUi(
                                 }
                                 .background(colors.background)
                         ) {
-                            ThreadPreviewPane(
-                                page = neighborPage,
-                                title = neighborTitle,
-                                postStandard = dataManage.postStandardMode,
-                                onImage = onImage,
-                                onExternal = onExternal
-                            )
+                            // 登记邻帖自己的 backdrop 采样节点，顶栏主材质与底部回复条都走它。
+                            Box(Modifier.matchParentSize().couiBackdrop(neighborBackdrop))
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .then(if (pageBlurOn) Modifier.capturePageBlur(neighborBlur) else Modifier)
+                            ) {
+                                ThreadPreviewPane(
+                                    page = neighborPage,
+                                    title = neighborTitle,
+                                    postStandard = dataManage.postStandardMode,
+                                    onImage = onImage,
+                                    onExternal = onExternal
+                                )
+                            }
                             TopBar(
                                 title = neighborTitle,
                                 loginName = loginName,
@@ -2585,19 +2598,19 @@ fun AppUi(
                                 onExitSelection = {},
                                 onSelectAll = {},
                                 selectionAllSelected = false,
-                                source = pageBlur,
+                                source = neighborBlur,
                                 blur = pageBlurOn,
-                                backdrop = if (pageBlurOn) contentBackdrop else null,
+                                backdrop = if (pageBlurOn) neighborBackdrop else null,
                                 menuAnchor = null,
                                 showMenu = true,
                                 large = false,
-                                fallbackBackdrop = contentBackdrop,
+                                fallbackBackdrop = neighborBackdrop,
                                 drawSurface = !overlayChrome.value,
                                 titleClickable = false
                             )
                             if (!replyOpen && !FloorReplyUi.open) ReplyChrome(
-                                pageBlur,
-                                if (blurBg) contentBackdrop else null,
+                                neighborBlur,
+                                if (blurBg) neighborBackdrop else null,
                                 replyBusy = false
                             )
                         }
