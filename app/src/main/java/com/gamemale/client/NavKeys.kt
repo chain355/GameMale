@@ -44,6 +44,7 @@ sealed interface AppRoute : NavKey {
     @Serializable data class ProfileSearch(val id: Int, val query: String) : AppRoute
     @Serializable data object Search : AppRoute
     @Serializable data object Settings : AppRoute
+    @Serializable data object DataManage : AppRoute
     @Serializable data object Attachments : AppRoute
     /** 「我的」页进入的积分页：顶部积分明细，下方积分记录与条件筛选。 */
     @Serializable data object Points : AppRoute

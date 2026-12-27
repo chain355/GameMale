@@ -21,6 +21,7 @@ import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -172,6 +173,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.TextLinkStyles
@@ -1291,6 +1295,52 @@ fun Txt(
     )
 }
 
+/** 帖子详情页横滑切帖的共享状态：ScenePage 整个页面跟手平移，ThreadView 负责手势。 */
+private class ThreadSwipeState {
+    var ownerKey by mutableStateOf("")
+    var offsetX by mutableFloatStateOf(0f)
+    var pageWidth by mutableFloatStateOf(1f)
+    var direction by mutableIntStateOf(0)
+    var targetUrl by mutableStateOf("")
+    var targetTitle by mutableStateOf("")
+    var settling by mutableStateOf(false)
+
+    fun reset() {
+        ownerKey = ""
+        offsetX = 0f
+        direction = 0
+        targetUrl = ""
+        targetTitle = ""
+        settling = false
+    }
+}
+
+private val LocalThreadSwipeState = staticCompositionLocalOf<ThreadSwipeState?> { null }
+
+/** 帖子正文/评论区的系统文本选择容器，并在选区菜单追加「分享」。 */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun SelectableTextContainer(content: @Composable () -> Unit) {
+    val selectionState = rememberSelectionState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    SelectionContainer(
+        modifier = Modifier.appendTextContextMenuComponents {
+            item("share-selection", "分享") {
+                val text = selectionState.selectedTexts.joinToString("\n") { it.text }
+                if (text.isNotBlank()) {
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(android.content.Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(send, "分享文本"))
+                }
+                close()
+            }
+        },
+        state = selectionState
+    ) { content() }
+}
+
 /** 这次导航是返回。推入新页时为 false，这样被盖住的页面不会跟着缩回去。 */
 internal object NavMotion {
     var popping = false
@@ -1862,6 +1912,7 @@ fun AppUi(
     onCopyText: (String) -> Unit = {},
     onFreeCopyText: (String, String) -> Unit = { _, _ -> },
     onOpenAttachManager: () -> Unit = {},
+    onOpenDataManage: () -> Unit = {},
     attachmentCount: Int = 0,
     attachSelecting: Boolean = false,
     attachSelectionCount: Int = 0,
@@ -1899,10 +1950,12 @@ fun AppUi(
     val onDismissFirstRunNotice = overlay.onDismissFirstRunNotice
     val appVersion = overlay.appVersion
     val update = overlay.update
+    val threadSwipeState = remember { ThreadSwipeState() }
     CompositionLocalProvider(
         LocalDensity provides Density(baseDensity.density, fontScale),
         LocalThreadHint provides { tid -> ThreadHintStore.hint(tid) },
-        LocalOpenTag provides overlay.onOpenTag
+        LocalOpenTag provides overlay.onOpenTag,
+        LocalThreadSwipeState provides threadSwipeState
     ) {
     val forumListState = rememberLazyListState()
     // 积分页滚动状态提升到 AppUi：进入帖子详情再返回时保留原浏览位置，不回到顶部。
@@ -2356,7 +2409,7 @@ fun AppUi(
                             Triple(if (watchTidSaved) "取消收藏" else "收藏", 8) { onToggleWatch() }
                         )
                     }
-                    if (page !is AppRoute.Settings && page != AppRoute.Attachments) add(Triple("设置", 3) { onSettings() })
+                    if (page !is AppRoute.Settings && page != AppRoute.Attachments && page != AppRoute.DataManage) add(Triple("设置", 3) { onSettings() })
                 }
                 val pageBlur = rememberPageBlur()
                 // 顶栏与菜单单独采样正文录制层，不把自身或浮层录进去，避免自引用。
@@ -2395,6 +2448,7 @@ fun AppUi(
                         }
                     }
                     AppRoute.Settings -> "设置"
+                    AppRoute.DataManage -> "数据管理"
                     AppRoute.Search -> "搜索"
                     AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
                     AppRoute.Points -> "我的积分"
@@ -2413,6 +2467,11 @@ fun AppUi(
                 // 不能改用 couiBackdrop：它会拿录制层替换正文，新页第一帧那张层是空的，整屏会先闪成空白。
                 // Enter 才从点击处展开；InPlace 原地刷新，Swipe 由 NavDisplay 负责横向平移。
                 val inPlace = nav.arrivalOf(page) != NavArrival.Enter
+                val swipeCtrl = LocalThreadSwipeState.current
+                val swipeKey = (page as? AppRoute.Thread)?.let { routeTid(it.url).orEmpty() } ?: ""
+                val swipeShowNeighbor = page is AppRoute.Thread && overlay.swipe.enabled &&
+                    swipeCtrl != null && swipeKey.isNotBlank() &&
+                    swipeCtrl.ownerKey == swipeKey && swipeCtrl.direction != 0
                 // Android 14 才支持 COUI 大顶栏里的 #version 300 着色器；Android 13 退回普通 56dp 顶栏，
                 // 否则首页/设置页首帧就会在 CouiLargeTopAppBar 的按钮渲染器里编译失败闪退。
                 val largeTopBar = (page is AppRoute.Home || page is AppRoute.Settings) && !selecting && floatingChromeAllowed()
@@ -2441,7 +2500,7 @@ fun AppUi(
                     LocalLargeTopBarScroll provides if (largeTopBar) largeBehavior else null,
                     LocalOverlayChrome provides overlayChrome
                 ) {
-                Box(
+                BoxWithConstraints(
                     Modifier
                         .motionFrom(
                             pageBoundsKey(page),
@@ -2452,6 +2511,88 @@ fun AppUi(
                         .fillMaxSize()
                         .background(colors.background)
                 ) {
+                    val pageWidthPx = constraints.maxWidth.toFloat()
+                    SideEffect {
+                        if (swipeCtrl != null) swipeCtrl.pageWidth = pageWidthPx
+                    }
+                    if (swipeShowNeighbor && swipeCtrl != null) {
+                        // 邻帖整个详情页（含顶栏与回复条）紧挨当前页一起跟手平移，加载中同样保留骨架。
+                        val dir = swipeCtrl.direction
+                        val neighborTitle = swipeCtrl.targetTitle.ifBlank {
+                            if (dir > 0) overlay.swipe.nextTitle else overlay.swipe.prevTitle
+                        }.ifBlank { "帖子" }
+                        val neighborPage = threadOf(swipeCtrl.targetUrl)
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = swipeCtrl.offsetX +
+                                        if (dir > 0) pageWidthPx else -pageWidthPx
+                                }
+                                .background(colors.background)
+                        ) {
+                            ThreadPreviewPane(
+                                page = neighborPage,
+                                title = neighborTitle,
+                                postStandard = dataManage.postStandardMode,
+                                onImage = onImage,
+                                onExternal = onExternal
+                            )
+                            TopBar(
+                                title = neighborTitle,
+                                loginName = loginName,
+                                canBack = true,
+                                dark = dark,
+                                canShare = true,
+                                canRefresh = true,
+                                onRefresh = {},
+                                onOpenBrowser = {},
+                                loggedIn = loggedIn,
+                                avatarUrl = avatarUrl,
+                                avatarInert = false,
+                                showAvatar = true,
+                                showSettings = true,
+                                onAvatar = {},
+                                onBack = {},
+                                onToggleDark = {},
+                                onSettings = {},
+                                onLogin = {},
+                                onShare = {},
+                                onDump = {},
+                                menuOpen = false,
+                                onToggleMenu = {},
+                                selectionMode = false,
+                                onExitSelection = {},
+                                onSelectAll = {},
+                                selectionAllSelected = false,
+                                source = pageBlur,
+                                blur = pageBlurOn,
+                                backdrop = if (pageBlurOn) contentBackdrop else null,
+                                menuAnchor = null,
+                                showMenu = true,
+                                large = false,
+                                fallbackBackdrop = contentBackdrop,
+                                drawSurface = !overlayChrome.value,
+                                titleClickable = false
+                            )
+                            if (!replyOpen && !FloorReplyUi.open) ReplyChrome(
+                                pageBlur,
+                                if (blurBg) contentBackdrop else null,
+                                replyBusy = false
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = if (
+                                    swipeCtrl != null && swipeKey.isNotBlank() &&
+                                    swipeCtrl.ownerKey == swipeKey
+                                ) swipeCtrl.offsetX else 0f
+                            }
+                            .background(colors.background)
+                    ) {
                     // 这个节点不显示内容，只负责把当前页录制层登记成 COUI 顶栏/底栏/浮动按钮的采样源。
                     // 之前只 remember 了 backdrop 却没挂到节点上，导致顶栏渐变模糊失效、底栏材质发白。
                     Box(Modifier.matchParentSize().couiBackdrop(contentBackdrop))
@@ -2483,10 +2624,10 @@ fun AppUi(
                         blur = pageBlurOn,
                         backdrop = if (pageBlurOn) contentBackdrop else null,
                         menuAnchor = topMenuAnchor,
-                        showMenu = pageMenu.isNotEmpty() && page !is AppRoute.Settings && page != AppRoute.Attachments,
+                        showMenu = pageMenu.isNotEmpty() && page !is AppRoute.Settings && page != AppRoute.Attachments && page != AppRoute.DataManage,
                         menuOpen = topMenuOpen && page == nav.top,
                         onToggleMenu = {
-                            if (page is AppRoute.Settings || page == AppRoute.Attachments) return@TopBar
+                            if (page is AppRoute.Settings || page == AppRoute.Attachments || page == AppRoute.DataManage) return@TopBar
                             if (pageMenu.size == 1 && !topMenuOpen) pageMenu.first().third()
                             else if (pageMenu.isNotEmpty()) topMenuOpen = !topMenuOpen
                         },
@@ -2497,11 +2638,11 @@ fun AppUi(
                         onOpenBrowser = onOpenBrowser,
                         loggedIn = loggedIn,
                         avatarUrl = avatarUrl,
-                        avatarInert = page is AppRoute.Settings || page == AppRoute.Attachments,
-                        showAvatar = page !is AppRoute.Settings,
+                        avatarInert = page is AppRoute.Settings || page == AppRoute.Attachments || page == AppRoute.DataManage,
+                        showAvatar = page !is AppRoute.Settings && page != AppRoute.DataManage,
                         onShare = onShare,
                         onDump = onDump,
-                        titleClickable = page !is AppRoute.Settings,
+                        titleClickable = page !is AppRoute.Settings && page != AppRoute.DataManage,
                         title = title,
                         titleContent = if (page == AppRoute.Home && followTabActive && follows.size > 3) {
                             { FollowSwitchButton(follows, followIndex, onFollowSelect, large = largeTopBar) }
@@ -2545,6 +2686,7 @@ fun AppUi(
                                 overlay.profile.onLocalSearch(q, page == AppRoute.Home)
                             }
                         )
+                    }
                     }
                 }
                 }
@@ -2895,13 +3037,7 @@ fun AppUi(
                                                 blockedUsers = overlay.profile.blockedUsers,
                                                 onFloorSend = onFloorSend,
                                                 postStandard = dataManage.postStandardMode,
-                                                swipe = overlay.swipe,
-                                                swipePrevPage = overlay.swipe.prevUrl
-                                                    .takeIf { it.isNotBlank() }
-                                                    ?.let { threadOf(it) },
-                                                swipeNextPage = overlay.swipe.nextUrl
-                                                    .takeIf { it.isNotBlank() }
-                                                    ?.let { threadOf(it) }
+                                                swipe = overlay.swipe
                                             )
                                         }
                                     }
@@ -3012,6 +3148,8 @@ fun AppUi(
                                     onSetHighContrast = onSetHighContrast,
                                     navIconOnly = overlay.navIconOnly,
                                     onSetNavIconOnly = overlay.onSetNavIconOnly,
+                                    threadSwipeEnabled = overlay.threadSwipeEnabled,
+                                    onSetThreadSwipeEnabled = overlay.onSetThreadSwipeEnabled,
                                     autoSignEnabled = autoSignEnabled,
                                     autoAwardEnabled = autoAwardEnabled,
                                     autoSpaceEnabled = autoSpaceEnabled,
@@ -3047,9 +3185,32 @@ fun AppUi(
                                     onRemoveFollow = onRemoveFollow,
                                     onExternal = onExternal,
                                     onOpenAttachManager = onOpenAttachManager,
+                                    onOpenDataManage = { nav.push(AppRoute.DataManage) },
                                     attachmentCount = attachmentCount,
                                     onOpenMenu = openSettingsMenu
                                 )
+                                }
+                            }
+                            entry<AppRoute.DataManage> {
+                                ScenePage(AppRoute.DataManage) {
+                                    DataManageView(
+                                        cacheMb = cacheMb,
+                                        cacheBytes = cacheBytes,
+                                        cacheCount = cacheCount,
+                                        dataManage = dataManage,
+                                        onSetCacheMb = onSetCacheMb,
+                                        onClearHistory = onClearHistory,
+                                        onClearCache = onClearCache,
+                                        onExportLogs = onExportLogs,
+                                        onSaveLogs = onSaveLogs,
+                                        onPickLogDir = onPickLogDir,
+                                        logExportDirName = logExportDirName,
+                                        onExportData = onExportData,
+                                        onImportData = onImportData,
+                                        onOpenAttachManager = onOpenAttachManager,
+                                        attachmentCount = attachmentCount,
+                                        onOpenMenu = openSettingsMenu
+                                    )
                                 }
                             }
                             entry<AppRoute.Deep> { ScenePage(AppRoute.Deep) { Box(Modifier.fillMaxSize()) } }
@@ -3063,18 +3224,14 @@ fun AppUi(
                     val inPlace = arrival == NavArrival.InPlace
                     // 横滑切帖：新帖从手指滑入的一侧进入，旧帖继续滑出。
                     if (arrival == NavArrival.SwipeNext || arrival == NavArrival.SwipePrev) {
+                        // 横滑位移已经在页面内完成，路由切换时直接替换页面，避免再播一遍横向滑动。
                         NavMotion.popping = false
                         NavMotion.predictive = false
                         NavMotion.gestureCommit = false
                         NavMotion.enterHeld = false
-                        val next = arrival == NavArrival.SwipeNext
                         ContentTransform(
-                            targetContentEnter = slideInHorizontally(
-                                tween(300, easing = pageMotionEasing)
-                            ) { width -> if (next) width else -width },
-                            initialContentExit = slideOutHorizontally(
-                                tween(300, easing = pageMotionEasing)
-                            ) { width -> if (next) -width else width },
+                            targetContentEnter = fadeIn(snap()),
+                            initialContentExit = fadeOut(snap()),
                             targetContentZIndex = 1f,
                             sizeTransform = null,
                         )
@@ -8542,10 +8699,9 @@ private fun ThreadView(
     onFloorSend: (String, String, String, (Boolean, String) -> Unit) -> Unit = { _, _, _, done -> done(false, "") },
     postStandard: Boolean = false,
     swipe: ThreadSwipeDeps = ThreadSwipeDeps(),
-    swipePrevPage: ThreadPage? = null,
-    swipeNextPage: ThreadPage? = null,
 ) {
     val colors = CouiTheme.colorScheme
+    val swipeState = LocalThreadSwipeState.current
     val openTag = LocalOpenTag.current
     val attachOffsets = remember { androidx.compose.runtime.mutableStateMapOf<String, Float>() }
     val pollTop = remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
@@ -8609,80 +8765,11 @@ private fun ThreadView(
     fun openFloorComposer(pid: String, uid: String, target: String) {
         FloorReplyUi.show(floorOwner, pid, uid, target, onFloorSend)
     }
-    // 帖子详情横滑切帖：先随着滑动距离渐显左右竖排提示，越过阈值震动并改为「松手后查看」；
-    // 回滑到阈值以内恢复原文案且可再次震动，松手时只在已越过阈值时切帖。
-    // 手势期间整个正文列表跟着手指平移；取消时弹性回位，触发后旧页保持当前位移交给导航层滑出。
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    val swipeThreshold = with(androidx.compose.ui.platform.LocalDensity.current) { 88.dp.toPx() }
-    val swipeMax = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.toPx() }
-    var swipeDx by remember { mutableStateOf(0f) }
-    var swipeDir by remember { mutableStateOf(0) } // -1 上一帖 / 1 下一帖
-    var swipeArmed by remember { mutableStateOf(false) }
-    var swipeDragging by remember { mutableStateOf(false) }
-    var swipeCommitted by remember { mutableStateOf(false) }
-    val contentShift by animateFloatAsState(
-        targetValue = if (swipeDragging || swipeCommitted) swipeDx else 0f,
-        animationSpec = if (swipeDragging || swipeCommitted) snap()
-        else tween(220, easing = pageMotionEasing),
-        label = "thread-swipe-shift"
-    )
-    val swipeTarget = if (swipeDir < 0) swipe.hasPrev else if (swipeDir > 0) swipe.hasNext else false
+    val swipeThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { 88.dp.toPx() }
     val latestSwipe by rememberUpdatedState(swipe)
-    val latestPrevPage by rememberUpdatedState(swipePrevPage)
-    val latestNextPage by rememberUpdatedState(swipeNextPage)
-    // 横滑时紧挨当前帖渲染的邻帖预览；方向和目标在起滑时锁定，
-    // 提交切帖后旧页退出期间继续保留，避免预览突然消失成空白。
-    var swipeNeighborDir by remember { mutableStateOf(0) }
-    var swipeNeighborUrl by remember { mutableStateOf("") }
-    var swipeNeighborTitle by remember { mutableStateOf("") }
-    var swipeNeighborPage by remember { mutableStateOf<ThreadPage?>(null) }
-    var swipePreviewRequestedDir by remember { mutableStateOf(0) }
-    fun resetSwipe(committed: Boolean = false) {
-        swipeDir = 0
-        swipeArmed = false
-        swipeDragging = false
-        swipeCommitted = committed
-        if (!committed) swipeDx = 0f
-    }
-    fun applySwipeDrag(totalDx: Float) {
-        val raw = totalDx.coerceIn(-swipeMax, swipeMax)
-        val dir = when {
-            raw > 10f -> -1
-            raw < -10f -> 1
-            else -> 0
-        }
-        if (dir == 0) {
-            swipeDx = 0f
-            swipeDir = 0
-            swipeArmed = false
-        } else {
-            val hasTarget = if (dir < 0) latestSwipe.hasPrev else latestSwipe.hasNext
-            // 没有相邻帖时只保留轻微跟手位移，不触发震动和切帖。
-            swipeDx = if (hasTarget) raw else raw * 0.2f
-            swipeDir = dir
-            val armed = hasTarget && kotlin.math.abs(raw) >= swipeThreshold
-            if (armed && !swipeArmed) {
-                haptics.performHapticFeedback(
-                    androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
-                )
-            }
-            swipeArmed = armed
-            if (hasTarget) {
-                val targetUrl = if (dir > 0) latestSwipe.nextUrl else latestSwipe.prevUrl
-                val targetTitle = if (dir > 0) latestSwipe.nextTitle else latestSwipe.prevTitle
-                if (swipeNeighborDir != dir || swipeNeighborUrl != targetUrl) {
-                    swipeNeighborDir = dir
-                    swipeNeighborUrl = targetUrl
-                    swipeNeighborTitle = targetTitle
-                    swipeNeighborPage = if (dir > 0) latestNextPage else latestPrevPage
-                }
-                if (swipePreviewRequestedDir != dir) {
-                    swipePreviewRequestedDir = dir
-                    latestSwipe.onPreview(dir)
-                }
-            }
-        }
-    }
+    val latestSwipeState by rememberUpdatedState(swipeState)
+    val swipeScope = rememberCoroutineScope()
     // 楼层内所有附件（含正文内插入的附件）共用同一套卡片与下载状态。
     val renderAttachment: @Composable (AttachItem) -> Unit = { at ->
         val key = attachKey(threadTid, at.name)
@@ -8776,131 +8863,155 @@ private fun ThreadView(
             }
         }
     }
-    val livePreviewPage = when {
-        swipeNeighborDir > 0 && swipe.nextUrl == swipeNeighborUrl -> swipeNextPage
-        swipeNeighborDir < 0 && swipe.prevUrl == swipeNeighborUrl -> swipePrevPage
-        else -> null
-    }
-    val previewPage = livePreviewPage ?: swipeNeighborPage
-    SideEffect {
-        if (livePreviewPage != null && swipeNeighborPage !== livePreviewPage) {
-            swipeNeighborPage = livePreviewPage
-        }
-    }
-    val showNeighborPreview = swipeNeighborDir != 0 && (swipeDx != 0f || contentShift != 0f)
-    BoxWithConstraints(
+    Box(
         Modifier
             .fillMaxSize()
-            // 手势检测不绑定帖子 pid / 相邻帖状态：正文加载刷新或重排时不能取消正在进行的横滑。
-            .pointerInput(Unit) {
-                val touchSlop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val startX = down.position.x
-                    val startY = down.position.y
-                    val pointerId = down.id
-                    var dragging = false
-                    var handled = false
-                    while (true) {
-                        // 起滑前走 Main 让表格等横向滚动子级优先；进入横滑后改在 Initial 消费，
-                        // 阻止正文 LazyColumn 再插手纵向滚动导致手势被取消、页面提前回缩。
-                        val event = awaitPointerEvent(
-                            if (dragging) PointerEventPass.Initial else PointerEventPass.Main
-                        )
-                        val change = event.changes.firstOrNull { it.id == pointerId }
-                        if (change == null) {
-                            if (dragging) {
-                                Diag.log("swipe", "cancel pointer gone dx=" + swipeDx.toInt())
-                                resetSwipe()
-                                handled = true
+            .then(
+                if (swipe.enabled && swipeState != null) Modifier.pointerInput(Unit) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (latestSwipeState?.settling == true) return@awaitEachGesture
+                        val startX = down.position.x
+                        val startY = down.position.y
+                        val pointerId = down.id
+                        var dragging = false
+                        var handled = false
+                        var dir = 0
+                        var armed = false
+                        fun applyDrag(totalDx: Float) {
+                            val st = latestSwipeState ?: return
+                            val width = st.pageWidth.coerceAtLeast(1f)
+                            val raw = totalDx.coerceIn(-width, width)
+                            val nextDir = when {
+                                raw > 10f -> -1
+                                raw < -10f -> 1
+                                else -> 0
                             }
-                            break
-                        }
-                        if (!change.pressed) {
-                            if (dragging) {
-                                val trigger = swipeArmed && swipeDir != 0 &&
-                                    kotlin.math.abs(swipeDx) >= swipeThreshold
-                                val dir = swipeDir
-                                Diag.log(
-                                    "swipe",
-                                    "release trigger=$trigger dir=$dir dx=" + swipeDx.toInt()
-                                )
-                                handled = true
-                                if (trigger) {
-                                    // 保留 swipeDx：旧页在退出过渡中保持手指松手时的位置，避免先弹回再滑出。
-                                    resetSwipe(committed = true)
-                                    if (dir < 0) latestSwipe.onPrev() else latestSwipe.onNext()
-                                } else {
-                                    resetSwipe()
+                            if (nextDir == 0) {
+                                st.offsetX = 0f
+                                st.direction = 0
+                                dir = 0
+                                armed = false
+                            } else {
+                                val hasTarget = if (nextDir < 0) latestSwipe.hasPrev else latestSwipe.hasNext
+                                st.ownerKey = latestSwipe.currentKey
+                                st.offsetX = if (hasTarget) raw else raw * 0.18f
+                                st.direction = if (hasTarget) nextDir else 0
+                                dir = if (hasTarget) nextDir else 0
+                                val nowArmed = hasTarget && kotlin.math.abs(raw) >= swipeThresholdPx
+                                if (nowArmed && !armed) {
+                                    haptics.performHapticFeedback(
+                                        androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress
+                                    )
+                                }
+                                armed = nowArmed
+                                if (hasTarget) {
+                                    val url = if (nextDir > 0) latestSwipe.nextUrl else latestSwipe.prevUrl
+                                    val title = if (nextDir > 0) latestSwipe.nextTitle else latestSwipe.prevTitle
+                                    val targetChanged = st.targetUrl != url
+                                    st.targetUrl = url
+                                    st.targetTitle = title
+                                    if (targetChanged) latestSwipe.onPreview(nextDir)
                                 }
                             }
-                            break
                         }
-                        // 子级横向滚动容器（例如表格）先消费时让给子级，不抢手势。
-                        if (!dragging && change.isConsumed) break
-                        val dx = change.position.x - startX
-                        val dy = change.position.y - startY
-                        if (!dragging) {
-                            if (kotlin.math.abs(dx) >= touchSlop &&
-                                kotlin.math.abs(dx) >= kotlin.math.abs(dy)
-                            ) {
-                                dragging = true
-                                swipeDx = 0f
-                                swipeDir = 0
-                                swipeArmed = false
-                                swipeCommitted = false
-                                swipeDragging = true
-                                swipeNeighborDir = 0
-                                swipeNeighborUrl = ""
-                                swipeNeighborTitle = ""
-                                swipeNeighborPage = null
-                                swipePreviewRequestedDir = 0
-                                Diag.log("swipe", "start dx=" + dx.toInt())
-                                change.consume()
-                                applySwipeDrag(dx)
-                            } else if (kotlin.math.abs(dy) >= touchSlop) {
-                                // 纵向滚动，交给正文 LazyColumn 接管。
+                        while (true) {
+                            val event = awaitPointerEvent(
+                                if (dragging) PointerEventPass.Initial else PointerEventPass.Main
+                            )
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                            if (change == null) {
+                                if (dragging) {
+                                    Diag.log(
+                                        "swipe",
+                                        "cancel pointer gone dx=" + (latestSwipeState?.offsetX?.toInt() ?: 0)
+                                    )
+                                    latestSwipeState?.reset()
+                                    handled = true
+                                }
                                 break
                             }
-                        } else {
-                            change.consume()
-                            applySwipeDrag(dx)
+                            if (!change.pressed) {
+                                if (dragging) {
+                                    val st = latestSwipeState
+                                    val trigger = st != null && armed && dir != 0 &&
+                                        kotlin.math.abs(st.offsetX) >= swipeThresholdPx
+                                    Diag.log(
+                                        "swipe",
+                                        "release trigger=$trigger dir=$dir dx=" + (st?.offsetX?.toInt() ?: 0)
+                                    )
+                                    handled = true
+                                    if (st != null) {
+                                        val releaseDir = dir
+                                        val releaseTrigger = trigger
+                                        val releaseSwipe = latestSwipe
+                                        st.settling = true
+                                        st.direction = if (releaseTrigger) releaseDir else st.direction
+                                        swipeScope.launch {
+                                            if (releaseTrigger) {
+                                                val target = if (releaseDir > 0) -st.pageWidth else st.pageWidth
+                                                animate(
+                                                    st.offsetX, target, 0f,
+                                                    tween<Float>(240, easing = pageMotionEasing)
+                                                ) { v, _ -> st.offsetX = v }
+                                                val callback = if (releaseDir < 0) releaseSwipe.onPrev else releaseSwipe.onNext
+                                                callback()
+                                                st.reset()
+                                            } else {
+                                                animate(
+                                                    st.offsetX, 0f, 0f,
+                                                    tween<Float>(220, easing = pageMotionEasing)
+                                                ) { v, _ -> st.offsetX = v }
+                                                st.reset()
+                                            }
+                                        }
+                                    }
+                                }
+                                break
+                            }
+                            if (!dragging && change.isConsumed) break
+                            val dx = change.position.x - startX
+                            val dy = change.position.y - startY
+                            if (!dragging) {
+                                if (kotlin.math.abs(dx) >= touchSlop &&
+                                    kotlin.math.abs(dx) >= kotlin.math.abs(dy)
+                                ) {
+                                    val st = latestSwipeState
+                                    if (st == null || !latestSwipe.enabled) break
+                                    dragging = true
+                                    dir = 0
+                                    armed = false
+                                    st.ownerKey = latestSwipe.currentKey
+                                    st.offsetX = 0f
+                                    st.direction = 0
+                                    st.targetUrl = ""
+                                    st.targetTitle = ""
+                                    st.settling = false
+                                    Diag.log("swipe", "start dx=" + dx.toInt())
+                                    change.consume()
+                                    applyDrag(dx)
+                                } else if (kotlin.math.abs(dy) >= touchSlop) {
+                                    break
+                                }
+                            } else {
+                                change.consume()
+                                applyDrag(dx)
+                            }
+                        }
+                        if (dragging && !handled) {
+                            latestSwipeState?.let { st ->
+                                Diag.log("swipe", "cancel loop dx=" + st.offsetX.toInt())
+                                st.reset()
+                            }
                         }
                     }
-                    if (dragging && !handled && swipeDragging) {
-                        Diag.log("swipe", "cancel loop dx=" + swipeDx.toInt())
-                        resetSwipe()
-                    }
-                }
-            }
-    ) {
-    val previewPageWidthPx = constraints.maxWidth.toFloat()
-    if (showNeighborPreview) {
-        // 邻帖详情页与当前页紧挨着，和手指位移同步平移；正文还没到也先显示详情页骨架。
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationX = contentShift + if (swipeNeighborDir > 0) {
-                        previewPageWidthPx
-                    } else {
-                        -previewPageWidthPx
-                    }
-                }
-        ) {
-            ThreadPreviewPane(
-                page = previewPage,
-                title = swipeNeighborTitle,
-                postStandard = postStandard,
-                onImage = onImage,
-                onExternal = onExternal
+                } else Modifier
             )
-        }
-    }
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer { translationX = contentShift },
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+
         state = listState,
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp + LocalBarInset.current, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -8908,6 +9019,7 @@ private fun ThreadView(
         val p = page ?: return@LazyColumn
         item {
             CardBox {
+                SelectableTextContainer {
                 Column {
                     if (!p.typeName.isNullOrEmpty() || p.poll != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -8949,6 +9061,7 @@ private fun ThreadView(
                         Spacer(Modifier.height(6.dp))
                     }
                     Txt(p.subject, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface)
+                }
                 }
             }
         }
@@ -9090,6 +9203,8 @@ private fun ThreadView(
                         }
                     }
                     Spacer(Modifier.height(10.dp))
+                    SelectableTextContainer {
+                    Column {
                     // 正文：按论坛 HTML 还原颜色、字号、对齐、引用、表格、列表等。
                     // 正文内插入的附件就地渲染为附件卡片，其内部重复的附件名/下载次数文本已被解析器忽略。
                     val inlineAttachmentUrls = remember(post.blocks) {
@@ -9137,6 +9252,8 @@ private fun ThreadView(
                     if (post.signature.isNotEmpty()) {
                         PostSignature(post.signature, onImage, onExternal, standard = postStandard)
                     }
+                    }
+                    }
                 }
             }
             }
@@ -9145,19 +9262,23 @@ private fun ThreadView(
             item { PagerRow(p.pageNo, p.pageCount, p.pages, onLoad) }
         }
     }
-    if (swipeDir != 0 && swipeTarget && swipeDx != 0f) {
-        val progress = (kotlin.math.abs(swipeDx) / swipeThreshold).coerceIn(0f, 1f)
-        val label = if (swipeArmed) {
-            if (swipeDir > 0) "松手后查看下一帖" else "松手后查看上一帖"
+    val activeSwipe = swipeState?.takeIf {
+        swipe.enabled && it.ownerKey == swipe.currentKey && it.direction != 0 && it.offsetX != 0f
+    }
+    if (activeSwipe != null) {
+        val dir = activeSwipe.direction
+        val progress = (kotlin.math.abs(activeSwipe.offsetX) / swipeThresholdPx).coerceIn(0f, 1f)
+        val armed = kotlin.math.abs(activeSwipe.offsetX) >= swipeThresholdPx
+        val label = if (armed) {
+            if (dir > 0) "松手后查看下一帖" else "松手后查看上一帖"
         } else {
-            if (swipeDir > 0) "继续滑动查看下一帖" else "继续滑动查看上一帖"
+            if (dir > 0) "继续滑动查看下一帖" else "继续滑动查看上一帖"
         }
         Box(
             Modifier
-                .align(if (swipeDir > 0) Alignment.CenterEnd else Alignment.CenterStart)
+                .align(if (dir > 0) Alignment.CenterEnd else Alignment.CenterStart)
                 .padding(horizontal = 3.dp)
                 .graphicsLayer {
-                    translationX = contentShift
                     alpha = progress
                 }
         ) {
@@ -9195,7 +9316,7 @@ private fun ThreadPreviewPane(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 CardBox {
-                    Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                    Column(Modifier.fillMaxWidth()) {
                         Txt(
                             title.ifBlank { "帖子" },
                             size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
@@ -9257,7 +9378,7 @@ private fun ThreadPreviewPane(
                 }
                 itemsIndexed(page.posts.take(2), key = { i, _ -> i }) { idx, post ->
                     CardBox {
-                        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                        Column(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (!post.avatar.isNullOrEmpty()) {
                                     AsyncImage(
@@ -9379,7 +9500,13 @@ private fun FloorBox(
                 }
             }
         }
-        if (open) {
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(tween(240, easing = pageMotionEasing), expandFrom = Alignment.Top) +
+                fadeIn(tween(180)),
+            exit = shrinkVertically(tween(220, easing = pageMotionEasing), shrinkTowards = Alignment.Top) +
+                fadeOut(tween(140))
+        ) {
             floor.comments.forEach { c ->
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -10439,18 +10566,14 @@ private fun PostTextParagraph(
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val accent = colors.accent
+    val openLink = rememberUpdatedState(onOpen)
     val annotated = remember(block, dark, accent, colors.onSurface, standard) {
-        buildPostAnnotated(block, dark, colors.onSurface, accent, standard)
+        buildPostAnnotated(block, dark, colors.onSurface, accent, standard) { url -> openLink.value(url) }
     }
     val align = if (standard) TextAlign.Start else when (block.align) {
         PostAlign.Center -> TextAlign.Center
         PostAlign.End -> TextAlign.End
         PostAlign.Start -> TextAlign.Start
-    }
-    val open = rememberUpdatedState(onOpen)
-    var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    val urls = remember(annotated) {
-        annotated.getStringAnnotations("url", 0, annotated.length)
     }
     val inline = remember(block.images) {
         block.images.associate { img ->
@@ -10472,23 +10595,13 @@ private fun PostTextParagraph(
     BasicText(
         text = annotated,
         inlineContent = inline,
-        modifier = Modifier
-            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
-            .pointerInput(annotated, urls) {
-                if (urls.isEmpty()) return@pointerInput
-                detectTapGestures { pos ->
-                    val l = layout ?: return@detectTapGestures
-                    val offset = l.getOffsetForPosition(pos)
-                    urls.firstOrNull { offset in it.start until it.end }?.let { open.value(it.item) }
-                }
-            },
+        modifier = Modifier.then(if (fillWidth) Modifier.fillMaxWidth() else Modifier),
         style = TextStyle(
             color = colors.onSurface,
             fontSize = 15.sp,
             lineHeight = 23.sp,
             textAlign = align
-        ),
-        onTextLayout = { layout = it }
+        )
     )
 }
 
@@ -10504,6 +10617,7 @@ private fun buildPostAnnotated(
     fallback: Color,
     accent: Color,
     standard: Boolean = false,
+    onOpen: ((String) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var cursor = 0
     val spots = block.images.sortedBy { it.index }
@@ -10547,6 +10661,15 @@ private fun buildPostAnnotated(
         )
         if (m.url.isNotEmpty()) {
             addStringAnnotation("url", m.url, start, end)
+            addLink(
+                LinkAnnotation.Url(
+                    m.url,
+                    TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                    LinkInteractionListener { onOpen?.invoke(m.url) }
+                ),
+                start,
+                end
+            )
         }
     }
 }
@@ -11534,74 +11657,25 @@ private fun StorageRowTrailing(
 
 // ---------------- 设置页 ----------------
 @Composable
-private fun SettingsView(
-    fontScale: Float,
-    themeMode: Int,
-    blurBg: Boolean = true,
-    onSetBlurBg: (Boolean) -> Unit = {},
-    highContrast: Boolean = true,
-    onSetHighContrast: (Boolean) -> Unit = {},
-    navIconOnly: Boolean = false,
-    onSetNavIconOnly: (Boolean) -> Unit = {},
-    autoSignEnabled: Boolean = false,
-    autoAwardEnabled: Boolean = false,
-    autoSpaceEnabled: Boolean = false,
-    autoPokeEnabled: Boolean = false,
-    autoStanceEnabled: Boolean = false,
-    autoExchangeEnabled: Boolean = false,
-    exchangePasswordSet: Boolean = false,
-    exchangePasswordValue: String = "",
-    exchangeNeedsPassword: Boolean = false,
-    loggedIn: Boolean = false,
-    onSetAutoSign: (Boolean) -> Unit = {},
-    onSetAutoAward: (Boolean) -> Unit = {},
-    onSetAutoSpace: (Boolean) -> Unit = {},
-    onSetAutoPoke: (Boolean) -> Unit = {},
-    onSetAutoStance: (Boolean) -> Unit = {},
-    onSetAutoExchange: (Boolean) -> Unit = {},
-    onSaveExchangePassword: (String) -> Unit = {},
-    onOpenSign: () -> Unit = {},
-    onOpenAward: () -> Unit = {},
-    onOpenSpace: () -> Unit = {},
-    onOpenPoke: () -> Unit = {},
-    onOpenStance: () -> Unit = {},
-    onOpenExchange: () -> Unit = {},
+private fun DataManageView(
     cacheMb: Int,
     cacheBytes: Long,
     cacheCount: Int,
     dataManage: DataManageUi = DataManageUi(),
-    onSetThemeMode: (Int) -> Unit,
-    onSetFontScale: (Float) -> Unit,
     onSetCacheMb: (Int) -> Unit,
     onClearHistory: () -> Unit = {},
     onClearCache: () -> Unit,
-    onExportLogs: () -> Unit = {},
-    onSaveLogs: () -> Unit = {},
-    onPickLogDir: () -> Unit = {},
+    onExportLogs: () -> Unit,
+    onSaveLogs: () -> Unit,
+    onPickLogDir: () -> Unit,
     logExportDirName: String = "",
-    onExportData: () -> Unit = {},
-    onImportData: () -> Unit = {},
-    follows: List<FollowStore.Entry> = emptyList(),
-    onReorderFollows: (Int, Int) -> Unit = { _, _ -> },
-    onRemoveFollow: (String) -> Unit = {},
-    onAccounts: () -> Unit = {},
-    onExternal: (String) -> Unit,
-    blockedWords: List<String> = emptyList(),
-    blockedUsers: List<BlockedUser> = emptyList(),
-    watchWords: List<String> = emptyList(),
-    onOpenContentPref: (Int) -> Unit = {},
-    onOpenChangelog: () -> Unit = {},
-    onOpenFeatures: () -> Unit = {},
+    onExportData: () -> Unit,
+    onImportData: () -> Unit,
     onOpenAttachManager: () -> Unit = {},
     attachmentCount: Int = 0,
-    appVersion: String = "",
-    update: UpdateDeps = UpdateDeps(),
     onOpenMenu: (SettingsMenuState) -> Unit = {}
 ) {
-    val colors = CouiTheme.colorScheme
     val pageColors = CouiPageDefaults.themeColors()
-    val postStandardMode = dataManage.postStandardMode
-    val onSetPostStandardMode = dataManage.onSetPostStandardMode
     val cachePageBytes = dataManage.cachePageBytes
     val cacheImageBytes = dataManage.cacheImageBytes
     val cacheHistoryBytes = dataManage.cacheHistoryBytes
@@ -11611,159 +11685,12 @@ private fun SettingsView(
 
     var clearAsk by remember { mutableStateOf(false) }
     var importAsk by remember { mutableStateOf(false) }
-    var followSheet by remember { mutableStateOf(false) }
-    var autoSheet by remember { mutableStateOf(false) }
-
-    /** 分组内统一的「标题 + 当前值 + 选择菜单」行。 */
-    @Composable
-    fun choiceItem(
-        title: String,
-        value: String,
-        options: List<String>,
-        selected: Int,
-        desc: String? = null,
-        labelScales: List<Float>? = null,
-        icon: (@Composable () -> Unit)? = null,
-        edgeTop: Boolean = false,
-        edgeBottom: Boolean = false,
-        onPick: (Int) -> Unit
-    ) {
-        SettingsChoiceRow(
-            title = title,
-            value = value,
-            open = false,
-            desc = desc,
-            icon = icon,
-            edgeTop = edgeTop,
-            edgeBottom = edgeBottom
-        ) { anchor, couiAnchor ->
-            onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales, couiAnchor))
-        }
-    }
 
     LazyColumn(
-        Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = LocalBarInset.current, bottom = 40.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        item {
-            CouiGroup(title = "账号", colors = pageColors) {
-                SettingsItemRow(
-                    title = "账号管理",
-                    icon = { IconImg(CouiIcons.Filled.Users, 20.dp, pageColors.title) },
-                    onClick = onAccounts
-                )
-            }
-        }
-        item {
-            CouiGroup(
-                title = "内容偏好",
-                colors = pageColors
-            ) {
-                SettingsItemRow(
-                    title = "关注管理",
-                    value = "${follows.count { it.kind != FollowStore.KIND_ALL }} 项",
-                    icon = { IconImg(CouiIcons.Filled.Favorite, 20.dp, pageColors.title) },
-                    onClick = { followSheet = true },
-                    edgeTop = true
-                )
-                CouiDivider(color = pageColors.divider)
-                SettingsItemRow(
-                    title = "屏蔽词/用户",
-                    value = if (blockedWords.isEmpty() && blockedUsers.isEmpty()) "未设置"
-                    else "${blockedWords.size} 词 · ${blockedUsers.size} 用户",
-                    icon = { IconNoEntry(20.dp) },
-                    onClick = { onOpenContentPref(0) }
-                )
-                CouiDivider(color = pageColors.divider)
-                SettingsItemRow(
-                    title = "特别关注",
-                    value = if (watchWords.isEmpty()) "未设置" else "${watchWords.size} 个",
-                    icon = { IconImg(CouiIcons.Outlined.WandSpark, 20.dp, pageColors.title) },
-                    onClick = { onOpenContentPref(1) }
-                )
-                CouiDivider(color = pageColors.divider)
-                ToggleRow(
-                    title = "帖子正文标准模式",
-                    desc = "统一正文字号、行高与段距，文本段落左对齐。",
-                    checked = postStandardMode,
-                    onCheckedChange = onSetPostStandardMode,
-                    icon = { IconImg(CouiIcons.Filled.BookOpen, 20.dp, pageColors.title) },
-                    edgeBottom = true
-                )
-            }
-        }
-        item {
-            val autoOn = listOf(
-                autoSignEnabled, autoAwardEnabled, autoSpaceEnabled,
-                autoPokeEnabled, autoStanceEnabled, autoExchangeEnabled
-            ).count { it }
-            CouiGroup(colors = pageColors) {
-                SettingsItemRow(
-                    title = "自动任务",
-                    value = if (autoOn == 0) "未开启" else "已开启 $autoOn 项",
-                    icon = { IconImg(CouiIcons.Outlined.Setting, 20.dp, pageColors.title) },
-                    onClick = { autoSheet = true }
-                )
-            }
-        }
-        item {
-            val themeOptions = listOf("跟随系统", "深色", "浅色")
-            val themeSelected = themeMode.coerceIn(0, 2)
-            val scales = listOf(1.0f to "标准", 1.12f to "较大", 1.24f to "大", 1.36f to "特大")
-            val scaleSelected = scales.indexOfFirst { kotlin.math.abs(fontScale - it.first) < 0.02f }
-                .coerceAtLeast(0)
-            CouiGroup(title = "界面设置", colors = pageColors) {
-                choiceItem(
-                    title = "界面风格",
-                    value = if (blurBg) "COUI 模糊背景" else "经典纯色",
-                    options = listOf("COUI 模糊背景", "经典纯色"),
-                    selected = if (blurBg) 0 else 1,
-                    desc = "模糊背景开销略高；卡顿时可切回纯色。",
-                    icon = { IconImg(CouiIcons.Outlined.Photo, 20.dp, pageColors.title) },
-                    edgeTop = true
-                ) { i -> onSetBlurBg(i == 0) }
-                CouiDivider(color = pageColors.divider)
-                choiceItem(
-                    title = "底栏样式",
-                    value = if (navIconOnly) "纯图标" else "图标 + 文字",
-                    options = listOf("图标 + 文字", "纯图标"),
-                    selected = if (navIconOnly) 1 else 0,
-                    icon = { IconImg(CouiIcons.Outlined.LayoutSpliced, 20.dp, pageColors.title) }
-                ) { i -> onSetNavIconOnly(i == 1) }
-                CouiDivider(color = pageColors.divider)
-                choiceItem(
-                    title = "深色模式",
-                    value = themeOptions[themeSelected],
-                    options = themeOptions,
-                    selected = themeSelected,
-                    icon = { IconImg(CouiIcons.Filled.DarkLight, 20.dp, pageColors.title) }
-                ) { onSetThemeMode(it) }
-                // 浅色模式下没有对比度问题，开关只在深色/跟随系统时出现
-                if (themeMode != 2) {
-                    CouiDivider(color = pageColors.divider)
-                    ToggleRow(
-                        title = "高对比度模式",
-                        desc = if (highContrast) "Material 动态配色：深黑页面、纯白正文与强分隔"
-                        else "Material 动态配色：柔和深灰表面，降低屏幕明暗刺激",
-                        checked = highContrast,
-                        onCheckedChange = onSetHighContrast,
-                        icon = { IconImg(CouiIcons.Filled.Sun, 20.dp, pageColors.title) }
-                    )
-                }
-                CouiDivider(color = pageColors.divider)
-                choiceItem(
-                    title = "字体大小",
-                    value = scales[scaleSelected].second,
-                    options = scales.map { it.second },
-                    selected = scaleSelected,
-                    desc = "正文、标题和按钮会一起放大。",
-                    labelScales = scales.map { it.first },
-                    icon = { IconFontSize(pageColors.title) },
-                    edgeBottom = true
-                ) { i -> onSetFontScale(scales[i].first) }
-            }
-        }
         item {
             val warnRed = Color(0xFFE5484D)
             val limits = listOf(100, 300, 500, 1000)
@@ -11923,6 +11850,281 @@ private fun SettingsView(
                 }
             }
         }
+    }
+
+    if (importAsk) {
+        CouiConfirmDialog(
+            title = "导入数据",
+            message = "会覆盖当前设备上的关注列表、浏览记录、收藏、已读、内容偏好、设置项、回帖奖励账本和附件；账号与帖子缓存不受影响。",
+            confirmText = "选择备份文件",
+            onConfirm = { importAsk = false; onImportData() },
+            onDismiss = { importAsk = false }
+        )
+    }
+
+    if (clearAsk) {
+        CouiConfirmDialog(
+            title = "清除全部缓存",
+            message = "仅清除帖子缓存和图片缓存，浏览记录与已下载附件不会受影响，可在对应条目单独清理。",
+            confirmText = "清除",
+            onConfirm = { clearAsk = false; onClearCache() },
+            onDismiss = { clearAsk = false },
+            destructive = true
+        )
+    }
+}
+
+@Composable
+private fun SettingsView(
+    fontScale: Float,
+    themeMode: Int,
+    blurBg: Boolean = true,
+    onSetBlurBg: (Boolean) -> Unit = {},
+    highContrast: Boolean = true,
+    onSetHighContrast: (Boolean) -> Unit = {},
+    navIconOnly: Boolean = false,
+    onSetNavIconOnly: (Boolean) -> Unit = {},
+    threadSwipeEnabled: Boolean = false,
+    onSetThreadSwipeEnabled: (Boolean) -> Unit = {},
+    autoSignEnabled: Boolean = false,
+    autoAwardEnabled: Boolean = false,
+    autoSpaceEnabled: Boolean = false,
+    autoPokeEnabled: Boolean = false,
+    autoStanceEnabled: Boolean = false,
+    autoExchangeEnabled: Boolean = false,
+    exchangePasswordSet: Boolean = false,
+    exchangePasswordValue: String = "",
+    exchangeNeedsPassword: Boolean = false,
+    loggedIn: Boolean = false,
+    onSetAutoSign: (Boolean) -> Unit = {},
+    onSetAutoAward: (Boolean) -> Unit = {},
+    onSetAutoSpace: (Boolean) -> Unit = {},
+    onSetAutoPoke: (Boolean) -> Unit = {},
+    onSetAutoStance: (Boolean) -> Unit = {},
+    onSetAutoExchange: (Boolean) -> Unit = {},
+    onSaveExchangePassword: (String) -> Unit = {},
+    onOpenSign: () -> Unit = {},
+    onOpenAward: () -> Unit = {},
+    onOpenSpace: () -> Unit = {},
+    onOpenPoke: () -> Unit = {},
+    onOpenStance: () -> Unit = {},
+    onOpenExchange: () -> Unit = {},
+    cacheMb: Int,
+    cacheBytes: Long,
+    cacheCount: Int,
+    dataManage: DataManageUi = DataManageUi(),
+    onSetThemeMode: (Int) -> Unit,
+    onSetFontScale: (Float) -> Unit,
+    onSetCacheMb: (Int) -> Unit,
+    onClearHistory: () -> Unit = {},
+    onClearCache: () -> Unit,
+    onExportLogs: () -> Unit = {},
+    onSaveLogs: () -> Unit = {},
+    onPickLogDir: () -> Unit = {},
+    logExportDirName: String = "",
+    onExportData: () -> Unit = {},
+    onImportData: () -> Unit = {},
+    follows: List<FollowStore.Entry> = emptyList(),
+    onReorderFollows: (Int, Int) -> Unit = { _, _ -> },
+    onRemoveFollow: (String) -> Unit = {},
+    onAccounts: () -> Unit = {},
+    onExternal: (String) -> Unit,
+    blockedWords: List<String> = emptyList(),
+    blockedUsers: List<BlockedUser> = emptyList(),
+    watchWords: List<String> = emptyList(),
+    onOpenContentPref: (Int) -> Unit = {},
+    onOpenChangelog: () -> Unit = {},
+    onOpenFeatures: () -> Unit = {},
+    onOpenAttachManager: () -> Unit = {},
+    onOpenDataManage: () -> Unit = {},
+    attachmentCount: Int = 0,
+    appVersion: String = "",
+    update: UpdateDeps = UpdateDeps(),
+    onOpenMenu: (SettingsMenuState) -> Unit = {}
+) {
+    val colors = CouiTheme.colorScheme
+    val pageColors = CouiPageDefaults.themeColors()
+    val postStandardMode = dataManage.postStandardMode
+    val onSetPostStandardMode = dataManage.onSetPostStandardMode
+    val cachePageBytes = dataManage.cachePageBytes
+    val cacheImageBytes = dataManage.cacheImageBytes
+    val cacheHistoryBytes = dataManage.cacheHistoryBytes
+    val cacheAttachBytes = dataManage.cacheAttachBytes
+    val onClearPostCache = dataManage.onClearPostCache
+    val onClearImageCache = dataManage.onClearImageCache
+
+    var followSheet by remember { mutableStateOf(false) }
+    var autoSheet by remember { mutableStateOf(false) }
+
+    /** 分组内统一的「标题 + 当前值 + 选择菜单」行。 */
+    @Composable
+    fun choiceItem(
+        title: String,
+        value: String,
+        options: List<String>,
+        selected: Int,
+        desc: String? = null,
+        labelScales: List<Float>? = null,
+        icon: (@Composable () -> Unit)? = null,
+        edgeTop: Boolean = false,
+        edgeBottom: Boolean = false,
+        onPick: (Int) -> Unit
+    ) {
+        SettingsChoiceRow(
+            title = title,
+            value = value,
+            open = false,
+            desc = desc,
+            icon = icon,
+            edgeTop = edgeTop,
+            edgeBottom = edgeBottom
+        ) { anchor, couiAnchor ->
+            onOpenMenu(SettingsMenuState(title, anchor, options, selected, onPick, labelScales, couiAnchor))
+        }
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
+        contentPadding = PaddingValues(top = LocalBarInset.current, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(0.dp)
+    ) {
+        item {
+            CouiGroup(title = "账号", colors = pageColors) {
+                SettingsItemRow(
+                    title = "账号管理",
+                    icon = { IconImg(CouiIcons.Filled.Users, 20.dp, pageColors.title) },
+                    onClick = onAccounts
+                )
+            }
+        }
+        item {
+            CouiGroup(
+                title = "内容偏好",
+                colors = pageColors
+            ) {
+                SettingsItemRow(
+                    title = "关注管理",
+                    value = "${follows.count { it.kind != FollowStore.KIND_ALL }} 项",
+                    icon = { IconImg(CouiIcons.Filled.Favorite, 20.dp, pageColors.title) },
+                    onClick = { followSheet = true },
+                    edgeTop = true
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "屏蔽词/用户",
+                    value = if (blockedWords.isEmpty() && blockedUsers.isEmpty()) "未设置"
+                    else "${blockedWords.size} 词 · ${blockedUsers.size} 用户",
+                    icon = { IconNoEntry(20.dp) },
+                    onClick = { onOpenContentPref(0) }
+                )
+                CouiDivider(color = pageColors.divider)
+                SettingsItemRow(
+                    title = "特别关注",
+                    value = if (watchWords.isEmpty()) "未设置" else "${watchWords.size} 个",
+                    icon = { IconImg(CouiIcons.Outlined.WandSpark, 20.dp, pageColors.title) },
+                    onClick = { onOpenContentPref(1) }
+                )
+                CouiDivider(color = pageColors.divider)
+                ToggleRow(
+                    title = "帖子正文标准模式",
+                    desc = "统一正文字号、行高与段距，文本段落左对齐。",
+                    checked = postStandardMode,
+                    onCheckedChange = onSetPostStandardMode,
+                    icon = { IconImg(CouiIcons.Filled.BookOpen, 20.dp, pageColors.title) }
+                )
+                CouiDivider(color = pageColors.divider)
+                ToggleRow(
+                    title = "帖子横切上下帖",
+                    desc = "在帖子详情页左右滑动切换上一帖/下一帖，默认关闭。",
+                    checked = threadSwipeEnabled,
+                    onCheckedChange = onSetThreadSwipeEnabled,
+                    icon = { IconImg(CouiIcons.Filled.Transfer, 20.dp, pageColors.title) },
+                    edgeBottom = true
+                )
+            }
+        }
+        item {
+            val autoOn = listOf(
+                autoSignEnabled, autoAwardEnabled, autoSpaceEnabled,
+                autoPokeEnabled, autoStanceEnabled, autoExchangeEnabled
+            ).count { it }
+            CouiGroup(colors = pageColors) {
+                SettingsItemRow(
+                    title = "自动任务",
+                    value = if (autoOn == 0) "未开启" else "已开启 $autoOn 项",
+                    icon = { IconImg(CouiIcons.Outlined.Setting, 20.dp, pageColors.title) },
+                    onClick = { autoSheet = true }
+                )
+            }
+        }
+        item {
+            val themeOptions = listOf("跟随系统", "深色", "浅色")
+            val themeSelected = themeMode.coerceIn(0, 2)
+            val scales = listOf(1.0f to "标准", 1.12f to "较大", 1.24f to "大", 1.36f to "特大")
+            val scaleSelected = scales.indexOfFirst { kotlin.math.abs(fontScale - it.first) < 0.02f }
+                .coerceAtLeast(0)
+            CouiGroup(title = "界面设置", colors = pageColors) {
+                choiceItem(
+                    title = "界面风格",
+                    value = if (blurBg) "COUI 模糊背景" else "经典纯色",
+                    options = listOf("COUI 模糊背景", "经典纯色"),
+                    selected = if (blurBg) 0 else 1,
+                    desc = "模糊背景开销略高；卡顿时可切回纯色。",
+                    icon = { IconImg(CouiIcons.Outlined.Photo, 20.dp, pageColors.title) },
+                    edgeTop = true
+                ) { i -> onSetBlurBg(i == 0) }
+                CouiDivider(color = pageColors.divider)
+                choiceItem(
+                    title = "底栏样式",
+                    value = if (navIconOnly) "纯图标" else "图标 + 文字",
+                    options = listOf("图标 + 文字", "纯图标"),
+                    selected = if (navIconOnly) 1 else 0,
+                    icon = { IconImg(CouiIcons.Outlined.LayoutSpliced, 20.dp, pageColors.title) }
+                ) { i -> onSetNavIconOnly(i == 1) }
+                CouiDivider(color = pageColors.divider)
+                choiceItem(
+                    title = "深色模式",
+                    value = themeOptions[themeSelected],
+                    options = themeOptions,
+                    selected = themeSelected,
+                    icon = { IconImg(CouiIcons.Filled.DarkLight, 20.dp, pageColors.title) }
+                ) { onSetThemeMode(it) }
+                // 浅色模式下没有对比度问题，开关只在深色/跟随系统时出现
+                if (themeMode != 2) {
+                    CouiDivider(color = pageColors.divider)
+                    ToggleRow(
+                        title = "高对比度模式",
+                        desc = if (highContrast) "Material 动态配色：深黑页面、纯白正文与强分隔"
+                        else "Material 动态配色：柔和深灰表面，降低屏幕明暗刺激",
+                        checked = highContrast,
+                        onCheckedChange = onSetHighContrast,
+                        icon = { IconImg(CouiIcons.Filled.Sun, 20.dp, pageColors.title) }
+                    )
+                }
+                CouiDivider(color = pageColors.divider)
+                choiceItem(
+                    title = "字体大小",
+                    value = scales[scaleSelected].second,
+                    options = scales.map { it.second },
+                    selected = scaleSelected,
+                    desc = "正文、标题和按钮会一起放大。",
+                    labelScales = scales.map { it.first },
+                    icon = { IconFontSize(pageColors.title) },
+                    edgeBottom = true
+                ) { i -> onSetFontScale(scales[i].first) }
+            }
+        }
+        item {
+            val mb = cacheBytes / 1024.0 / 1024.0
+            CouiGroup(colors = pageColors) {
+                SettingsItemRow(
+                    title = "数据管理",
+                    value = "已用 %.1f MB".format(mb),
+                    icon = { IconImg(CouiIcons.Filled.Grid, 20.dp, pageColors.title) },
+                    onClick = onOpenDataManage
+                )
+            }
+        }
         item {
             CouiGroup(
                 title = "关于",
@@ -12055,27 +12257,6 @@ private fun SettingsView(
                 }
             }
         }
-    }
-
-    if (importAsk) {
-        CouiConfirmDialog(
-            title = "导入数据",
-            message = "会覆盖当前设备上的关注列表、浏览记录、收藏、已读、内容偏好、设置项、回帖奖励账本和附件；账号与帖子缓存不受影响。",
-            confirmText = "选择备份文件",
-            onConfirm = { importAsk = false; onImportData() },
-            onDismiss = { importAsk = false }
-        )
-    }
-
-    if (clearAsk) {
-        CouiConfirmDialog(
-            title = "清除全部缓存",
-            message = "仅清除帖子缓存和图片缓存，浏览记录与已下载附件不会受影响，可在对应条目单独清理。",
-            confirmText = "清除",
-            onConfirm = { clearAsk = false; onClearCache() },
-            onDismiss = { clearAsk = false },
-            destructive = true
-        )
     }
 
     // 关注管理 / 自动任务：设置页只留入口行，详细内容放进 COUI 半屏 Sheet。
@@ -14779,13 +14960,14 @@ private fun PointsView(
                             Column(Modifier.fillMaxWidth()) {
                                 page.records.forEachIndexed { idx, rec ->
                                     if (idx > 0) {
+                                        Spacer(Modifier.height(10.dp))
                                         Box(
                                             Modifier
-                                                .padding(horizontal = 16.dp)
                                                 .fillMaxWidth()
                                                 .height(1.dp)
                                                 .background(colors.onSurfaceVariant.copy(alpha = 0.14f))
                                         )
+                                        Spacer(Modifier.height(10.dp))
                                     }
                                     PointsRecordRow(rec, onOpenThread)
                                 }
@@ -14850,7 +15032,7 @@ private fun PointsView(
 private fun PointsSummaryCard(state: PointsState, onRetry: () -> Unit) {
     val colors = CouiTheme.colorScheme
     CardBox {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(
                     "积分明细", Modifier.weight(1f),
@@ -14896,7 +15078,7 @@ private fun PointsSummaryCard(state: PointsState, onRetry: () -> Unit) {
                     }
                     Spacer(Modifier.height(8.dp))
                 }
-                Row(verticalAlignment = Alignment.Bottom) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Txt("总积分", size = 12.sp, color = colors.onSurfaceVariant)
                     Spacer(Modifier.width(6.dp))
                     Txt(
@@ -14938,7 +15120,7 @@ private fun PointsBalanceCell(balance: CreditBalance, modifier: Modifier = Modif
     ) {
         Txt(balance.name, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
         Spacer(Modifier.height(3.dp))
-        Row(verticalAlignment = Alignment.Bottom) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Txt(
                 balance.amount.ifBlank { "—" },
                 size = 16.sp, weight = FontWeight.SemiBold, color = colors.onSurface, maxLines = 1
@@ -14964,7 +15146,7 @@ private fun PointsFilterCard(
 ) {
     val colors = CouiTheme.colorScheme
     CardBox {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Txt(
                     "积分记录", Modifier.weight(1f),
@@ -15185,7 +15367,7 @@ private fun PointsRecordRow(record: CreditLogRecord, onOpenThread: (String, Stri
     } else {
         Modifier.fillMaxWidth()
     }
-    Column(rowModifier.padding(horizontal = 16.dp, vertical = 9.dp)) {
+    Column(rowModifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Txt(
                 record.opName.ifBlank { "积分变更" }, Modifier.weight(1f),

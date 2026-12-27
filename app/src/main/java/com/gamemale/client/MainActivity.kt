@@ -71,6 +71,9 @@ data class OverlayDeps(
     /** 底栏是否使用 COUI 17.0.2 的纯图标模式。 */
     val navIconOnly: Boolean = false,
     val onSetNavIconOnly: (Boolean) -> Unit = {},
+    /** 帖子详情页左右横滑切换上下帖，默认关闭。 */
+    val threadSwipeEnabled: Boolean = false,
+    val onSetThreadSwipeEnabled: (Boolean) -> Unit = {},
     /** 帖子翻页 / 手动刷新时覆盖在当前页上的 COUI 加载弹窗文案。 */
     val threadLoadingMessage: String? = null,
     val update: UpdateDeps = UpdateDeps(),
@@ -92,6 +95,8 @@ data class PointsDeps(
 
 /** 帖子详情左右滑动切上一帖/下一帖。 */
 data class ThreadSwipeDeps(
+    val enabled: Boolean = false,
+    val currentKey: String = "",
     val hasPrev: Boolean = false,
     val hasNext: Boolean = false,
     val prevUrl: String = "",
@@ -489,6 +494,9 @@ class MainActivity : ComponentActivity() {
     private var navIconOnly: Boolean
         get() = settingsVm.navIconOnly
         set(value) { settingsVm.navIconOnly = value }
+    private var threadSwipeEnabled: Boolean
+        get() = settingsVm.threadSwipeEnabled
+        set(value) { settingsVm.threadSwipeEnabled = value }
     private var autoSignEnabled: Boolean
         get() = settingsVm.autoSignEnabled
         set(value) { settingsVm.autoSignEnabled = value }
@@ -677,6 +685,7 @@ class MainActivity : ComponentActivity() {
         }
         fontScale = prefs.getFloat("fontScale", 1f)
         navIconOnly = prefs.getBoolean("navIconOnly", false)
+        threadSwipeEnabled = prefs.getBoolean("threadSwipe", false)
         postStandardMode = prefs.getBoolean("postStandard", false)
         ImageStore.init(this)
         ThumbStore.init(this)
@@ -1294,6 +1303,11 @@ class MainActivity : ComponentActivity() {
         onSetNavIconOnly = {
             navIconOnly = it
             getSharedPreferences("gm", MODE_PRIVATE).edit().putBoolean("navIconOnly", it).commit()
+        },
+        threadSwipeEnabled = threadSwipeEnabled,
+        onSetThreadSwipeEnabled = {
+            threadSwipeEnabled = it
+            getSharedPreferences("gm", MODE_PRIVATE).edit().putBoolean("threadSwipe", it).commit()
         },
         threadLoadingMessage = when {
             threadVm.pagingKey != null -> "正在加载回复…"
@@ -2642,7 +2656,7 @@ class MainActivity : ComponentActivity() {
     private fun reload(onDone: ((Boolean) -> Unit)? = null) {
         fun report(ok: Boolean) { onDone?.invoke(ok) }
         when (val n = routes.top) {
-            AppRoute.Settings, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep,
+            AppRoute.Settings, AppRoute.DataManage, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep,
             is AppRoute.ProfileSearch -> report(false)
             AppRoute.Points -> {
                 loadPointsAll(reset = false)
@@ -2931,14 +2945,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun currentSwipeDeps(): ThreadSwipeDeps {
-        val top = routes.top as? AppRoute.Thread ?: return ThreadSwipeDeps()
+        if (!threadSwipeEnabled) return ThreadSwipeDeps(enabled = false)
+        val top = routes.top as? AppRoute.Thread ?: return ThreadSwipeDeps(enabled = false)
         val tid = tidOf(canonicalThreadUrl(top.url)).orEmpty()
-        if (tid.isBlank() || threadSwipeList.isEmpty() || tid != threadSwipeTid) return ThreadSwipeDeps()
+        if (tid.isBlank() || threadSwipeList.isEmpty() || tid != threadSwipeTid) return ThreadSwipeDeps(enabled = false)
         val idx = threadSwipeList.indexOfFirst { tidOf(canonicalThreadUrl(it.url)) == tid }
-        if (idx < 0) return ThreadSwipeDeps()
+        if (idx < 0) return ThreadSwipeDeps(enabled = false)
         val prev = threadSwipeList.getOrNull(idx - 1)
         val next = threadSwipeList.getOrNull(idx + 1)
         return ThreadSwipeDeps(
+            enabled = true,
+            currentKey = tid,
             hasPrev = prev != null,
             hasNext = next != null,
             prevUrl = prev?.let { canonicalThreadUrl(it.url) }.orEmpty(),
@@ -3582,6 +3599,7 @@ class MainActivity : ComponentActivity() {
         highContrast = prefs.getBoolean("highContrast", true)
         fontScale = prefs.getFloat("fontScale", 1f)
         navIconOnly = prefs.getBoolean("navIconOnly", false)
+        threadSwipeEnabled = prefs.getBoolean("threadSwipe", false)
         postStandardMode = prefs.getBoolean("postStandard", false)
         cacheMb = prefs.getInt("cacheMb", cacheMb)
         cache.limitMb = cacheMb

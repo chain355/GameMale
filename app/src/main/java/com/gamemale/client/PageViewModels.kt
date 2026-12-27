@@ -316,6 +316,8 @@ class SettingsViewModel : ViewModel() {
     var blurBg by mutableStateOf(true)
     /** 底栏纯图标模式：隐藏标签，仅保留 26.dp 图标与无障碍标题。 */
     var navIconOnly by mutableStateOf(false)
+    /** 帖子详情页左右横滑切换上下帖，默认关闭。 */
+    var threadSwipeEnabled by mutableStateOf(false)
     /** 帖子正文标准模式：统一字号、行距、段距与左对齐。 */
     var postStandardMode by mutableStateOf(false)
     var cacheMb by mutableStateOf(300)
