@@ -19,6 +19,16 @@ object Changelog {
     /** 新版本在上 */
     val all: List<Release> = listOf(
         Release(
+            "7.16.9",
+            features = listOf(
+                "「我的」页可进入勋章商城和我的勋章，支持分类浏览、搜索、购买与本地缓存",
+                "勋章详情可匹配博物馆介绍帖，未匹配时可在博物馆版块搜索并记住结果"
+            ),
+            changes = listOf(
+                "商城和我的勋章使用自适应瀑布流，分类按中文名和英文上限两行显示"
+            )
+        ),
+        Release(
             "7.16.8",
             features = listOf(
                 "帖子正文还原内嵌音频与视频播放（含 B 站等嵌入视频），歌词里的分段空行按原排版保留"
