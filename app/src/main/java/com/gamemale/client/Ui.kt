@@ -1297,6 +1297,8 @@ fun Txt(
 
 /** 帖子详情页横滑切帖的共享状态：ScenePage 整个页面跟手平移，ThreadView 负责手势。 */
 private class ThreadSwipeState {
+    /** 根页面作用域：横切后旧帖子页会被移除，延时清状态不能挂在旧页的 rememberCoroutineScope 上。 */
+    var hostScope: kotlinx.coroutines.CoroutineScope? = null
     var ownerKey by mutableStateOf("")
     var offsetX by mutableFloatStateOf(0f)
     var pageWidth by mutableFloatStateOf(1f)
@@ -1304,6 +1306,18 @@ private class ThreadSwipeState {
     var targetUrl by mutableStateOf("")
     var targetTitle by mutableStateOf("")
     var settling by mutableStateOf(false)
+
+    fun resetLater(owner: String, delayMs: Long) {
+        val scope = hostScope
+        if (scope == null) {
+            reset()
+            return
+        }
+        scope.launch {
+            delay(delayMs)
+            if (ownerKey == owner) reset()
+        }
+    }
 
     fun reset() {
         ownerKey = ""
@@ -1395,6 +1409,7 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     is AppRoute.ProfileSearch -> "search-result"
     AppRoute.Search -> "search"
     AppRoute.Settings -> "settings"
+    AppRoute.DataManage -> "data-manage"
     AppRoute.Attachments -> "attachments"
     AppRoute.Points -> "points"
     else -> null
@@ -1951,6 +1966,8 @@ fun AppUi(
     val appVersion = overlay.appVersion
     val update = overlay.update
     val threadSwipeState = remember { ThreadSwipeState() }
+    val swipeHostScope = rememberCoroutineScope()
+    SideEffect { threadSwipeState.hostScope = swipeHostScope }
     CompositionLocalProvider(
         LocalDensity provides Density(baseDensity.density, fontScale),
         LocalThreadHint provides { tid -> ThreadHintStore.hint(tid) },
@@ -2469,7 +2486,7 @@ fun AppUi(
                 val inPlace = nav.arrivalOf(page) != NavArrival.Enter
                 val swipeCtrl = LocalThreadSwipeState.current
                 val swipeKey = (page as? AppRoute.Thread)?.let { routeTid(it.url).orEmpty() } ?: ""
-                val swipeShowNeighbor = page is AppRoute.Thread && overlay.swipe.enabled &&
+                val swipeShowNeighbor = page is AppRoute.Thread &&
                     swipeCtrl != null && swipeKey.isNotBlank() &&
                     swipeCtrl.ownerKey == swipeKey && swipeCtrl.direction != 0
                 // Android 14 才支持 COUI 大顶栏里的 #version 300 着色器；Android 13 退回普通 56dp 顶栏，
@@ -2678,8 +2695,9 @@ fun AppUi(
                             vm = overlay.profile.vm,
                             backdrop = if (pageBlurOn) contentBackdrop else null,
                             aboveBottomNav = page == AppRoute.Home,
-                            enabled = page is AppRoute.Profile || loggedIn,
-                            showFab = page is AppRoute.Profile,
+                            enabled = (page is AppRoute.Profile && !overlay.profile.blocked) ||
+                                (page == AppRoute.Home && loggedIn),
+                            showFab = page is AppRoute.Profile && !overlay.profile.blocked,
                             searchHistory = searchHistory,
                             onDeleteSearchHistory = onDeleteSearchHistory,
                             onLocalSearch = { q ->
@@ -3087,6 +3105,10 @@ fun AppUi(
                                         chromeActive = true,
                                         onOpenPoints = overlay.profile.onOpenPoints,
                                         showPoints = profile.uid == currentAccountId,
+                                        blocked = overlay.profile.blocked,
+                                        onUnblock = {
+                                            overlay.profile.onUnblockUser(profile.uid, profile.name)
+                                        },
                                     )
                                 }
                             }
@@ -3229,9 +3251,17 @@ fun AppUi(
                         NavMotion.predictive = false
                         NavMotion.gestureCommit = false
                         NavMotion.enterHeld = false
+                        // 横滑落定后不再重复平移：新页在原位短淡入，旧页的邻帖预览保持不透明垫底，
+                        // 等新页完全显形再移除，避免路由替换瞬间露底闪白。
                         ContentTransform(
-                            targetContentEnter = fadeIn(snap()),
-                            initialContentExit = fadeOut(snap()),
+                            targetContentEnter = fadeIn(
+                                tween(140, easing = pageMotionEasing),
+                                initialAlpha = 0f
+                            ),
+                            initialContentExit = fadeOut(
+                                tween(140, easing = pageMotionEasing),
+                                targetAlpha = 0.999f
+                            ),
                             targetContentZIndex = 1f,
                             sizeTransform = null,
                         )
@@ -8956,8 +8986,19 @@ private fun ThreadView(
                                                     tween<Float>(240, easing = pageMotionEasing)
                                                 ) { v, _ -> st.offsetX = v }
                                                 val callback = if (releaseDir < 0) releaseSwipe.onPrev else releaseSwipe.onNext
-                                                callback()
-                                                st.reset()
+                                                val releaseOwner = st.ownerKey
+                                                if (callback()) {
+                                                    // 路由替换的 140ms 交叉淡入期间保留旧页的邻帖预览垫底，
+                                                    // 等新页完全盖住后再由根作用域清状态，避免旧页回弹造成闪一下。
+                                                    st.resetLater(releaseOwner, 180L)
+                                                } else {
+                                                    val from = st.offsetX
+                                                    animate(
+                                                        from, 0f, 0f,
+                                                        tween<Float>(180, easing = pageMotionEasing)
+                                                    ) { v, _ -> st.offsetX = v }
+                                                    st.reset()
+                                                }
                                             } else {
                                                 animate(
                                                     st.offsetX, 0f, 0f,
@@ -9507,6 +9548,7 @@ private fun FloorBox(
             exit = shrinkVertically(tween(220, easing = pageMotionEasing), shrinkTowards = Alignment.Top) +
                 fadeOut(tween(140))
         ) {
+            Column(Modifier.fillMaxWidth()) {
             floor.comments.forEach { c ->
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -9566,6 +9608,7 @@ private fun FloorBox(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -12119,6 +12162,7 @@ private fun SettingsView(
             CouiGroup(colors = pageColors) {
                 SettingsItemRow(
                     title = "数据管理",
+                    modifier = Modifier.markSpot("data-manage"),
                     value = "已用 %.1f MB".format(mb),
                     icon = { IconImg(CouiIcons.Filled.Grid, 20.dp, pageColors.title) },
                     onClick = onOpenDataManage
@@ -13018,6 +13062,8 @@ private fun ProfileContent(
     chromeActive: Boolean = false,
     onOpenPoints: () -> Unit = {},
     showPoints: Boolean = false,
+    blocked: Boolean = false,
+    onUnblock: () -> Unit = {},
 ) {
     val overlayChrome = LocalOverlayChrome.current
     val vm = pvm ?: return
@@ -13090,13 +13136,13 @@ private fun ProfileContent(
             }
         }
     }
-    if (ov == null && vm.threads == null && vm.loading) {
+    if (ov == null && vm.threads == null && vm.loading && !blocked) {
         SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = false }
         Box(Modifier.fillMaxSize().padding(top = LocalBarInset.current))
         CouiLoadingDialog("正在加载个人主页…", pageBackdrop)
         return
     }
-    if (ov == null && vm.threads == null && vm.error != null) {
+    if (ov == null && vm.threads == null && vm.error != null && !blocked) {
         SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = false }
         Column(
             Modifier.fillMaxSize().padding(top = LocalBarInset.current + 90.dp).padding(horizontal = 24.dp),
@@ -13126,7 +13172,31 @@ private fun ProfileContent(
                 .fillMaxSize()
                 .then(if (blurBg) Modifier.capturePageBlur(listBlur) else Modifier)
         ) {
-        DiscoverPull(
+        if (blocked) {
+            Box(
+                Modifier.fillMaxSize().padding(top = listTop).padding(horizontal = 32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    Txt(
+                        "你已屏蔽该用户。其发布内容会先隐藏，解除屏蔽后才会展开。",
+                        size = 15.sp,
+                        color = colors.onSurfaceVariant,
+                        align = TextAlign.Center,
+                        lineHeight = 1.55f
+                    )
+                    CouiCapsuleButton(
+                        text = "解除屏蔽",
+                        onClick = onUnblock,
+                        primary = true,
+                        modifier = Modifier.widthIn(min = 144.dp).height(42.dp)
+                    )
+                }
+            }
+        } else DiscoverPull(
             refreshing = vm.refreshing,
             onRefresh = onRetry,
             atTop = {
@@ -13286,7 +13356,26 @@ private fun ProfileContent(
                 }
                 if (showFollow) {
                     Spacer(Modifier.width(10.dp))
-                    FollowToggleButton(followed, onToggleFollow)
+                    if (blocked) {
+                        val blockedLabelColor = if (CouiTheme.isDark) Color.White else Color.Black
+                        Box(
+                            Modifier
+                                .widthIn(min = 92.dp)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xFFFF8A80)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Txt(
+                                "已屏蔽",
+                                size = 14.sp,
+                                weight = FontWeight.Medium,
+                                color = blockedLabelColor
+                            )
+                        }
+                    } else {
+                        FollowToggleButton(followed, onToggleFollow)
+                    }
                 } else if (showPoints) {
                     Spacer(Modifier.width(10.dp))
                     // 与头像信息整行中线对齐的 COUI 次级按钮，进入积分二级页。
@@ -13298,7 +13387,9 @@ private fun ProfileContent(
                     )
                 }
             }
-            if (own) {
+            if (blocked) {
+                // 已屏蔽用户不展示分段选择器，内容区改为解除屏蔽提示。
+            } else if (own) {
                 val chipTabs = listOf(
                     0 to "收藏 ${watchShown.size}",
                     1 to "浏览记录 ${historyEntries.size}",
@@ -13332,7 +13423,7 @@ private fun ProfileContent(
         }
     }
     val album = vm.albumOpen
-    if (album != null) {
+    if (album != null && !blocked) {
         SideEffect { PreviewGallery.register(vm.albumPhotos) }
         CouiSheet(
             title = album.title.ifBlank { "相册" },
@@ -13374,7 +13465,7 @@ private fun ProfileContent(
         }
     }
     val tabKey = tabKeys.getOrNull(pager.currentPage)
-    val profileLoadingMessage = when {
+    val profileLoadingMessage = if (blocked) null else when {
         vm.albumOpen != null && vm.albumLoading -> "正在加载相册…"
         vm.albumOpen == null && tabKey == "threads" && vm.loading && vm.threads == null -> "正在加载主题…"
         vm.albumOpen == null && tabKey == "blogs" && vm.loading &&

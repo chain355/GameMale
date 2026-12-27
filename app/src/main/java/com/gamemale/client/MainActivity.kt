@@ -104,8 +104,8 @@ data class ThreadSwipeDeps(
     val nextUrl: String = "",
     val nextTitle: String = "",
     val onPreview: (Int) -> Unit = {},
-    val onPrev: () -> Unit = {},
-    val onNext: () -> Unit = {}
+    val onPrev: () -> Boolean = { false },
+    val onNext: () -> Boolean = { false }
 )
 
 /** 个人主页与屏蔽用户状态/回调聚合，避免给 AppUi 调用增加过多参数。 */
@@ -3047,13 +3047,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun switchSwipeThread(direction: Int) {
-        val top = routes.top as? AppRoute.Thread ?: return
+    private fun switchSwipeThread(direction: Int): Boolean {
+        val top = routes.top as? AppRoute.Thread ?: return false
         val tid = tidOf(canonicalThreadUrl(top.url)).orEmpty()
-        if (threadSwipeList.isEmpty() || tid != threadSwipeTid) return
+        if (threadSwipeList.isEmpty() || tid != threadSwipeTid) return false
         val idx = threadSwipeList.indexOfFirst { tidOf(canonicalThreadUrl(it.url)) == tid }
-        if (idx < 0) return
-        val target = threadSwipeList.getOrNull(idx + direction) ?: return
+        if (idx < 0) return false
+        val target = threadSwipeList.getOrNull(idx + direction) ?: return false
         Diag.log("nav", "swipe thread " + (if (direction > 0) "next" else "prev") + " -> " + target.url)
         // 横滑切帖留在同一页、沿用来源列表；返回时仍回到原列表，不会在返回栈里堆满帖子。
         // SwipeNext/SwipePrev 让导航层按手势方向做整页平移过渡。
@@ -3063,6 +3063,7 @@ class MainActivity : ComponentActivity() {
             replaceTop = true,
             swipeDirection = direction
         )
+        return true
     }
 
     /** 收藏/浏览记录也视作帖子列表：横滑切帖顺序与当前列表一致。 */
