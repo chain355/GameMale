@@ -3413,6 +3413,10 @@ class MainActivity : ComponentActivity() {
                     toast("登录已失效，请重新登录")
                     return@onSuccess
                 }
+                if (Messages.actionAlreadyDone(kind, html)) {
+                    completeNoticeAction(entry.key, kind, already = true)
+                    return@onSuccess
+                }
                 val parsed = Messages.parseActionForm(html, actionUrl)
                 val form = parsed?.let { f ->
                     if (f.hidden.any { it.first == "formhash" } || entry.formHash.isBlank()) f
@@ -3449,21 +3453,10 @@ class MainActivity : ComponentActivity() {
             val cur = messagesState.noticeAction ?: return@postForm
             if (cur.entryKey != action.entryKey || cur.kind != action.kind) return@postForm
             r.onSuccess { raw ->
-                if (Messages.actionSucceeded(action.kind, raw)) {
-                    messagesState = messagesState.copy(noticeAction = null)
-                    if (action.kind == "friend_add") {
-                        val approved = messagesState.approvedKeys + action.entryKey
-                        getSharedPreferences("gm", MODE_PRIVATE).edit()
-                            .putStringSet("approvedFriendRequests", HashSet(approved))
-                            .apply()
-                        messagesState = messagesState.copy(approvedKeys = approved)
-                    }
-                    markMessageRead(action.entryKey)
-                    toast(if (action.kind == "friend_add") "已批准好友申请" else "已回打招呼")
-                    val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
-                    val page = messagesState.leafPages[leaf.index] ?: 1
-                    loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
-                    checkNewMessages(force = true)
+                val already = Messages.actionAlreadyDone(action.kind, raw) ||
+                    Messages.actionAlreadyDone(action.kind, Messages.actionError(raw))
+                if (Messages.actionSucceeded(action.kind, raw) || already) {
+                    completeNoticeAction(action.entryKey, action.kind, already = already)
                 } else {
                     val msg = Messages.actionError(raw).ifBlank { "操作失败，请稍后重试" }
                     messagesState = messagesState.copy(
@@ -3479,6 +3472,30 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /** 结束好友批准/回打招呼流程并同步本地状态；already=true 表示站点提示此前已批准过。 */
+    private fun completeNoticeAction(entryKey: String, kind: String, already: Boolean) {
+        messagesState = messagesState.copy(noticeAction = null)
+        if (kind == "friend_add") {
+            val approved = messagesState.approvedKeys + entryKey
+            getSharedPreferences("gm", MODE_PRIVATE).edit()
+                .putStringSet("approvedFriendRequests", HashSet(approved))
+                .apply()
+            messagesState = messagesState.copy(approvedKeys = approved)
+        }
+        markMessageRead(entryKey)
+        toast(
+            when {
+                kind == "friend_add" && already -> "该好友申请已经批准过"
+                kind == "friend_add" -> "已批准好友申请"
+                else -> "已回打招呼"
+            }
+        )
+        val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
+        val page = messagesState.leafPages[leaf.index] ?: 1
+        loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
+        checkNewMessages(force = true)
     }
 
     private fun dismissNoticeAction() {

@@ -660,6 +660,16 @@ object Messages {
         return true
     }
 
+    /** 好友申请在网页端已经批准过时，站点会返回「已经批准/已是好友」等提示。 */
+    fun actionAlreadyDone(kind: String, raw: String): Boolean {
+        if (kind != "friend_add") return false
+        val html = Site.unwrapCdata(raw)
+        val plain = runCatching { Jsoup.parse(html).text() }.getOrDefault(html)
+        val text = plain + "\n" + html.replace(Regex("<[^>]+>"), " ")
+        if (text.contains("已是好友") || text.contains("已经是好友") || text.contains("已经是您的好友")) return true
+        return Regex("(已经|已)(批准|同意|添加|处理|通过)").containsMatchIn(text)
+    }
+
     fun parseDetail(html: String, uid: String, fallbackName: String): MessageDetailData {
         val doc = Jsoup.parse(html, SITE)
         val header = doc.selectFirst(".bm.bw0 .tbmu, .bm.bw0")?.text().orEmpty()
@@ -1224,7 +1234,11 @@ internal fun MessageThreadScreen(
     val error = state.detailError
     val displayName = detail?.name?.takeIf { it.isNotBlank() } ?: name.ifBlank { "对方" }
     val blurEnabled = LocalDialogBlurEnabled.current && floatingChromeAllowed()
-    val composerBlur = rememberPageBlur()
+    // 复用外层当前页的模糊录制源，避免在页面采样层里再嵌一层 capturePageBlur，
+    // 否则外层顶栏原生渐变模糊采不到正文。
+    val pageBlur = LocalDialogBlur.current
+    val localBlur = rememberPageBlur()
+    val composerBlur = pageBlur ?: localBlur
     val composerBackdrop = rememberCouiBackdrop(drawSource = {
         if (composerBlur.ready) drawLayer(composerBlur.layer)
     })
@@ -1241,7 +1255,10 @@ internal fun MessageThreadScreen(
         Box(
             Modifier
                 .fillMaxSize()
-                .then(if (blurEnabled) Modifier.capturePageBlur(composerBlur) else Modifier)
+                .then(
+                    if (pageBlur == null && blurEnabled) Modifier.capturePageBlur(localBlur)
+                    else Modifier
+                )
         ) {
             Box(Modifier.fillMaxSize().background(colors.background))
             when {

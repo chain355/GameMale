@@ -1490,6 +1490,9 @@ private fun boardBoundsKey(url: String): String? {
     return if (typeId != null) "board:" + fid + ":" + typeId else "board:" + fid
 }
 
+private fun messageThreadBoundsKey(uid: String): String? =
+    if (uid.isBlank()) null else "message-thread:" + uid
+
 private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     is AppRoute.Thread -> threadBoundsKey(page.url)
     is AppRoute.Blog -> blogBoundsKey(page.url)
@@ -1505,7 +1508,7 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     AppRoute.MyMedals -> "my-medals"
     is AppRoute.MedalDetail -> medalDetailBoundsKey(page.source, page.id)
     AppRoute.Messages -> "messages"
-    is AppRoute.MessageThread -> "message-thread:" + page.uid
+    is AppRoute.MessageThread -> messageThreadBoundsKey(page.uid)
     else -> null
 }
 
@@ -6108,7 +6111,7 @@ internal val LocalBarInset = compositionLocalOf { 0.dp }
 internal val LocalOverlayChrome = compositionLocalOf<androidx.compose.runtime.MutableState<Boolean>?> { null }
 
 /** 弹窗面板、输入区共用的当前页模糊源；页面切换时由根布局更新。 */
-private val LocalDialogBlur = compositionLocalOf<PageBlur?> { null }
+internal val LocalDialogBlur = compositionLocalOf<PageBlur?> { null }
 internal val LocalDialogBlurEnabled = compositionLocalOf { true }
 
 /**
@@ -13999,11 +14002,18 @@ private fun ProfileContent(
                             )
                         }
                     } else {
+                        var messageButtonBounds by remember(uid) {
+                            mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
+                        }
                         CouiButton(
                             modifier = Modifier
                                 .widthIn(min = 60.dp)
-                                .height(40.dp),
-                            onClick = { onOpenMessage(uid, name) },
+                                .height(40.dp)
+                                .onGloballyPositioned { messageButtonBounds = it.boundsInRoot() },
+                            onClick = {
+                                recordPageSpot(messageThreadBoundsKey(uid), messageButtonBounds)
+                                onOpenMessage(uid, name)
+                            },
                             backdrop = null,
                             dark = CouiTheme.isDark,
                             style = CouiButtonStyle.Secondary,

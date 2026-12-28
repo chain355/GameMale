@@ -158,4 +158,11 @@ class MessagesParseTest {
             "<div class=\"appl\"></div>" + "x".repeat(9000) + "</body></html>"
         assertTrue(Messages.looksLikeMessageList(valid))
     }
+    @Test fun detectsAlreadyApprovedFriendRequest() {
+        assertTrue(Messages.actionAlreadyDone("friend_add", "<root><![CDATA[<div>您已经批准过该好友申请</div>]]></root>"))
+        assertTrue(Messages.actionAlreadyDone("friend_add", "<html><body>对方已经是您的好友</body></html>"))
+        assertFalse(Messages.actionAlreadyDone("friend_add", "<root><![CDATA[<form><button>批准申请</button></form>]]></root>"))
+        assertFalse(Messages.actionAlreadyDone("poke_reply", "<div>已经批准</div>"))
+    }
+
 }
