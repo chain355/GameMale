@@ -3180,6 +3180,16 @@ class MainActivity : ComponentActivity() {
                     }
                     return@onSuccess
                 }
+                if (!Messages.looksLikeMessageList(html)) {
+                    Diag.log("messages", "load incomplete len=" + html.length + " url=" + url)
+                    if (messagesState.loadingUrl == url) {
+                        messagesState = messagesState.copy(
+                            loadingUrl = null,
+                            errors = messagesState.errors + (url to "消息加载失败，请检查网络后重试")
+                        )
+                    }
+                    return@onSuccess
+                }
                 bgParse({ Messages.parseList(html, url) to Messages.parseMeta(html) }) { parsed ->
                     parsed.onSuccess { (data, meta) ->
                         messagesState = messagesState.copy(

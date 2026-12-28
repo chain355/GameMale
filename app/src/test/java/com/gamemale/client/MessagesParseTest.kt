@@ -131,4 +131,13 @@ class MessagesParseTest {
         assertTrue(body.contains("uid=740299"))
         assertTrue(body.contains("friendsubmit=true"))
     }
+
+    @Test fun rejectsShortOrErrorMessagePageButAcceptsMessageShell() {
+        assertFalse(Messages.looksLikeMessageList("<html><body>ERR_CONNECTION_ABORTED</body></html>"))
+        val errorPage = "<html><body>" + "x".repeat(12000) + "</body></html>"
+        assertFalse(Messages.looksLikeMessageList(errorPage))
+        val valid = "<html><body><a href=\"home.php?mod=space&do=pm\">消息</a>" +
+            "<div class=\"appl\"></div>" + "x".repeat(9000) + "</body></html>"
+        assertTrue(Messages.looksLikeMessageList(valid))
+    }
 }

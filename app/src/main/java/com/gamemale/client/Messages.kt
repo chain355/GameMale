@@ -277,6 +277,17 @@ object Messages {
             html.contains("请先登录") || html.contains("立即登录")
     }
 
+    /** 校验拿到的确实是消息列表页，避免网络异常时把 WebView 错误页解析成「暂无消息」。 */
+    fun looksLikeMessageList(html: String): Boolean {
+        if (html.length < 8000) return false
+        if (html.contains("chrome-error://") || html.contains("webkit-error-page")) return false
+        val hasNav = html.contains("do=pm") || html.contains("do=notice") || html.contains("myprompt_menu")
+        val hasShell = html.contains("class=\"appl\"") || html.contains("class=\"tbn\"") ||
+            html.contains("id=\"pmform\"") || html.contains("id=\"pmlist_") ||
+            html.contains("notice=\"") || html.contains("class=\"emp\"")
+        return hasNav && hasShell
+    }
+
     fun parseList(html: String, url: String): MessageListData {
         val doc = Jsoup.parse(html, SITE)
         val isPm = url.contains("do=pm")
@@ -952,8 +963,8 @@ private fun MessageLeafPage(
                 CouiCapsuleButton("去登录", onLogin, primary = true, modifier = Modifier.height(40.dp))
             }
         }
-        error != null && data == null -> {
-            MessagePlaceholder(error ?: "消息加载失败") {
+        error != null && (data == null || data.entries.isEmpty()) -> {
+            MessagePlaceholder(error) {
                 Spacer(Modifier.height(12.dp))
                 CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
             }

@@ -14157,6 +14157,12 @@ private fun ProfileContent(
             }
         }
     }
+    val ownInfoPxNow = ownInfoPx.intValue.coerceAtLeast(0)
+    val ownCollapsePx = ownCollapse.floatValue.coerceIn(0f, ownInfoPxNow.toFloat())
+    val ownRemainInfoDp = with(density) { (ownInfoPxNow - ownCollapsePx).coerceAtLeast(0f).toDp() }
+    val ownChipsDp = with(density) { ownChipsPx.intValue.coerceAtLeast(0).toDp() }
+    val ownListTop = barInset + ownRemainInfoDp + ownChipsDp
+    val ownChipsStuck = ownInfoPxNow > 0 && ownCollapsePx >= ownInfoPxNow.toFloat() - 0.5f
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val maxH = maxHeight
         Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
@@ -14190,11 +14196,6 @@ private fun ProfileContent(
                     }
                 }
             } else if (own) {
-                val infoPx = ownInfoPx.intValue.coerceAtLeast(0)
-                val collapsePx = ownCollapse.floatValue.coerceIn(0f, infoPx.toFloat())
-                val remainInfoDp = with(density) { (infoPx - collapsePx).coerceAtLeast(0f).toDp() }
-                val chipsDp = with(density) { ownChipsPx.intValue.coerceAtLeast(0).toDp() }
-                val ownListTop = barInset + remainInfoDp + chipsDp
                 Box(Modifier.fillMaxSize().nestedScroll(collapseConn)) {
                     profilePager(ownListTop, ownListTop)
                 }
@@ -14205,7 +14206,7 @@ private fun ProfileContent(
                         .fillMaxWidth()
                         .padding(top = barInset)
                         .zIndex(1f)
-                        .offset { IntOffset(0, -collapsePx.roundToInt()) }
+                        .offset { IntOffset(0, -ownCollapsePx.roundToInt()) }
                         .pointerInput(Unit) {
                             detectVerticalDragGestures { change, dragAmount ->
                                 change.consume()
@@ -14218,31 +14219,33 @@ private fun ProfileContent(
                         headerInfo()
                     }
                 }
-                // 分段标签：信息收起后吸附在顶栏下方，并在滚动内容上方铺渐变模糊材质。
-                Box(
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .fillMaxWidth()
-                        .padding(top = barInset + remainInfoDp)
-                        .zIndex(2f)
-                ) {
-                    val stuck = infoPx > 0 && collapsePx >= infoPx.toFloat() - 0.5f
-                    if (stuck && blurBg) {
-                        TopAppBarSurface(
-                            modifier = Modifier.matchParentSize(),
-                            backdrop = listBackdrop,
-                            referenceBlurRadius = with(density) { 30f.toDp() },
-                            gradientSpeed = 3f,
-                            gradientColor = colors.background,
-                            dark = CouiTheme.isDark,
-                        ) { Box(Modifier.fillMaxSize()) }
-                    }
-                    Box(Modifier.fillMaxWidth().onSizeChanged { ownChipsPx.intValue = it.height }) {
-                        headerChips()
-                    }
-                }
             } else {
                 profilePager(listTop, listTop)
+            }
+        }
+        // 分段标签放在模糊采样层之外，避免 TopAppBarSurface 采样到包含自身的图层；
+        // 吸顶后仍复用同一个 listBackdrop 与同样参数的渐变模糊。
+        if (own && !blocked) {
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .padding(top = barInset + ownRemainInfoDp)
+                    .zIndex(2f)
+            ) {
+                if (ownChipsStuck && blurBg) {
+                    TopAppBarSurface(
+                        modifier = Modifier.matchParentSize(),
+                        backdrop = listBackdrop,
+                        referenceBlurRadius = with(density) { 30f.toDp() },
+                        gradientSpeed = 3f,
+                        gradientColor = colors.background,
+                        dark = CouiTheme.isDark,
+                    ) { Box(Modifier.fillMaxSize()) }
+                }
+                Box(Modifier.fillMaxWidth().onSizeChanged { ownChipsPx.intValue = it.height }) {
+                    headerChips()
+                }
             }
         }
         if (own) {
