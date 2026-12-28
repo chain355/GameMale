@@ -85,6 +85,7 @@ data class MessageDetailItem(
     val avatar: String,
     val date: String,
     val spans: List<MessageSpan>,
+    val senderUid: String = "",
 )
 
 data class MessageDetailData(
@@ -254,7 +255,9 @@ object Messages {
 
     private fun parseNoticeList(doc: org.jsoup.nodes.Document): List<MessageEntry> {
         val out = ArrayList<MessageEntry>()
-        val dls = doc.select("dl[id^=notice_]")
+        // 坛友互动页的 dl 带有插件生成的重复 id，解析器会保留前面的 pokeQuery_* / friendQuery_*，
+        // 但 notice 属性一直都在；仅匹配 id 会整页解析为空。
+        val dls = doc.select("dl[notice], dl[id^=notice_]")
         for (dl in dls) {
             val id = dl.attr("notice").ifBlank { dl.attr("id").removePrefix("notice_") }
             val body = dl.selectFirst("dd.ntc_body") ?: continue
@@ -306,9 +309,15 @@ object Messages {
             val id = dl.attr("id").removePrefix("pmlist_")
             val ptm = dl.selectFirst("dd.ptm") ?: continue
             // 自己的消息是 <span class="xi2 xw1">您</span>，对方的是指向其空间的 <a class="xw1">昵称</a>。
+            val own = ptm.selectFirst(".xi2.xw1") != null
+            val senderAnchor = ptm.selectFirst("a.xw1")
             val sender = ptm.selectFirst(".xi2.xw1")?.text()?.trim()?.takeIf { it.isNotBlank() }
-                ?: ptm.selectFirst("a.xw1")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                ?: senderAnchor?.text()?.trim()?.takeIf { it.isNotBlank() }
                 ?: "您"
+            val senderUid = if (own) "" else {
+                Regex("space-uid-(\\d+)").find(senderAnchor?.absUrl("href").orEmpty())
+                    ?.groupValues?.get(1).orEmpty()
+            }
             val avatar = dl.selectFirst("dd.m img")?.absUrl("src").orEmpty()
             val date = ptm.selectFirst(".xg1")?.text()?.trim().orEmpty()
             val clone = ptm.clone()
@@ -321,6 +330,7 @@ object Messages {
                     avatar = avatar,
                     date = date,
                     spans = spans,
+                    senderUid = senderUid,
                 )
             )
         }
@@ -543,7 +553,8 @@ internal fun MessagesScreen(
             backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
             dark = CouiTheme.isDark,
         )
-        DiscoverSubTabs(
+        // 系统/应用这类只有一个叶子列表的分类不显示细分 chiptab。
+        if (subs.size > 1) DiscoverSubTabs(
             tabs = subs.mapIndexed { index, label -> index to label },
             base = 0,
             selected = currentLeaf.sub.coerceIn(0, subs.lastIndex.coerceAtLeast(0)),
@@ -753,6 +764,7 @@ internal fun MessageThreadScreen(
     name: String,
     onRetry: () -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenProfile: (String, String) -> Unit,
     onLogin: () -> Unit,
     onSendMessage: (String) -> Unit,
 ) {
@@ -816,6 +828,7 @@ internal fun MessageThreadScreen(
                     ) {
                         items(detail.items, key = { it.key }) { item ->
                             var cardBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
+                            var avatarBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
                             val primaryKey = item.spans.firstNotNullOfOrNull { span ->
                                 messageLinkBoundsKey(span.url)
                             }
@@ -823,7 +836,17 @@ internal fun MessageThreadScreen(
                                 CardBox(boundsKey = primaryKey) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                                         Box(
-                                            Modifier.size(36.dp).clip(CircleShape).background(colors.container),
+                                            Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.container)
+                                                .onGloballyPositioned { avatarBounds = it.boundsInRoot() }
+                                                .then(
+                                                    if (item.senderUid.isNotBlank()) Modifier.clickable {
+                                                        recordProfileSpot(item.senderUid, avatarBounds)
+                                                        onOpenProfile(item.senderUid, item.sender)
+                                                    } else Modifier
+                                                ),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             if (item.avatar.isNotBlank()) {
@@ -884,6 +907,7 @@ internal fun MessageThreadScreen(
                 },
                 backdrop = if (blurEnabled) composerBackdrop else null,
                 stateKey = uid,
+                autoFocus = false,
                 enabled = detail != null && !state.detailSending,
             )
         }

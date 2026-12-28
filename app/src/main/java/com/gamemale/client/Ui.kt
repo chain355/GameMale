@@ -207,6 +207,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -1494,6 +1495,11 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
 /** 供消息正文里的链接登记跳转起点，点链接时也能沿用同一套展开转场。 */
 internal fun recordPageSpot(key: String?, bounds: androidx.compose.ui.geometry.Rect) {
     if (key != null && bounds.width > 1f && bounds.height > 1f) openSpots[key] = bounds
+}
+
+/** 私信头像等入口登记个人主页展开转场起点。 */
+internal fun recordProfileSpot(uid: String, bounds: androidx.compose.ui.geometry.Rect) {
+    if (uid.isNotBlank()) recordPageSpot(profileBoundsKey(uid), bounds)
 }
 
 internal fun messageLinkBoundsKey(raw: String): String? {
@@ -3444,6 +3450,7 @@ fun AppUi(
                                         name = thread.name,
                                         onRetry = { overlay.messages.onRetryDetail(thread.uid) },
                                         onOpenUrl = overlay.messages.onOpenUrl,
+                                        onOpenProfile = overlay.messages.onOpenProfile,
                                         onLogin = overlay.messages.onLogin,
                                         onSendMessage = overlay.messages.onSendMessage
                                     )
@@ -10156,7 +10163,8 @@ private fun CouiComposerBar(
     onSubmit: () -> Unit,
     backdrop: CouiBackdrop?,
     allowEmpty: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    autoFocus: Boolean = true
 ) {
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
@@ -10177,7 +10185,8 @@ private fun CouiComposerBar(
     }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) {
+    LaunchedEffect(autoFocus) {
+        if (!autoFocus) return@LaunchedEffect
         delay(80)
         runCatching { focus.requestFocus() }
         keyboard?.show()
@@ -10253,7 +10262,8 @@ internal fun CouiMessageField(
     backdrop: CouiBackdrop?,
     stateKey: Any? = Unit,
     allowEmpty: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    autoFocus: Boolean = true
 ) {
     // 官方输入栏会跟系统材质开关：关闭时改成不透明底，开启时底部渐变也会收到实色。
     // 搜索、回复、评分都用自己的采样胶囊，透明度不跟那个开关走。
@@ -10264,7 +10274,8 @@ internal fun CouiMessageField(
         onSubmit = { onSubmit(value) },
         backdrop = backdrop,
         allowEmpty = allowEmpty,
-        enabled = enabled
+        enabled = enabled,
+        autoFocus = autoFocus
     )
 }
 
@@ -13706,12 +13717,15 @@ private fun ProfileContent(
     val density = LocalDensity.current
     val barInset = LocalBarInset.current
     var headerH by remember { mutableStateOf(0.dp) }
-    var headerTopPx by remember { mutableStateOf(0) }
     val listTop = if (headerH > 0.dp) headerH else barInset
     val listBlur = rememberPageBlur()
     val listBackdrop = rememberCouiBackdrop(drawSource = {
         if (listBlur.ready) drawLayer(listBlur.layer)
     })
+    // 「我的」页顶部头像信息高度与折叠位移：头部和列表放在同一个平移容器里，
+    // 滚动时只改这一个位移值，避免之前用列表滚动偏移单独推头部造成的错位/大片空白。
+    val ownInfoPx = remember { mutableIntStateOf(0) }
+    val ownCollapse = remember { mutableFloatStateOf(0f) }
     val activeHeaderList = if (own) when (tabKeys.getOrNull(pager.currentPage)) {
         "watch" -> watchListState
         "history" -> historyListState
@@ -13848,38 +13862,9 @@ private fun ProfileContent(
             )
         }
     }
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
-        Box(
-            Modifier
-                .fillMaxSize()
-                .then(if (blurBg) Modifier.capturePageBlur(listBlur) else Modifier)
-        ) {
-        if (blocked) {
-            Box(
-                Modifier.fillMaxSize().padding(top = listTop).padding(horizontal = 32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(18.dp)
-                ) {
-                    Txt(
-                        "你已屏蔽该用户。其发布内容会先隐藏，解除屏蔽后才会展开。",
-                        size = 15.sp,
-                        color = colors.onSurfaceVariant,
-                        align = TextAlign.Center,
-                        lineHeight = 1.55f
-                    )
-                    CouiCapsuleButton(
-                        text = "解除屏蔽",
-                        onClick = onUnblock,
-                        primary = true,
-                        modifier = Modifier.widthIn(min = 144.dp).height(42.dp)
-                    )
-                }
-            }
-        } else DiscoverPull(
+    val profilePager: @Composable (Dp) -> Unit = { indicatorTop ->
+        val paneTop = if (own) 0.dp else listTop
+        DiscoverPull(
             refreshing = vm.refreshing,
             onRefresh = onRetry,
             atTop = {
@@ -13894,10 +13879,10 @@ private fun ProfileContent(
                     1 -> blogListState
                     else -> albumListState
                 }
-                !st.canScrollBackward
+                !st.canScrollBackward && (!own || ownCollapse.floatValue <= 0f)
             },
             modifier = Modifier.fillMaxSize(),
-            topInset = listTop,
+            topInset = indicatorTop,
         ) {
             HorizontalPager(
                 state = pager,
@@ -13923,7 +13908,7 @@ private fun ProfileContent(
                         markBounds = true,
                         backdrop = null,
                         blur = blurBg,
-                        topInset = listTop,
+                        topInset = paneTop,
                         bottomPad = bottomPad,
                         active = pager.currentPage == tab,
                         showCount = false,
@@ -13952,7 +13937,7 @@ private fun ProfileContent(
                         markBounds = true,
                         backdrop = null,
                         blur = blurBg,
-                        topInset = listTop,
+                        topInset = paneTop,
                         bottomPad = bottomPad,
                         active = pager.currentPage == tab,
                         showCount = false,
@@ -13969,7 +13954,7 @@ private fun ProfileContent(
                         onThumbNeeded = onThumbNeeded,
                         onImage = onImage,
                         readTids = readTids,
-                        topInset = listTop,
+                        topInset = paneTop,
                     )
                     "blogs" -> ProfileBlogsPane(
                         blogs = vm.blogs,
@@ -13978,7 +13963,7 @@ private fun ProfileContent(
                         bottomPad = bottomPad,
                         listState = blogListState,
                         onOpen = onOpenBlog,
-                        topInset = listTop,
+                        topInset = paneTop,
                     )
                     else -> ProfileAlbumsPane(
                         albums = vm.albums,
@@ -13987,57 +13972,115 @@ private fun ProfileContent(
                         bottomPad = bottomPad,
                         listState = albumListState,
                         onOpenAlbum = onOpenAlbum,
-                        topInset = listTop,
+                        topInset = paneTop,
                     )
                 }
             }
         }
+    }
+    val activeListNow = rememberUpdatedState(activeHeaderList)
+    val collapseConn = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val dy = available.y
+                if (dy == 0f) return Offset.Zero
+                val max = ownInfoPx.intValue.toFloat()
+                if (max <= 0f) return Offset.Zero
+                val list = activeListNow.value ?: return Offset.Zero
+                // 列表在中间位置时不抢它的滚动；只有在列表顶边才让头部先折叠/回弹。
+                if (list.canScrollBackward) return Offset.Zero
+                val cur = ownCollapse.floatValue
+                val next = (cur + dy).coerceIn(0f, max)
+                val consumed = next - cur
+                if (consumed == 0f) return Offset.Zero
+                ownCollapse.floatValue = next
+                return Offset(0f, consumed)
+            }
         }
-        if (own) {
-            Column(
-                Modifier.align(Alignment.TopStart).fillMaxWidth().zIndex(1f)
-            ) {
-                Spacer(Modifier.height(barInset))
-                Box(Modifier.fillMaxWidth().offset {
-                    // 在 placement 阶段直接读列表滚动偏移，跟 LazyColumn 同帧更新；
-                    // 放在 composition 里读会滞后一帧，快滑时头部和列表错位出现大片空白。
-                    val maxPx = headerTopPx
-                    val list = activeHeaderList
-                    val hide = if (list != null && maxPx > 0) {
-                        if (list.firstVisibleItemIndex > 0) maxPx
-                        else list.firstVisibleItemScrollOffset.coerceIn(0, maxPx)
-                    } else 0
-                    IntOffset(0, -hide)
-                }) {
-                    val innerHeader: @Composable () -> Unit = {
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val maxH = maxHeight
+        Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (blurBg) Modifier.capturePageBlur(listBlur) else Modifier)
+        ) {
+            if (blocked) {
+                Box(
+                    Modifier.fillMaxSize().padding(top = listTop).padding(horizontal = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        Txt(
+                            "你已屏蔽该用户。其发布内容会先隐藏，解除屏蔽后才会展开。",
+                            size = 15.sp,
+                            color = colors.onSurfaceVariant,
+                            align = TextAlign.Center,
+                            lineHeight = 1.55f
+                        )
+                        CouiCapsuleButton(
+                            text = "解除屏蔽",
+                            onClick = onUnblock,
+                            primary = true,
+                            modifier = Modifier.widthIn(min = 144.dp).height(42.dp)
+                        )
+                    }
+                }
+            } else if (own) {
+                val infoDp = with(density) { ownInfoPx.intValue.toDp() }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(maxH + infoDp)
+                        .offset { IntOffset(0, -ownCollapse.floatValue.roundToInt()) }
+                ) {
+                    Column(Modifier.fillMaxSize().nestedScroll(collapseConn)) {
                         Column(
-                            Modifier.fillMaxWidth().onSizeChanged { size ->
-                                headerH = barInset + with(density) { size.height.toDp() }
-                            }
-                        ) {
-                            Column(
-                                Modifier.fillMaxWidth().onSizeChanged { size ->
-                                    headerTopPx = size.height
+                            Modifier
+                                .fillMaxWidth()
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        ownCollapse.floatValue = (ownCollapse.floatValue - dragAmount)
+                                            .coerceIn(0f, ownInfoPx.intValue.toFloat())
+                                    }
                                 }
-                            ) {
-                                headerInfo()
-                            }
+                        ) {
+                            Spacer(Modifier.height(barInset))
+                            Column(
+                                Modifier.fillMaxWidth().onSizeChanged { ownInfoPx.intValue = it.height }
+                            ) { headerInfo() }
                             headerChips()
                         }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            profilePager(0.dp)
+                        }
                     }
-                    if (blurBg) {
-                        TopAppBarSurface(
-                            modifier = Modifier.fillMaxWidth(),
-                            backdrop = listBackdrop,
-                            referenceBlurRadius = with(density) { 30f.toDp() },
-                            gradientSpeed = 3f,
-                            gradientColor = colors.background,
-                            dark = CouiTheme.isDark,
-                            content = innerHeader,
-                        )
-                    } else {
-                        Box(Modifier.fillMaxWidth().background(colors.background)) { innerHeader() }
+                }
+            } else {
+                profilePager(listTop)
+            }
+        }
+        if (own) {
+            // 固定顶栏材质：给系统状态栏与大标题提供模糊/实底，滚动内容从下面穿过。
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().zIndex(1f)) {
+                if (blurBg) {
+                    TopAppBarSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        backdrop = listBackdrop,
+                        referenceBlurRadius = with(density) { 30f.toDp() },
+                        gradientSpeed = 3f,
+                        gradientColor = colors.background,
+                        dark = CouiTheme.isDark,
+                    ) {
+                        Box(Modifier.fillMaxWidth().height(barInset))
                     }
+                } else {
+                    Box(Modifier.fillMaxWidth().height(barInset).background(colors.background))
                 }
             }
         } else {
