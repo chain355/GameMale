@@ -1241,10 +1241,6 @@ internal fun MessageThreadScreen(
     val loading = state.detailLoadingUid == uid || (detail == null && state.detailError == null)
     val error = state.detailError
     val displayName = detail?.name?.takeIf { it.isNotBlank() } ?: name.ifBlank { "对方" }
-    val blurEnabled = LocalDialogBlurEnabled.current && floatingChromeAllowed()
-    // 直接复用外层页面已登记的整页采样源，不在正文里再挂采样源或嵌套录制层；
-    // 否则会和外层顶栏渐变模糊互相采样导致闪退。
-    val composerBackdrop = LocalPageBackdrop.current
     var draft by remember(uid) { mutableStateOf("") }
     var seenNonce by remember(uid) { mutableIntStateOf(state.detailSendNonce) }
     LaunchedEffect(state.detailSendNonce) {
@@ -1400,7 +1396,7 @@ internal fun MessageThreadScreen(
                     val text = input.trim()
                     if (!state.detailSending && text.isNotEmpty()) onSendMessage(text)
                 },
-                backdrop = if (blurEnabled) composerBackdrop else null,
+                backdrop = null,
                 stateKey = uid,
                 autoFocus = false,
                 enabled = detail != null && !state.detailSending,
