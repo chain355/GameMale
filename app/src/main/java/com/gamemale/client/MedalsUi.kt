@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
+import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.theme.CouiTheme
@@ -176,6 +177,8 @@ internal fun MedalShopView(
         if (fabBlur.ready) drawLayer(fabBlur.layer)
     })
     Box(Modifier.fillMaxSize().background(colors.background)) {
+        // 必须注册采样源节点，否则 FAB / 搜索输入栏的 backdrop 拿不到录制层，会退回不透明遮罩。
+        Box(Modifier.matchParentSize().couiBackdrop(fabBackdrop))
         Box(Modifier.fillMaxSize().then(if (blurEnabled) Modifier.capturePageBlur(fabBlur) else Modifier)) {
             LazyVerticalStaggeredGrid(
                 columns = StaggeredGridCells.Adaptive(150.dp),

@@ -54,6 +54,10 @@ sealed interface AppRoute : NavKey {
     @Serializable data object MyMedals : AppRoute
     /** 勋章详情：source 为 shop 或 mine，id 为 medal.id 或 owned.key。 */
     @Serializable data class MedalDetail(val source: String, val id: String) : AppRoute
+    /** 「我的」页进入的消息中心：私信与提醒。 */
+    @Serializable data object Messages : AppRoute
+    /** 私信会话详情页。 */
+    @Serializable data class MessageThread(val uid: String, val name: String = "") : AppRoute
 }
 
 /** 勋章详情页的过渡锚点键，和勋章卡片的位置标记保持一致。 */

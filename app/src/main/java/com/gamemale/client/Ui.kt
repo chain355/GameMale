@@ -1,5 +1,6 @@
 package com.gamemale.client
 
+import androidx.activity.compose.BackHandler
 import android.net.Uri
 import java.io.File
 
@@ -1485,6 +1486,8 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     AppRoute.MedalShop -> "medal-shop"
     AppRoute.MyMedals -> "my-medals"
     is AppRoute.MedalDetail -> medalDetailBoundsKey(page.source, page.id)
+    AppRoute.Messages -> "messages"
+    is AppRoute.MessageThread -> "message-thread:" + page.uid
     else -> null
 }
 
@@ -1520,6 +1523,8 @@ private fun appSceneTitle(
     AppRoute.MedalShop -> "勋章商城"
     AppRoute.MyMedals -> "我的勋章"
     is AppRoute.MedalDetail -> medalTitle?.takeIf { it.isNotBlank() } ?: "勋章详情"
+    AppRoute.Messages -> "消息"
+    is AppRoute.MessageThread -> page.name.ifBlank { "私信" }
     is AppRoute.Forum -> page.title.ifEmpty { "版块" }
     is AppRoute.Profile -> profileName?.takeIf { it.isNotBlank() } ?: page.name.ifEmpty { "个人主页" }
     is AppRoute.ProfileSearch -> "搜索：" + page.query
@@ -3060,7 +3065,9 @@ fun AppUi(
                                                 markBounds = rootPager.currentPage == 0,
                                                 allByReply = followAllByReply,
                                                 onSort = onFollowSort,
-                                                topSignal = overlay.followTopSignal
+                                                topSignal = overlay.followTopSignal,
+                                                blurBg = blurBg,
+                                                chromeActive = rootPager.currentPage == FOLLOW_TAB
                                             )
                                         }
                                         1 -> {
@@ -3116,6 +3123,7 @@ fun AppUi(
                                                     readTids = readTids,
                                                     isMyPage = true,
                                                     onOpenPoints = overlay.profile.onOpenPoints,
+                                                    onOpenMessages = overlay.profile.onOpenMessages,
                                                     showPoints = true,
                                                     watchEntries = watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts, it.tag) },
                                                     historyEntries = history,
@@ -3237,7 +3245,8 @@ fun AppUi(
                                         forum, forumPage, ui, onOpenThread, onLoad, currentUrl, onImage, forumListState,
                                         onRefresh, onThumbNeeded, blockedWords, watchWords, readTids,
                                         followedKeys, onToggleFollow, onFollowSort,
-                                        blockedUsers = overlay.profile.blockedUsers
+                                        blockedUsers = overlay.profile.blockedUsers,
+                                        onSearchInBoard = { q -> overlay.onBoardSearch(q, Site.boardFid(forum.url).orEmpty()) }
                                     )
                                 }
                                 }
@@ -3391,11 +3400,39 @@ fun AppUi(
                                         pageBackdrop = chromeBackdrop,
                                         chromeActive = true,
                                         onOpenPoints = overlay.profile.onOpenPoints,
+                                        onOpenMessages = overlay.profile.onOpenMessages,
                                         showPoints = profile.uid == currentAccountId,
                                         blocked = overlay.profile.blocked,
                                         onUnblock = {
                                             overlay.profile.onUnblockUser(profile.uid, profile.name)
                                         },
+                                    )
+                                }
+                            }
+                            entry<AppRoute.Messages> {
+                                ScenePage(AppRoute.Messages) {
+                                    MessagesScreen(
+                                        state = overlay.messages.state,
+                                        onSelectCategory = overlay.messages.onSelectCategory,
+                                        onSelectSub = overlay.messages.onSelectSub,
+                                        onRetry = overlay.messages.onRetry,
+                                        onPage = overlay.messages.onPage,
+                                        onOpenEntry = overlay.messages.onOpenEntry,
+                                        onMarkRead = overlay.messages.onMarkRead,
+                                        onOpenUrl = overlay.messages.onOpenUrl,
+                                        onLogin = overlay.messages.onLogin
+                                    )
+                                }
+                            }
+                            entry<AppRoute.MessageThread> { thread ->
+                                ScenePage(thread) {
+                                    MessageThreadScreen(
+                                        state = overlay.messages.state,
+                                        uid = thread.uid,
+                                        name = thread.name,
+                                        onRetry = { overlay.messages.onRetryDetail(thread.uid) },
+                                        onOpenUrl = overlay.messages.onOpenUrl,
+                                        onLogin = overlay.messages.onLogin
                                     )
                                 }
                             }
@@ -4598,7 +4635,7 @@ private fun menuIconFor(index: Int): ImageVector? = when (index) {
 private val LocalLargeTopBarScroll = staticCompositionLocalOf<com.itos.coui.topappbar.CouiTopAppBarScrollBehavior?> { null }
 
 @Composable
-private fun Modifier.largeTopBarNestedScroll(): Modifier {
+internal fun Modifier.largeTopBarNestedScroll(): Modifier {
     val behavior = LocalLargeTopBarScroll.current ?: return this
     return nestedScroll(behavior.nestedScrollConnection)
 }
@@ -6676,7 +6713,13 @@ private fun FollowHomePage(
     allByReply: Boolean = false,
     onSort: (Boolean) -> Unit = {},
     topSignal: Int = 0,
+    blurBg: Boolean = false,
+    chromeActive: Boolean = false,
 ) {
+    // 实际关注板块少于 4 个时复用发现页的顶栏渐变模糊；页面浮层需要告诉外层顶栏可以透明叠在正文上。
+    val overlayChrome = LocalOverlayChrome.current
+    val followBlur = follows.count { it.kind != FollowStore.KIND_ALL } < 4
+    SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = followBlur && blurBg }
     // 分段器自己的磨砂/轮廓光采样源：不用外层整页图层，避免与顶栏抢同一个 renderer。
     val segSource = rememberCouiBackdrop()
     // 关注项三个以内用分段器切换；再多就把切换放到顶栏的板块按钮里。
@@ -6908,45 +6951,91 @@ private fun ForumDetail(
     onFollowSort: (Boolean) -> Unit,
     backdrop: CouiBackdrop? = null,
     blockedUsers: List<BlockedUser> = emptyList(),
+    onSearchInBoard: (String) -> Unit = {},
 ) {
     val isSearch = forum.url.contains("search.php")
-    Column(Modifier.fillMaxSize()) {
-        if (!isSearch) {
-            BoardDetailHeader(
-                name = forum.title,
-                icon = forum.icon,
-                boardUrl = forum.url,
-                count = page?.threads?.size ?: 0,
-                cats = page?.cats ?: emptyList(),
-                followedKeys = followedKeys,
-                onToggleFollow = onToggleFollow,
-                onSort = onFollowSort,
-                byReply = forum.url.contains("filter=reply"),
-                backdrop = backdrop,
-                currentUrl = forum.url,
-                onOpenTag = { tagUrl -> onLoad(tagUrl, NavArrival.InPlace) },
+    val colors = CouiTheme.colorScheme
+    val fid = Site.boardFid(forum.url)
+    val blurEnabled = LocalDialogBlurEnabled.current && floatingChromeAllowed()
+    val fabBlur = rememberPageBlur()
+    val fabBackdrop = rememberCouiBackdrop(drawSource = {
+        if (fabBlur.ready) drawLayer(fabBlur.layer)
+    })
+    var searchOpen by remember { mutableStateOf(false) }
+    BackHandler(enabled = searchOpen) { searchOpen = false }
+    Box(Modifier.fillMaxSize().background(colors.background)) {
+        Box(Modifier.matchParentSize().couiBackdrop(fabBackdrop))
+        Box(Modifier.fillMaxSize().then(if (blurEnabled) Modifier.capturePageBlur(fabBlur) else Modifier)) {
+            Column(Modifier.fillMaxSize()) {
+                if (!isSearch) {
+                    BoardDetailHeader(
+                        name = forum.title,
+                        icon = forum.icon,
+                        boardUrl = forum.url,
+                        count = page?.threads?.size ?: 0,
+                        cats = page?.cats ?: emptyList(),
+                        followedKeys = followedKeys,
+                        onToggleFollow = onToggleFollow,
+                        onSort = onFollowSort,
+                        byReply = forum.url.contains("filter=reply"),
+                        backdrop = backdrop,
+                        currentUrl = forum.url,
+                        onOpenTag = { tagUrl -> onLoad(tagUrl, NavArrival.InPlace) },
+                    )
+                }
+                ForumView(
+                    page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
+                    ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
+                    blocked = blocked, watch = watch, readTids = readTids,
+                    blockedUsers = blockedUsers, applyUserBlock = !isSearch,
+                    // 非搜索页：ForumView 自带 12dp 顶部内边距，抵掉 4dp 后标签栏与排序按钮之间保留 8dp
+                    topInset = if (isSearch) LocalBarInset.current else (-4).dp,
+                    listHeader = if (isSearch) null else {
+                        {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 0.dp),
+                                horizontalArrangement = Arrangement.Start
+                            ) {
+                                ForumSortButton(forum.url.contains("filter=reply"), onFollowSort)
+                            }
+                        }
+                    }
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = !isSearch && fid != null && !searchOpen,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .padding(end = 16.dp, bottom = 16.dp),
+            enter = slideInVertically(tween(280)) { it } + fadeIn(tween(180)),
+            exit = slideOutVertically(tween(220)) { it } + fadeOut(tween(160))
+        ) {
+            CouiActionFab(
+                onClick = { searchOpen = true },
+                backdrop = if (blurEnabled) fabBackdrop else null,
+                contentDescription = "搜索本板块帖子"
+            ) {
+                IconImg(CouiIcons.Outlined.Search, 24.dp, Color.White)
+            }
+        }
+        if (searchOpen) {
+            SearchDialog(
+                history = emptyList(),
+                onDeleteHistory = {},
+                onCancel = { searchOpen = false },
+                onSearch = { q ->
+                    searchOpen = false
+                    onSearchInBoard(q)
+                },
+                backdrop = if (blurEnabled) fabBackdrop else null,
+                placeholder = "搜索本板块帖子",
+                recordResultSpot = false
             )
         }
-        ForumView(
-            page, ui.loading, onOpenThread, onLoad, currentUrl, onImage, listState,
-            ui.refreshing || ui.loading, onRefresh, onThumbNeeded,
-            blocked = blocked, watch = watch, readTids = readTids,
-            blockedUsers = blockedUsers, applyUserBlock = !isSearch,
-            // 非搜索页：ForumView 自带 12dp 顶部内边距，抵掉 4dp 后标签栏与排序按钮之间保留 8dp
-            topInset = if (isSearch) LocalBarInset.current else (-4).dp,
-            listHeader = if (isSearch) null else {
-                {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 0.dp),
-                        horizontalArrangement = Arrangement.Start
-                    ) {
-                        ForumSortButton(forum.url.contains("filter=reply"), onFollowSort)
-                    }
-                }
-            }
-        )
     }
 }
 
@@ -7452,7 +7541,7 @@ private fun discoverListState(
 
 /** 组内子页统一交给 COUI ChipTabRow 渲染。 */
 @Composable
-private fun DiscoverSubTabs(
+internal fun DiscoverSubTabs(
     tabs: List<Pair<Int, String>>,
     base: Int,
     selected: Int,
@@ -13384,6 +13473,29 @@ private fun SelectableLinkText(text: String, size: androidx.compose.ui.unit.Text
     )
 }
 
+/** 「我的」页三个功能入口卡片：等宽、图标在上文字在下。 */
+@Composable
+private fun ProfileFeatureCard(
+    modifier: Modifier = Modifier,
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    Column(
+        modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.container)
+            .clickable { onClick() }
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        IconImg(icon, 24.dp, colors.accent)
+        Spacer(Modifier.height(6.dp))
+        Txt(label, size = 13.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 1)
+    }
+}
+
 /** 个人主页：概览头部 + 主题/日志/相册分段选择器（内容可横划切换）+ 相册详情 Sheet。 */
 @Composable
 private fun ProfileContent(
@@ -13428,6 +13540,7 @@ private fun ProfileContent(
     pageBackdrop: CouiBackdrop? = null,
     chromeActive: Boolean = false,
     onOpenPoints: () -> Unit = {},
+    onOpenMessages: () -> Unit = {},
     showPoints: Boolean = false,
     blocked: Boolean = false,
     onUnblock: () -> Unit = {},
@@ -13526,12 +13639,156 @@ private fun ProfileContent(
         return
     }
     SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = blurBg }
+    val density = LocalDensity.current
+    val barInset = LocalBarInset.current
     var headerH by remember { mutableStateOf(0.dp) }
-    val listTop = if (headerH > 0.dp) headerH else LocalBarInset.current
+    var headerTopH by remember { mutableStateOf(0.dp) }
+    val listTop = if (headerH > 0.dp) headerH else barInset
     val listBlur = rememberPageBlur()
     val listBackdrop = rememberCouiBackdrop(drawSource = {
         if (listBlur.ready) drawLayer(listBlur.layer)
     })
+    val activeHeaderList = if (own) when (tabKeys.getOrNull(pager.currentPage)) {
+        "watch" -> watchListState
+        "history" -> historyListState
+        "threads" -> threadListState
+        "blogs" -> blogListState
+        else -> albumListState
+    } else null
+    val hidePx = if (own && activeHeaderList != null) {
+        val maxPx = with(density) { headerTopH.roundToPx() }
+        if (activeHeaderList.firstVisibleItemIndex > 0) maxPx
+        else activeHeaderList.firstVisibleItemScrollOffset.coerceIn(0, maxPx)
+    } else 0
+    val medalNav = LocalMedalNav.current
+    val headerInfo: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(62.dp).clip(CircleShape).background(colors.container),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (avatar.isNotBlank()) {
+                        NetImage(avatar, Modifier.fillMaxSize(), crop = true)
+                    } else {
+                        IconImg(CouiIcons.Filled.UserCircle, 34.dp, colors.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Txt(
+                        name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (displayLevel.isNotBlank()) {
+                        Txt(
+                            displayLevel, size = 12.sp, color = colors.accent,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Txt(
+                        "UID：" + uid, size = 12.sp, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    val bio = ov?.bio.orEmpty()
+                    if (bio.isNotBlank()) {
+                        Spacer(Modifier.height(1.dp))
+                        Txt(
+                            bio, size = 12.sp, color = colors.onSurfaceVariant,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (showFollow) {
+                    Spacer(Modifier.width(10.dp))
+                    if (blocked) {
+                        val blockedLabelColor = if (CouiTheme.isDark) Color.White else Color.Black
+                        Box(
+                            Modifier
+                                .widthIn(min = 92.dp)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xFFFF8A80)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Txt(
+                                "已屏蔽",
+                                size = 14.sp,
+                                weight = FontWeight.Medium,
+                                color = blockedLabelColor
+                            )
+                        }
+                    } else {
+                        FollowToggleButton(followed, onToggleFollow)
+                    }
+                }
+            }
+            if (showPoints && !blocked) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProfileFeatureCard(
+                        modifier = Modifier.weight(1f).markSpot("points"),
+                        icon = StarVector,
+                        label = "积分",
+                        onClick = onOpenPoints
+                    )
+                    ProfileFeatureCard(
+                        modifier = Modifier.weight(1f).markSpot("medal-shop"),
+                        icon = CouiIcons.Filled.Certificate,
+                        label = "勋章",
+                        onClick = medalNav.onOpenShop
+                    )
+                    ProfileFeatureCard(
+                        modifier = Modifier.weight(1f),
+                        icon = ReplyVector,
+                        label = "消息",
+                        onClick = onOpenMessages
+                    )
+                }
+            }
+        }
+    }
+    val headerChips: @Composable () -> Unit = {
+        if (blocked) {
+            // 已屏蔽用户不展示分段选择器，内容区改为解除屏蔽提示。
+        } else if (own) {
+            val chipTabs = listOf(
+                0 to "收藏 ${watchShown.size}",
+                1 to "浏览记录 ${historyEntries.size}",
+                2 to "主题 $threadCount",
+                3 to "日志 $blogCount",
+                4 to "照片 $albumCount",
+            )
+            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                DiscoverSubTabs(
+                    tabs = chipTabs,
+                    base = 0,
+                    selected = pager.currentPage,
+                    backdrop = segSource,
+                    onSelect = { tab ->
+                        scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 4)) }
+                    }
+                )
+            }
+        } else {
+            SegmentedControl(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                labels = listOf("主题 $threadCount", "日志 $blogCount", "相册 $albumCount"),
+                selectedIndex = pager.currentPage,
+                backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
+                onSelected = { tab ->
+                    scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 2)) }
+                },
+                dark = CouiTheme.isDark
+            )
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
         Box(
@@ -13677,124 +13934,50 @@ private fun ProfileContent(
             }
         }
         }
-        OverlayScrollHeader(
-            onHeight = { h -> if (h != headerH) headerH = h },
-            backdrop = if (blurBg) listBackdrop else null,
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+        if (own) {
+            Column(
+                Modifier.align(Alignment.TopStart).fillMaxWidth().zIndex(1f)
             ) {
-                Box(
-                    Modifier.size(62.dp).clip(CircleShape).background(colors.container),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (avatar.isNotBlank()) {
-                        NetImage(avatar, Modifier.fillMaxSize(), crop = true)
-                    } else {
-                        IconImg(CouiIcons.Filled.UserCircle, 34.dp, colors.onSurfaceVariant)
-                    }
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Txt(
-                        name, size = 18.sp, weight = FontWeight.Bold, color = colors.onSurface,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    if (displayLevel.isNotBlank()) {
-                        Txt(
-                            displayLevel, size = 12.sp, color = colors.accent,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.height(2.dp))
-                    Txt(
-                        "UID：" + uid, size = 12.sp, color = colors.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                    val bio = ov?.bio.orEmpty()
-                    if (bio.isNotBlank()) {
-                        Spacer(Modifier.height(1.dp))
-                        Txt(
-                            bio, size = 12.sp, color = colors.onSurfaceVariant,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (showPoints) {
-                    val medalNav = LocalMedalNav.current
-                    Spacer(Modifier.width(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CouiCapsuleButton(
-                            text = "积分",
-                            onClick = onOpenPoints,
-                            primary = false,
-                            modifier = Modifier.height(32.dp).markSpot("points")
-                        )
-                        CouiCapsuleButton(
-                            text = "勋章",
-                            onClick = medalNav.onOpenShop,
-                            primary = false,
-                            modifier = Modifier.height(32.dp).markSpot("medal-shop")
-                        )
-                    }
-                }
-                if (showFollow) {
-                    Spacer(Modifier.width(10.dp))
-                    if (blocked) {
-                        val blockedLabelColor = if (CouiTheme.isDark) Color.White else Color.Black
-                        Box(
-                            Modifier
-                                .widthIn(min = 92.dp)
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Color(0xFFFF8A80)),
-                            contentAlignment = Alignment.Center
+                Spacer(Modifier.height(barInset))
+                Box(Modifier.fillMaxWidth().offset { IntOffset(0, -hidePx) }) {
+                    val innerHeader: @Composable () -> Unit = {
+                        Column(
+                            Modifier.fillMaxWidth().onSizeChanged { size ->
+                                headerH = barInset + with(density) { size.height.toDp() }
+                            }
                         ) {
-                            Txt(
-                                "已屏蔽",
-                                size = 14.sp,
-                                weight = FontWeight.Medium,
-                                color = blockedLabelColor
-                            )
+                            Column(
+                                Modifier.fillMaxWidth().onSizeChanged { size ->
+                                    headerTopH = with(density) { size.height.toDp() }
+                                }
+                            ) {
+                                headerInfo()
+                            }
+                            headerChips()
                         }
+                    }
+                    if (blurBg) {
+                        TopAppBarSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            backdrop = listBackdrop,
+                            referenceBlurRadius = with(density) { 30f.toDp() },
+                            gradientSpeed = 3f,
+                            gradientColor = colors.background,
+                            dark = CouiTheme.isDark,
+                            content = innerHeader,
+                        )
                     } else {
-                        FollowToggleButton(followed, onToggleFollow)
+                        Box(Modifier.fillMaxWidth().background(colors.background)) { innerHeader() }
                     }
                 }
             }
-            if (blocked) {
-                // 已屏蔽用户不展示分段选择器，内容区改为解除屏蔽提示。
-            } else if (own) {
-                val chipTabs = listOf(
-                    0 to "收藏 ${watchShown.size}",
-                    1 to "浏览记录 ${historyEntries.size}",
-                    2 to "主题 $threadCount",
-                    3 to "日志 $blogCount",
-                    4 to "照片 $albumCount",
-                )
-                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                    DiscoverSubTabs(
-                        tabs = chipTabs,
-                        base = 0,
-                        selected = pager.currentPage,
-                        backdrop = segSource,
-                        onSelect = { tab ->
-                            scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 4)) }
-                        }
-                    )
-                }
-            } else {
-                SegmentedControl(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    labels = listOf("主题 $threadCount", "日志 $blogCount", "相册 $albumCount"),
-                    selectedIndex = pager.currentPage,
-                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
-                    onSelected = { tab ->
-                        scope.launch { pager.animateScrollToPage(tab.coerceIn(0, 2)) }
-                    },
-                    dark = CouiTheme.isDark
-                )
+        } else {
+            OverlayScrollHeader(
+                onHeight = { h -> if (h != headerH) headerH = h },
+                backdrop = if (blurBg) listBackdrop else null,
+            ) {
+                headerInfo()
+                headerChips()
             }
         }
     }

@@ -80,10 +80,13 @@ data class OverlayDeps(
     val profile: ProfileDeps = ProfileDeps(),
     val points: PointsDeps = PointsDeps(),
     val medals: MedalDeps = MedalDeps(),
+    val messages: MessageDeps = MessageDeps(),
     val scene: ScenePageDeps = ScenePageDeps(),
     val swipe: ThreadSwipeDeps = ThreadSwipeDeps(),
     /** 列表/帖子详情标签点击：传入目标版块或细分标签地址与标题。 */
-    val onOpenTag: (String, String) -> Unit = { _, _ -> }
+    val onOpenTag: (String, String) -> Unit = { _, _ -> },
+    /** 板块详情页搜索本板块帖子（关键词, fid）。 */
+    val onBoardSearch: (String, String) -> Unit = { _, _ -> }
 )
 
 /** 「我的积分」页状态与回调。 */
@@ -110,6 +113,21 @@ data class MedalDeps(
     val onBuy: (ShopMedal) -> Unit = {},
     val onSearchMuseum: (String) -> Unit = {},
     val onPickMuseumHit: (String, MuseumMedal) -> Unit = { _, _ -> }
+)
+
+/** 「消息」页与私信详情页状态和回调。 */
+data class MessageDeps(
+    val state: MessagesState = MessagesState(),
+    val onSelectCategory: (Int) -> Unit = {},
+    val onSelectSub: (Int) -> Unit = {},
+    val onRetry: () -> Unit = {},
+    val onPage: (Int) -> Unit = {},
+    val onOpenEntry: (MessageEntry) -> Unit = {},
+    val onMarkRead: (String) -> Unit = {},
+    val onOpenUrl: (String) -> Unit = {},
+    val onOpenThread: (String, String) -> Unit = { _, _ -> },
+    val onRetryDetail: (String) -> Unit = {},
+    val onLogin: () -> Unit = {},
 )
 
 /** 页面顶栏/菜单用到的回调，避免 AppUi 再把这些参数传进 SceneHost。 */
@@ -169,7 +187,8 @@ data class ProfileDeps(
     val onLocalSearch: (String, Boolean) -> Unit = { _, _ -> },
     val onOpenPoints: () -> Unit = {},
     val onOpenMedalShop: () -> Unit = {},
-    val onOpenMyMedals: () -> Unit = {}
+    val onOpenMyMedals: () -> Unit = {},
+    val onOpenMessages: () -> Unit = {}
 )
 
 /** 设置 - 关于里的手动检查更新状态与回调。 */
@@ -526,6 +545,9 @@ class MainActivity : ComponentActivity() {
     }
     /** 调整存储上限时的后台清理状态；为 true 时由原生 LoadingDialog 展示加载动画。 */
     private var pointsState by mutableStateOf(PointsState())
+    private var messagesState by mutableStateOf(MessagesState())
+    private var messagesReadLoaded = false
+    private val messageLoadCooldown = HashMap<String, Long>()
     private var pointsSummaryGen = 0
     private var pointsLogGen = 0
     private var medalState by mutableStateOf(MedalUiState())
@@ -1314,10 +1336,12 @@ class MainActivity : ComponentActivity() {
         onLocalSearch = { query, self -> openProfileSearch(query, self) },
         onOpenPoints = { openPoints() },
         onOpenMedalShop = { openMedalShop() },
-        onOpenMyMedals = { openMyMedals() }
+        onOpenMyMedals = { openMyMedals() },
+        onOpenMessages = { openMessages() }
     )
 
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
+        onBoardSearch = ::doBoardSearch,
         blockedWords = blockedWords,
         watchWords = watchWords,
         readTids = readTids,
@@ -1460,6 +1484,31 @@ class MainActivity : ComponentActivity() {
             onDump = { dumpHtml("debug") },
             onDeleteSearchHistory = { q -> removeSearchHistory(q) },
             threadOf = { threadFor(it) }
+        ),
+        messages = MessageDeps(
+            state = messagesState,
+            onSelectCategory = { category ->
+                messagesState = messagesState.copy(category = category, subIndex = 0, page = 1)
+                loadMessageList(Messages.url(category, 0, 1), fresh = false)
+            },
+            onSelectSub = { sub ->
+                messagesState = messagesState.copy(subIndex = sub, page = 1)
+                loadMessageList(Messages.url(messagesState.category, sub, 1), fresh = false)
+            },
+            onRetry = { loadMessageList(Messages.url(messagesState.category, messagesState.subIndex, messagesState.page), fresh = true) },
+            onPage = { page ->
+                messagesState = messagesState.copy(page = page.coerceAtLeast(1))
+                loadMessageList(Messages.url(messagesState.category, messagesState.subIndex, page.coerceAtLeast(1)), fresh = false)
+            },
+            onOpenEntry = { entry ->
+                if (entry.pmUid.isNotBlank()) openMessageThread(entry.pmUid, entry.title)
+                else if (entry.primaryUrl.isNotBlank()) openExternal(entry.primaryUrl)
+            },
+            onMarkRead = { key -> markMessageRead(key) },
+            onOpenUrl = { url -> openExternal(url) },
+            onOpenThread = { uid, name -> openMessageThread(uid, name) },
+            onRetryDetail = { uid -> loadMessageDetail(uid, fresh = true) },
+            onLogin = { openLogin() }
         ),
         swipe = currentSwipeDeps(),
         onOpenTag = { url, title -> openTagPage(url, title) }
@@ -2782,7 +2831,7 @@ class MainActivity : ComponentActivity() {
         fun report(ok: Boolean) { onDone?.invoke(ok) }
         when (val n = routes.top) {
             AppRoute.Settings, AppRoute.DataManage, AppRoute.Search, AppRoute.Attachments, AppRoute.Deep,
-            is AppRoute.ProfileSearch -> report(false)
+            AppRoute.Messages, is AppRoute.MessageThread, is AppRoute.ProfileSearch -> report(false)
             AppRoute.Points -> {
                 loadPointsAll(reset = false)
                 report(false)
@@ -3055,6 +3104,129 @@ class MainActivity : ComponentActivity() {
             .putString("searchHistory", list.joinToString("\n")).commit()
     }
 
+    /** 打开「我的」里的消息中心，并按当前筛选加载列表。 */
+    private fun openMessages() {
+        ensureMessagesReadLoaded()
+        if (routes.top !is AppRoute.Messages) routes.push(AppRoute.Messages)
+        loadMessageList(Messages.url(messagesState.category, messagesState.subIndex, messagesState.page), fresh = false)
+    }
+
+    private fun ensureMessagesReadLoaded() {
+        if (messagesReadLoaded) return
+        messagesReadLoaded = true
+        val stored = getSharedPreferences("gm", MODE_PRIVATE)
+            .getStringSet("readMessages", emptySet()).orEmpty().toSet()
+        if (stored.isNotEmpty()) messagesState = messagesState.copy(readKeys = stored)
+    }
+
+    private fun markMessageRead(key: String) {
+        ensureMessagesReadLoaded()
+        if (key.isBlank() || key in messagesState.readKeys) return
+        val next = messagesState.readKeys + key
+        messagesState = messagesState.copy(readKeys = next)
+        getSharedPreferences("gm", MODE_PRIVATE).edit()
+            .putStringSet("readMessages", HashSet(next))
+            .apply()
+    }
+
+    private fun loadMessageList(url: String, fresh: Boolean = false) {
+        if (!fresh && messagesState.pages.containsKey(url)) return
+        if (messagesState.loadingUrl == url) return
+        val now = System.currentTimeMillis()
+        if (!fresh && now - (messageLoadCooldown[url] ?: 0L) < 600L) return
+        messageLoadCooldown[url] = now
+        messagesState = messagesState.copy(
+            loadingUrl = url,
+            needLogin = false,
+            errors = messagesState.errors - url
+        )
+        Diag.log("messages", "load url=" + url)
+        fetchPage(url, fresh) { r ->
+            r.onSuccess { html ->
+                if (Messages.isLoginPage(html)) {
+                    if (messagesState.loadingUrl == url) {
+                        messagesState = messagesState.copy(loadingUrl = null, needLogin = true)
+                    }
+                    return@onSuccess
+                }
+                bgParse({ Messages.parseList(html, url) }) { parsed ->
+                    parsed.onSuccess { data ->
+                        messagesState = messagesState.copy(
+                            loadingUrl = if (messagesState.loadingUrl == url) null else messagesState.loadingUrl,
+                            pages = messagesState.pages + (url to data),
+                            errors = messagesState.errors - url
+                        )
+                    }.onFailure { e ->
+                        if (messagesState.loadingUrl == url) {
+                            messagesState = messagesState.copy(
+                                loadingUrl = null,
+                                errors = messagesState.errors + (url to ("消息加载失败：" + (e.message ?: "解析出错")))
+                            )
+                        }
+                    }
+                }
+            }.onFailure { e ->
+                if (messagesState.loadingUrl == url) {
+                    messagesState = messagesState.copy(
+                        loadingUrl = null,
+                        errors = messagesState.errors + (url to ("消息加载失败：" + (e.message ?: "网络错误")))
+                    )
+                }
+            }
+        }
+    }
+
+    private fun openMessageThread(uid: String, name: String) {
+        if (uid.isBlank()) return
+        ensureMessagesReadLoaded()
+        if (routes.top !is AppRoute.MessageThread || (routes.top as? AppRoute.MessageThread)?.uid != uid) {
+            routes.push(AppRoute.MessageThread(uid, name))
+        }
+        loadMessageDetail(uid, fresh = false)
+    }
+
+    private fun loadMessageDetail(uid: String, fresh: Boolean = false) {
+        if (uid.isBlank()) return
+        val cached = messagesState.detail?.takeIf { it.uid == uid }
+        if (!fresh && cached != null) return
+        messagesState = messagesState.copy(
+            detailLoadingUid = uid,
+            detailUid = uid,
+            detailError = null,
+            detail = if (cached != null) cached else null
+        )
+        Diag.log("messages", "detail uid=" + uid)
+        fetchPage(Messages.detailUrl(uid), fresh) { r ->
+            r.onSuccess { html ->
+                bgParse({ Messages.parseDetail(html, uid, "") }) { parsed ->
+                    parsed.onSuccess { detail ->
+                        if (messagesState.detailUid == uid) {
+                            messagesState = messagesState.copy(
+                                detail = detail,
+                                detailLoadingUid = if (messagesState.detailLoadingUid == uid) null else messagesState.detailLoadingUid,
+                                detailError = null
+                            )
+                        }
+                    }.onFailure { e ->
+                        if (messagesState.detailUid == uid) {
+                            messagesState = messagesState.copy(
+                                detailLoadingUid = null,
+                                detailError = "消息加载失败：" + (e.message ?: "解析出错")
+                            )
+                        }
+                    }
+                }
+            }.onFailure { e ->
+                if (messagesState.detailUid == uid) {
+                    messagesState = messagesState.copy(
+                        detailLoadingUid = null,
+                        detailError = "消息加载失败：" + (e.message ?: "网络错误")
+                    )
+                }
+            }
+        }
+    }
+
     /** 搜索：直接走站内搜索页，再用版块页解析（列表结构与版块页一致） */
     private fun doSearch(q: String) {
         if (q.isBlank()) return
@@ -3072,6 +3244,35 @@ class MainActivity : ComponentActivity() {
             routes.replaceTop(AppRoute.Forum(url, title))
         } else if (top is AppRoute.Search) {
             // 旧版本恢复出来的全屏搜索页：直接用结果页替换，不再叠一层。
+            routes.replaceTop(AppRoute.Forum(url, title))
+        } else {
+            routes.push(AppRoute.Forum(url, title))
+        }
+        threadPage = null
+        loadedForumUrl = url
+        load(url)
+    }
+
+    /** 在当前板块内搜索帖子：站点搜索页附加 srhfid 过滤板块。 */
+    private fun doBoardSearch(q: String, fid: String) {
+        val query = q.trim()
+        val safeFid = fid.filter { it.isDigit() }
+        if (query.isBlank()) return
+        if (safeFid.isBlank()) {
+            doSearch(query)
+            return
+        }
+        pushSearchHistory(query)
+        val url = SITE + "search.php?mod=forum&srchtxt=" + Uri.encode(query) +
+            "&searchsubmit=yes&srhfid=" + safeFid + "&mobile=no"
+        prefetchToken++
+        fetcher.dropPending()
+        Diag.log("search", "board fid=" + safeFid + " query=" + query)
+        val cached = forumCache[url] ?: SnapshotStore.get(url)
+        val title = "搜索：" + query
+        forumPage = cached?.copy(title = title)
+        val top = routes.top
+        if (top is AppRoute.Forum && top.url.contains("search.php")) {
             routes.replaceTop(AppRoute.Forum(url, title))
         } else {
             routes.push(AppRoute.Forum(url, title))
