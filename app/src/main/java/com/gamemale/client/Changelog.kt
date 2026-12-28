@@ -19,6 +19,15 @@ object Changelog {
     /** 新版本在上；旧版本只保留重要功能节点，不再逐条记录内部优化。 */
     val all: List<Release> = listOf(
         Release(
+            "7.18.2",
+            changes = listOf(
+                "关注页实际关注板块少于 4 个时，下拉刷新加载动画下移 32dp，避免与顶部分段选择器重叠"
+            ),
+            fixes = listOf(
+                "修复「我的」页滑动时顶部信息与列表折叠方向相反、出现反向移动动画的问题"
+            )
+        ),
+        Release(
             "7.18.1",
             changes = listOf(
                 "私信详情页点击对方头像可进入其个人主页，带页面过渡动画",

@@ -6872,6 +6872,7 @@ private fun FollowHomePage(
                         readTids = readTids,
                         markBounds = markBounds,
                         topInset = listTop,
+                        pullExtra = if (blurOn && hasSegmenter) 32.dp else 0.dp,
                         listHeader = {
                             Row(
                                 Modifier
@@ -8295,6 +8296,7 @@ private fun HomeBoardPage(
     readTids: Set<Long> = emptySet(),
     markBounds: Boolean = true,
     topInset: Dp = LocalBarInset.current,
+    pullExtra: Dp = 0.dp,
     listHeader: (@Composable () -> Unit)? = null
 ) {
     when {
@@ -8307,7 +8309,7 @@ private fun HomeBoardPage(
             refreshing || loading, onRefresh, onThumbNeeded,
             blocked = blocked, watch = watch, readTids = readTids,
             blockedUsers = blockedUsers,
-            markBounds = markBounds, topInset = topInset, listHeader = listHeader
+            markBounds = markBounds, topInset = topInset, pullExtra = pullExtra, listHeader = listHeader
         )
     }
 }
@@ -8398,6 +8400,7 @@ private fun ForumView(
     readTids: Set<Long> = emptySet(),
     markBounds: Boolean = true,
     topInset: Dp = LocalBarInset.current,
+    pullExtra: Dp = 0.dp,
     listHeader: (@Composable () -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
@@ -8613,6 +8616,7 @@ private fun ForumView(
             thresholdPx = thresholdPx,
             indicatorPx = indicatorPx,
             refreshing = refreshing || searchUpdating,
+            topInset = LocalBarInset.current + pullExtra,
             modifier = Modifier.align(Alignment.TopCenter)
         )
     }
@@ -13645,6 +13649,10 @@ private fun ProfileContent(
         if (own) listOf("watch", "history", "threads", "blogs", "albums")
         else listOf("threads", "blogs", "albums")
     }
+    // 「我的」页顶部头像信息高度与折叠位移：头部和列表放在同一个平移容器里，
+    // 滚动时只改这一个位移值，避免用列表滚动偏移单独推头部造成错位/反向动画。
+    val ownInfoPx = remember { mutableIntStateOf(0) }
+    val ownCollapse = remember { mutableFloatStateOf(0f) }
     val watchShown = remember(watchEntries, blockedWords) {
         if (own) watchEntries.filter { !ContentPrefs.hit(it.title, blockedWords) } else emptyList()
     }
@@ -13689,6 +13697,16 @@ private fun ProfileContent(
             if (st.firstVisibleItemIndex != 0 || st.firstVisibleItemScrollOffset != 0) {
                 st.animateScrollToItem(0)
             }
+            if (own && ownCollapse.floatValue > 0f) {
+                animate(
+                    initialValue = ownCollapse.floatValue,
+                    targetValue = 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ) { v, _ -> ownCollapse.floatValue = v }
+            }
         }
     }
     if (ov == null && vm.threads == null && vm.loading && !blocked) {
@@ -13722,10 +13740,6 @@ private fun ProfileContent(
     val listBackdrop = rememberCouiBackdrop(drawSource = {
         if (listBlur.ready) drawLayer(listBlur.layer)
     })
-    // 「我的」页顶部头像信息高度与折叠位移：头部和列表放在同一个平移容器里，
-    // 滚动时只改这一个位移值，避免之前用列表滚动偏移单独推头部造成的错位/大片空白。
-    val ownInfoPx = remember { mutableIntStateOf(0) }
-    val ownCollapse = remember { mutableFloatStateOf(0f) }
     val activeHeaderList = if (own) when (tabKeys.getOrNull(pager.currentPage)) {
         "watch" -> watchListState
         "history" -> historyListState
@@ -13990,7 +14004,8 @@ private fun ProfileContent(
                 // 列表在中间位置时不抢它的滚动；只有在列表顶边才让头部先折叠/回弹。
                 if (list.canScrollBackward) return Offset.Zero
                 val cur = ownCollapse.floatValue
-                val next = (cur + dy).coerceIn(0f, max)
+                // available.y：手指向下拖为正、向上拖为负；折叠量随向上滚动增大。
+                val next = (cur - dy).coerceIn(0f, max)
                 val consumed = next - cur
                 if (consumed == 0f) return Offset.Zero
                 ownCollapse.floatValue = next
