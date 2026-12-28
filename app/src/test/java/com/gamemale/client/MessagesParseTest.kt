@@ -49,4 +49,86 @@ class MessagesParseTest {
         assertEquals("北苍霜月", d.items[1].sender)
         assertEquals("621588", d.items[1].senderUid)
     }
+
+    @Test fun pendingFriendRequestIsUnreadAndExposesApproveUrl() {
+        val html = """
+            <html><body>
+            <dl class="cl" id="notice_5654605" notice="5654605">
+              <dd class="m avt mbn"><a href="https://www.gamemale.com/space-uid-740299.html"><img src="https://www.gamemale.com/uc_server/avatar.php?uid=740299&amp;size=small" /></a></dd>
+              <dt><span class="xg1 xw0">3 分钟前</span></dt>
+              <dd class="ntc_body"><a class="xi2" href="https://www.gamemale.com/space-uid-740299.html">orz12</a> 请求加您为好友，附言：板蓝根 <a class="xw1" href="home.php?mod=spacecp&amp;ac=friend&amp;op=add&amp;uid=740299&amp;from=notice">批准申请</a></dd>
+            </dl>
+            </body></html>
+        """.trimIndent()
+        val data = Messages.parseList(html, "https://www.gamemale.com/home.php?mod=space&do=notice&view=interactive&type=friend")
+        assertEquals(1, data.entries.size)
+        val e = data.entries[0]
+        assertTrue(e.unread)
+        assertTrue(e.approveUrl.contains("ac=friend"))
+        assertEquals("740299", e.senderUid)
+        assertFalse(e.spans.joinToString("") { it.text }.contains("批准申请"))
+    }
+
+    @Test fun parseMetaReadsParenthesesCountsAndTitle() {
+        val html = """
+            <html><head><title>【新消息】chain355-GameMale</title></head><body>
+            <div class="appl"><ul>
+              <li><a href="home.php?mod=space&amp;do=pm">消息(2)</a></li>
+              <li><a href="home.php?mod=space&amp;do=notice&amp;view=interactive">坛友互动</a></li>
+              <li><a href="home.php?mod=space&amp;do=notice&amp;view=mypost">我的帖子</a></li>
+            </ul></div>
+            <div class="tabs">
+              <a href="home.php?mod=space&amp;do=notice&amp;view=interactive&amp;type=poke">打招呼</a>
+              <a href="home.php?mod=space&amp;do=notice&amp;view=interactive&amp;type=friend">好友(1)</a>
+            </div></body></html>
+        """.trimIndent()
+        val meta = Messages.parseMeta(html)
+        assertTrue(meta.hasNewTitle)
+        assertTrue(meta.navFound)
+        assertEquals(2, meta.categoryCounts[Messages.CATEGORY_PM])
+        assertEquals(1, meta.categoryCounts[Messages.CATEGORY_INTERACTIVE])
+        assertEquals(1, meta.leafCounts[Messages.leafIndex(Messages.CATEGORY_INTERACTIVE, 1)])
+    }
+
+    @Test fun parsePokeReplyFormAndBuildBody() {
+        val html = """
+            <root><![CDATA[
+            <form method="post" action="home.php?mod=spacecp&amp;ac=poke&amp;op=send" id="pokeform">
+              <input type="hidden" name="formhash" value="abc123" />
+              <input type="hidden" name="pokeuids[]" value="698389" />
+              <input type="radio" name="pokeid" value="1" /><label>握个手</label>
+              <input type="radio" name="pokeid" value="2" checked /><label>拍拍肩膀</label>
+              <input type="text" name="note" value="" />
+              <button type="submit" name="pokesubmit" value="true">发送</button>
+            </form>
+            ]]></root>
+        """.trimIndent()
+        val form = Messages.parseActionForm(html, "https://www.gamemale.com/home.php?mod=spacecp&ac=poke&op=reply&uid=698389&from=notice")
+        assertTrue(form != null)
+        assertEquals("abc123", form!!.hidden.firstOrNull { it.first == "formhash" }?.second)
+        assertTrue(form.choices.any { it.label == "拍拍肩膀" && it.selected })
+        assertEquals("pokesubmit", form.submitName)
+        val body = Messages.buildActionBody(form, mapOf("pokeid" to "1"), mapOf("note" to "你好"))
+        assertTrue(body.contains("formhash=abc123"))
+        assertTrue(body.contains("pokeid=1"))
+        assertTrue(body.contains("note="))
+        assertTrue(body.contains("pokesubmit=true"))
+    }
+
+    @Test fun parseFriendApproveForm() {
+        val html = """
+            <form method="post" action="home.php?mod=spacecp&amp;ac=friend&amp;op=add&amp;uid=740299">
+              <input type="hidden" name="formhash" value="ff00" />
+              <input type="hidden" name="uid" value="740299" />
+              <input type="hidden" name="from" value="notice" />
+              <button type="submit" name="friendsubmit" value="true">批准申请</button>
+            </form>
+        """.trimIndent()
+        val form = Messages.parseActionForm(html, "https://www.gamemale.com/home.php?mod=spacecp&ac=friend&op=add&uid=740299&from=notice")
+        assertTrue(form != null)
+        val body = Messages.buildActionBody(form!!, emptyMap(), emptyMap())
+        assertTrue(body.contains("formhash=ff00"))
+        assertTrue(body.contains("uid=740299"))
+        assertTrue(body.contains("friendsubmit=true"))
+    }
 }

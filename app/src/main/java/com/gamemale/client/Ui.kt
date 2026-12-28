@@ -3143,6 +3143,7 @@ fun AppUi(
                                                     isMyPage = true,
                                                     onOpenPoints = overlay.profile.onOpenPoints,
                                                     onOpenMessages = overlay.profile.onOpenMessages,
+                                                    hasNewMessage = overlay.profile.messageHasNew,
                                                     showPoints = true,
                                                     watchEntries = watchLater.map { HistoryStore.Entry(it.tid, it.title, it.url, it.ts, it.tag) },
                                                     historyEntries = history,
@@ -3438,7 +3439,8 @@ fun AppUi(
                                         onOpenEntry = overlay.messages.onOpenEntry,
                                         onMarkRead = overlay.messages.onMarkRead,
                                         onOpenUrl = overlay.messages.onOpenUrl,
-                                        onLogin = overlay.messages.onLogin
+                                        onLogin = overlay.messages.onLogin,
+                                        onNoticeAction = overlay.messages.onNoticeAction
                                     )
                                 }
                             }
@@ -3796,6 +3798,15 @@ fun AppUi(
             LoginExpiredDialog(
                 onLogin = onLoginExpiredLogin,
                 onDismiss = onLoginExpiredDismiss
+            )
+        }
+
+        val noticeAction = overlay.messages.state.noticeAction
+        if (noticeAction != null) {
+            NoticeActionDialog(
+                action = noticeAction,
+                onConfirm = overlay.messages.onConfirmNoticeAction,
+                onDismiss = overlay.messages.onDismissNoticeAction
             )
         }
 
@@ -4563,6 +4574,120 @@ internal fun CouiConfirmDialog(
                     .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
             ) {
                 Txt(message, size = 14.sp, color = colors.onSurfaceVariant, lineHeight = 1.6f)
+            }
+        },
+    )
+}
+
+/** 「批准好友申请」/「回打招呼」弹窗：展示站点返回的选项和附言输入框。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NoticeActionDialog(
+    action: NoticeActionState,
+    onConfirm: (Map<String, String>, Map<String, String>) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
+    val windowBackdrop = rememberCouiWindowBackdrop()
+    val material = if (glassAllowed() && windowBackdrop != null) {
+        CouiDialogDefaults.material(dark)
+    } else null
+    val form = action.form
+    val groups = form?.choices?.groupBy { it.name }.orEmpty()
+    var selected by remember(action.entryKey, action.kind, form) {
+        mutableStateOf(
+            groups.mapValues { (_, list) ->
+                list.firstOrNull { it.selected }?.value ?: list.firstOrNull()?.value.orEmpty()
+            }
+        )
+    }
+    var texts by remember(action.entryKey, action.kind, form) {
+        mutableStateOf(form?.texts.orEmpty().associate { it.name to it.value })
+    }
+    val canConfirm = !action.loading && !action.sending && form != null
+    com.itos.coui.dialog.Dialog(
+        onDismissRequest = onDismiss,
+        title = action.title,
+        dark = dark,
+        backdrop = windowBackdrop,
+        material = material,
+        confirmAction = CouiDialogAction(
+            text = when {
+                action.sending -> "处理中…"
+                action.kind == "friend_add" -> "批准"
+                action.kind == "poke_reply" -> "发送"
+                else -> "确定"
+            },
+            onClick = { if (canConfirm) onConfirm(selected, texts) },
+            enabled = canConfirm,
+            style = CouiDialogActionStyle.Primary,
+            colors = CouiDialogDefaults.primaryActionColors(colors.accent)
+        ),
+        dismissAction = CouiDialogAction(text = "取消", onClick = onDismiss),
+        content = {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 12.dp)
+            ) {
+                when {
+                    action.loading -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            MiniSpinner()
+                            Spacer(Modifier.width(10.dp))
+                            Txt("正在获取操作表单…", size = 14.sp, color = colors.onSurfaceVariant)
+                        }
+                    }
+                    action.error != null -> {
+                        Txt(action.error, size = 14.sp, color = Color(0xFFDB382C), lineHeight = 1.6f)
+                    }
+                    form != null -> {
+                        val hint = if (action.kind == "friend_add") {
+                            "确定批准这条好友申请吗？"
+                        } else if (groups.isEmpty()) {
+                            "确定回打招呼吗？"
+                        } else ""
+                        if (hint.isNotBlank()) {
+                            Txt(hint, size = 14.sp, color = colors.onSurfaceVariant, lineHeight = 1.6f)
+                        }
+                        groups.forEach { (name, list) ->
+                            if (hint.isNotBlank()) Spacer(Modifier.height(12.dp))
+                            if (groups.size > 1 || list.size > 1) {
+                                Txt("选择动作", size = 12.sp, color = colors.onSurfaceVariant)
+                                Spacer(Modifier.height(8.dp))
+                                FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    list.forEach { choice ->
+                                        CouiCapsuleButton(
+                                            text = choice.label.ifBlank { choice.value },
+                                            onClick = { selected = selected + (name to choice.value) },
+                                            primary = selected[name] == choice.value,
+                                            modifier = Modifier.height(34.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        form.texts.filter { it.name != "formhash" }.forEach { field ->
+                            Spacer(Modifier.height(12.dp))
+                            UnderlinedTextField(
+                                modifier = Modifier.fillMaxWidth(),
+                                value = texts[field.name].orEmpty(),
+                                onValueChange = { texts = texts + (field.name to it) },
+                                autoFocus = false,
+                                clearable = false,
+                                placeholder = field.label.ifBlank { "内容" },
+                                minLines = if (field.multiline) 2 else 1,
+                                maxLines = 4,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
             }
         },
     )
@@ -13559,19 +13684,33 @@ private fun ProfileFeatureCard(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
+    showNewDot: Boolean = false,
 ) {
     val colors = CouiTheme.colorScheme
-    Column(
+    Box(
         modifier
             .clip(RoundedCornerShape(18.dp))
             .background(colors.container)
             .clickable { onClick() }
-            .padding(vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        IconImg(icon, 24.dp, colors.onSurface)
-        Spacer(Modifier.height(6.dp))
-        Txt(label, size = 13.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 1)
+        Column(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            IconImg(icon, 24.dp, colors.onSurface)
+            Spacer(Modifier.height(6.dp))
+            Txt(label, size = 13.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 1)
+        }
+        if (showNewDot) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 7.dp, end = 9.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(colors.accent)
+            )
+        }
     }
 }
 
@@ -13620,6 +13759,7 @@ private fun ProfileContent(
     chromeActive: Boolean = false,
     onOpenPoints: () -> Unit = {},
     onOpenMessages: () -> Unit = {},
+    hasNewMessage: Boolean = false,
     showPoints: Boolean = false,
     blocked: Boolean = false,
     onUnblock: () -> Unit = {},
@@ -13649,9 +13789,10 @@ private fun ProfileContent(
         if (own) listOf("watch", "history", "threads", "blogs", "albums")
         else listOf("threads", "blogs", "albums")
     }
-    // 「我的」页顶部头像信息高度与折叠位移：头部和列表放在同一个平移容器里，
-    // 滚动时只改这一个位移值，避免用列表滚动偏移单独推头部造成错位/反向动画。
+    // 「我的」页：头像信息随滚动上移收起，分段标签在信息收起后吸附在顶栏下方；
+    // 列表通过动态 topInset 让首项始终贴在头部下方，避免大片空白或错位。
     val ownInfoPx = remember { mutableIntStateOf(0) }
+    val ownChipsPx = remember { mutableIntStateOf(0) }
     val ownCollapse = remember { mutableFloatStateOf(0f) }
     val watchShown = remember(watchEntries, blockedWords) {
         if (own) watchEntries.filter { !ContentPrefs.hit(it.title, blockedWords) } else emptyList()
@@ -13835,7 +13976,8 @@ private fun ProfileContent(
                         modifier = Modifier.weight(1f).markSpot("messages"),
                         icon = ReplyVector,
                         label = "消息",
-                        onClick = onOpenMessages
+                        onClick = onOpenMessages,
+                        showNewDot = hasNewMessage
                     )
                 }
             }
@@ -13876,8 +14018,8 @@ private fun ProfileContent(
             )
         }
     }
-    val profilePager: @Composable (Dp) -> Unit = { indicatorTop ->
-        val paneTop = if (own) 0.dp else listTop
+    val profilePager: @Composable (Dp, Dp) -> Unit = { indicatorTop, ownPaneTop ->
+        val paneTop = if (own) ownPaneTop else listTop
         DiscoverPull(
             refreshing = vm.refreshing,
             onRefresh = onRetry,
@@ -14006,10 +14148,12 @@ private fun ProfileContent(
                 val cur = ownCollapse.floatValue
                 // available.y：手指向下拖为正、向上拖为负；折叠量随向上滚动增大。
                 val next = (cur - dy).coerceIn(0f, max)
-                val consumed = next - cur
-                if (consumed == 0f) return Offset.Zero
+                val collapseDelta = next - cur
+                if (collapseDelta == 0f) return Offset.Zero
                 ownCollapse.floatValue = next
-                return Offset(0f, consumed)
+                // onPreScroll 返回的是「消耗掉的滚动量」，符号必须与 available.y 一致：
+                // 手指上滑 dy<0，折叠量增加，应返回负值把这段滚动吃掉，列表才会停在顶部等头部先折叠。
+                return Offset(0f, -collapseDelta)
             }
         }
     }
@@ -14046,43 +14190,64 @@ private fun ProfileContent(
                     }
                 }
             } else if (own) {
-                val infoDp = with(density) { ownInfoPx.intValue.toDp() }
+                val infoPx = ownInfoPx.intValue.coerceAtLeast(0)
+                val collapsePx = ownCollapse.floatValue.coerceIn(0f, infoPx.toFloat())
+                val remainInfoDp = with(density) { (infoPx - collapsePx).coerceAtLeast(0f).toDp() }
+                val chipsDp = with(density) { ownChipsPx.intValue.coerceAtLeast(0).toDp() }
+                val ownListTop = barInset + remainInfoDp + chipsDp
+                Box(Modifier.fillMaxSize().nestedScroll(collapseConn)) {
+                    profilePager(ownListTop, ownListTop)
+                }
+                // 头像与三张功能卡：随折叠位移整体上移收进顶栏。
                 Box(
                     Modifier
+                        .align(Alignment.TopStart)
                         .fillMaxWidth()
-                        .height(maxH + infoDp)
-                        .offset { IntOffset(0, -ownCollapse.floatValue.roundToInt()) }
+                        .padding(top = barInset)
+                        .zIndex(1f)
+                        .offset { IntOffset(0, -collapsePx.roundToInt()) }
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures { change, dragAmount ->
+                                change.consume()
+                                ownCollapse.floatValue = (ownCollapse.floatValue - dragAmount)
+                                    .coerceIn(0f, ownInfoPx.intValue.toFloat())
+                            }
+                        }
                 ) {
-                    Column(Modifier.fillMaxSize().nestedScroll(collapseConn)) {
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .pointerInput(Unit) {
-                                    detectVerticalDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        ownCollapse.floatValue = (ownCollapse.floatValue - dragAmount)
-                                            .coerceIn(0f, ownInfoPx.intValue.toFloat())
-                                    }
-                                }
-                        ) {
-                            Spacer(Modifier.height(barInset))
-                            Column(
-                                Modifier.fillMaxWidth().onSizeChanged { ownInfoPx.intValue = it.height }
-                            ) { headerInfo() }
-                            headerChips()
-                        }
-                        Box(Modifier.fillMaxWidth().weight(1f)) {
-                            profilePager(0.dp)
-                        }
+                    Box(Modifier.fillMaxWidth().onSizeChanged { ownInfoPx.intValue = it.height }) {
+                        headerInfo()
+                    }
+                }
+                // 分段标签：信息收起后吸附在顶栏下方，并在滚动内容上方铺渐变模糊材质。
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(top = barInset + remainInfoDp)
+                        .zIndex(2f)
+                ) {
+                    val stuck = infoPx > 0 && collapsePx >= infoPx.toFloat() - 0.5f
+                    if (stuck && blurBg) {
+                        TopAppBarSurface(
+                            modifier = Modifier.matchParentSize(),
+                            backdrop = listBackdrop,
+                            referenceBlurRadius = with(density) { 30f.toDp() },
+                            gradientSpeed = 3f,
+                            gradientColor = colors.background,
+                            dark = CouiTheme.isDark,
+                        ) { Box(Modifier.fillMaxSize()) }
+                    }
+                    Box(Modifier.fillMaxWidth().onSizeChanged { ownChipsPx.intValue = it.height }) {
+                        headerChips()
                     }
                 }
             } else {
-                profilePager(listTop)
+                profilePager(listTop, listTop)
             }
         }
         if (own) {
             // 固定顶栏材质：给系统状态栏与大标题提供模糊/实底，滚动内容从下面穿过。
-            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().zIndex(1f)) {
+            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().zIndex(3f)) {
                 if (blurBg) {
                     TopAppBarSurface(
                         modifier = Modifier.fillMaxWidth(),

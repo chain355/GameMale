@@ -129,6 +129,9 @@ data class MessageDeps(
     val onRetryDetail: (String) -> Unit = {},
     val onLogin: () -> Unit = {},
     val onSendMessage: (String) -> Unit = {},
+    val onNoticeAction: (MessageEntry, String) -> Unit = { _, _ -> },
+    val onConfirmNoticeAction: (Map<String, String>, Map<String, String>) -> Unit = { _, _ -> },
+    val onDismissNoticeAction: () -> Unit = {},
 )
 
 /** 页面顶栏/菜单用到的回调，避免 AppUi 再把这些参数传进 SceneHost。 */
@@ -189,7 +192,8 @@ data class ProfileDeps(
     val onOpenPoints: () -> Unit = {},
     val onOpenMedalShop: () -> Unit = {},
     val onOpenMyMedals: () -> Unit = {},
-    val onOpenMessages: () -> Unit = {}
+    val onOpenMessages: () -> Unit = {},
+    val messageHasNew: Boolean = false
 )
 
 /** 设置 - 关于里的手动检查更新状态与回调。 */
@@ -548,6 +552,7 @@ class MainActivity : ComponentActivity() {
     private var pointsState by mutableStateOf(PointsState())
     private var messagesState by mutableStateOf(MessagesState())
     private var messagesReadLoaded = false
+    private var lastMessageCheckAt = 0L
     private val messageLoadCooldown = HashMap<String, Long>()
     private var pointsSummaryGen = 0
     private var pointsLogGen = 0
@@ -1338,7 +1343,8 @@ class MainActivity : ComponentActivity() {
         onOpenPoints = { openPoints() },
         onOpenMedalShop = { openMedalShop() },
         onOpenMyMedals = { openMyMedals() },
-        onOpenMessages = { openMessages() }
+        onOpenMessages = { openMessages() },
+        messageHasNew = messagesState.hasNewMessage || messagesState.unreadTotal > 0
     )
 
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
@@ -1501,7 +1507,10 @@ class MainActivity : ComponentActivity() {
             onOpenThread = { uid, name -> openMessageThread(uid, name) },
             onRetryDetail = { uid -> loadMessageDetail(uid, fresh = true) },
             onLogin = { openLogin() },
-            onSendMessage = { text -> sendPrivateMessage(text) }
+            onSendMessage = { text -> sendPrivateMessage(text) },
+            onNoticeAction = { entry, kind -> startNoticeAction(entry, kind) },
+            onConfirmNoticeAction = { choices, texts -> confirmNoticeAction(choices, texts) },
+            onDismissNoticeAction = { dismissNoticeAction() }
         ),
         swipe = currentSwipeDeps(),
         onOpenTag = { url, title -> openTagPage(url, title) }
@@ -1552,6 +1561,7 @@ class MainActivity : ComponentActivity() {
         // fetcher 没初始化过，这里绝不能再碰它，否则面板一显示就二次闪退。
         if (!::fetcher.isInitialized) return
         runDailyTasks()
+        checkNewMessages()
         fetcher.attach(browserHost)
         fetcher.keepRunning()
         pendingInstallApk?.let { file ->
@@ -2066,6 +2076,7 @@ class MainActivity : ComponentActivity() {
                 watchLater = WatchStore.load(this)
                 history = HistoryStore.load(this)
                 ensureMyProfile()
+                checkNewMessages()
             }
         }
     }
@@ -3169,13 +3180,14 @@ class MainActivity : ComponentActivity() {
                     }
                     return@onSuccess
                 }
-                bgParse({ Messages.parseList(html, url) }) { parsed ->
-                    parsed.onSuccess { data ->
+                bgParse({ Messages.parseList(html, url) to Messages.parseMeta(html) }) { parsed ->
+                    parsed.onSuccess { (data, meta) ->
                         messagesState = messagesState.copy(
                             loadingUrl = if (messagesState.loadingUrl == url) null else messagesState.loadingUrl,
                             pages = messagesState.pages + (url to data),
                             errors = messagesState.errors - url
                         )
+                        applyMessageMeta(meta, url, data)
                     }.onFailure { e ->
                         if (messagesState.loadingUrl == url) {
                             messagesState = messagesState.copy(
@@ -3194,6 +3206,154 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** 合并消息页解析出的未读括号数：缺席的分类按 0 处理，当前叶子再用本地未读条目兜底。 */
+    private fun applyMessageMeta(meta: MessageMeta, url: String, data: MessageListData) {
+        val leafIdx = Messages.leafIndexOfUrl(url)
+        val leafCat = Messages.leaves.getOrNull(leafIdx)?.category ?: -1
+        val nextLeaves = LinkedHashMap<Int, Int>()
+        if (meta.navFound) {
+            for ((idx, n) in messagesState.unreadLeaves) {
+                val cat = Messages.leaves.getOrNull(idx)?.category ?: continue
+                if ((meta.categoryCounts[cat] ?: 0) > 0) nextLeaves[idx] = n
+            }
+            for ((idx, n) in meta.leafCounts) if (n > 0) nextLeaves[idx] = maxOf(nextLeaves[idx] ?: 0, n)
+        } else {
+            nextLeaves.putAll(messagesState.unreadLeaves)
+        }
+        val localUnread = data.entries.count { it.unread && it.key !in messagesState.readKeys }
+        if (leafIdx >= 0) {
+            val count = maxOf(meta.leafCounts[leafIdx] ?: 0, localUnread)
+            if (count > 0) nextLeaves[leafIdx] = count else nextLeaves.remove(leafIdx)
+        }
+        val nextCats = LinkedHashMap<Int, Int>()
+        if (meta.navFound) {
+            for ((cat, n) in meta.categoryCounts) if (n > 0) nextCats[cat] = n
+        } else {
+            for ((cat, n) in messagesState.unreadCategories) {
+                if (cat != leafCat && n > 0) nextCats[cat] = n
+            }
+        }
+        for (cat in Messages.subEntries.indices) {
+            val sum = Messages.leaves.filter { it.category == cat }
+                .sumOf { nextLeaves[it.index] ?: 0 }
+            if (sum > 0) nextCats[cat] = maxOf(nextCats[cat] ?: 0, sum)
+        }
+        val anyUnread = nextCats.values.any { it > 0 } || nextLeaves.values.any { it > 0 }
+        messagesState = messagesState.copy(
+            unreadLeaves = nextLeaves,
+            unreadCategories = nextCats,
+            hasNewMessage = meta.hasNewTitle || anyUnread
+        )
+    }
+
+    /** 轻量探测站点首页标题是否闪烁/带「【新消息】」，用于「我的」页消息卡片红点。 */
+    private fun checkNewMessages(force: Boolean = false) {
+        if (!::fetcher.isInitialized || !loggedIn) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastMessageCheckAt < 15_000L) return
+        lastMessageCheckAt = now
+        fetchPage(SITE, fresh = true) { r ->
+            r.onSuccess { html ->
+                if (Messages.isLoginPage(html)) return@onSuccess
+                val meta = Messages.parseMeta(html)
+                val has = meta.hasNewTitle || meta.categoryCounts.values.any { it > 0 }
+                if (messagesState.hasNewMessage != has) {
+                    messagesState = messagesState.copy(hasNewMessage = has)
+                }
+                Diag.log("messages", "new-check has=" + has)
+            }
+        }
+    }
+
+    /** 「批准申请」/「回打招呼」：先 GET 站点弹窗页解析出原生表单。 */
+    private fun startNoticeAction(entry: MessageEntry, kind: String) {
+        val actionUrl = when (kind) {
+            "friend_add" -> entry.approveUrl
+            "poke_reply" -> entry.replyUrl
+            else -> ""
+        }
+        if (actionUrl.isBlank()) return
+        val title = if (kind == "friend_add") "批准好友申请" else "回打招呼"
+        messagesState = messagesState.copy(
+            noticeAction = NoticeActionState(kind = kind, entryKey = entry.key, title = title, loading = true)
+        )
+        val fetchUrl = actionUrl +
+            (if (actionUrl.contains("?")) "&" else "?") + "inajax=1"
+        Diag.log("messages", "action get kind=" + kind + " key=" + entry.key)
+        fetchPage(fetchUrl, fresh = true) { r ->
+            r.onSuccess { html ->
+                val cur = messagesState.noticeAction ?: return@onSuccess
+                if (cur.entryKey != entry.key || cur.kind != kind) return@onSuccess
+                if (Messages.isLoginPage(html)) {
+                    messagesState = messagesState.copy(noticeAction = null)
+                    toast("登录已失效，请重新登录")
+                    return@onSuccess
+                }
+                val parsed = Messages.parseActionForm(html, actionUrl)
+                val form = parsed?.let { f ->
+                    if (f.hidden.any { it.first == "formhash" } || entry.formHash.isBlank()) f
+                    else f.copy(hidden = f.hidden + ("formhash" to entry.formHash))
+                } ?: Messages.fallbackActionForm(actionUrl, kind, entry.formHash)
+                messagesState = messagesState.copy(
+                    noticeAction = NoticeActionState(
+                        kind = kind,
+                        entryKey = entry.key,
+                        title = title,
+                        loading = false,
+                        form = form,
+                    )
+                )
+            }.onFailure { e ->
+                val cur = messagesState.noticeAction ?: return@onFailure
+                if (cur.entryKey != entry.key || cur.kind != kind) return@onFailure
+                messagesState = messagesState.copy(
+                    noticeAction = cur.copy(loading = false, error = "获取操作表单失败：" + (e.message ?: "网络错误"))
+                )
+            }
+        }
+    }
+
+    /** 提交好友批准 / 回打招呼表单。 */
+    private fun confirmNoticeAction(choices: Map<String, String>, texts: Map<String, String>) {
+        val action = messagesState.noticeAction ?: return
+        val form = action.form ?: return
+        if (action.sending) return
+        val body = Messages.buildActionBody(form, choices, texts)
+        messagesState = messagesState.copy(noticeAction = action.copy(sending = true, error = null))
+        Diag.log("messages", "action submit kind=" + action.kind)
+        HttpFetch.postForm(form.action, body, SITE) { r ->
+            val cur = messagesState.noticeAction ?: return@postForm
+            if (cur.entryKey != action.entryKey || cur.kind != action.kind) return@postForm
+            r.onSuccess { raw ->
+                if (Messages.actionSucceeded(action.kind, raw)) {
+                    messagesState = messagesState.copy(noticeAction = null)
+                    markMessageRead(action.entryKey)
+                    toast(if (action.kind == "friend_add") "已批准好友申请" else "已回打招呼")
+                    val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
+                    val page = messagesState.leafPages[leaf.index] ?: 1
+                    loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
+                    checkNewMessages(force = true)
+                } else {
+                    val msg = Messages.actionError(raw).ifBlank { "操作失败，请稍后重试" }
+                    messagesState = messagesState.copy(
+                        noticeAction = cur.copy(sending = false, error = msg)
+                    )
+                }
+            }.onFailure { e ->
+                messagesState = messagesState.copy(
+                    noticeAction = cur.copy(
+                        sending = false,
+                        error = "操作失败：" + (e.message ?: "网络错误")
+                    )
+                )
+            }
+        }
+    }
+
+    private fun dismissNoticeAction() {
+        messagesState = messagesState.copy(noticeAction = null)
     }
 
     private fun openMessageThread(uid: String, name: String) {

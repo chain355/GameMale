@@ -68,9 +68,64 @@ data class MessageEntry(
     val unread: Boolean = false,
     val primaryUrl: String = "",
     val pmUid: String = "",
+    /** 提醒类消息里的「批准申请」入口（好友申请）。 */
+    val approveUrl: String = "",
+    /** 提醒类消息里的「回打招呼」入口。 */
+    val replyUrl: String = "",
+    /** 列表页里的全局 formhash，弹窗表单缺字段时兜底。 */
+    val formHash: String = "",
+    val senderUid: String = "",
 )
 
 data class MessageSpan(val text: String, val url: String = "")
+
+/** 好友批准 / 回打招呼弹窗表单里的一个单选项。 */
+data class ActionChoice(
+    val name: String,
+    val value: String,
+    val label: String = "",
+    val selected: Boolean = false,
+)
+
+/** 弹窗表单里的一个文本输入项。 */
+data class ActionText(
+    val name: String,
+    val label: String = "",
+    val value: String = "",
+    val multiline: Boolean = false,
+)
+
+/** 从站点 popup 页解析出来的操作表单（好友批准 / 回打招呼）。 */
+data class ActionForm(
+    val action: String,
+    val hidden: List<Pair<String, String>> = emptyList(),
+    val choices: List<ActionChoice> = emptyList(),
+    val texts: List<ActionText> = emptyList(),
+    val submitName: String = "",
+    val submitValue: String = "",
+)
+
+/** 消息提醒卡片上「批准申请」/「回打招呼」弹窗的当前状态。 */
+data class NoticeActionState(
+    val kind: String,
+    val entryKey: String,
+    val title: String,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val form: ActionForm? = null,
+    val sending: Boolean = false,
+)
+
+/** 消息页解析出的新消息/未读数信息。 */
+data class MessageMeta(
+    val hasNewTitle: Boolean = false,
+    /** leaf index -> 未读数 */
+    val leafCounts: Map<Int, Int> = emptyMap(),
+    /** category -> 未读数 */
+    val categoryCounts: Map<Int, Int> = emptyMap(),
+    /** 页面是否包含消息/提醒导航链接（可据此把缺席的括号数视为 0）。 */
+    val navFound: Boolean = false,
+)
 
 data class MessageListData(
     val entries: List<MessageEntry> = emptyList(),
@@ -114,7 +169,18 @@ data class MessagesState(
     val detailSending: Boolean = false,
     val detailSendNonce: Int = 0,
     val readKeys: Set<String> = emptySet(),
-)
+    /** 各叶子消息列表的未读数（解析自消息页标签后的括号数字 + 本地未读条目兜底）。 */
+    val unreadLeaves: Map<Int, Int> = emptyMap(),
+    /** 五个大分类的未读数。 */
+    val unreadCategories: Map<Int, Int> = emptyMap(),
+    /** 首页标题曾出现「【新消息】」/ 消息页解析出未读时为 true。 */
+    val hasNewMessage: Boolean = false,
+    /** 当前打开的好友批准/回打招呼弹窗。 */
+    val noticeAction: NoticeActionState? = null,
+) {
+    val unreadTotal: Int
+        get() = maxOf(unreadCategories.values.sum(), unreadLeaves.values.sum())
+}
 
 data class MessageLeaf(
     val index: Int,
@@ -257,23 +323,41 @@ object Messages {
         val out = ArrayList<MessageEntry>()
         // 坛友互动页的 dl 带有插件生成的重复 id，解析器会保留前面的 pokeQuery_* / friendQuery_*，
         // 但 notice 属性一直都在；仅匹配 id 会整页解析为空。
+        val docFormHash = doc.selectFirst("input[name=formhash]")?.attr("value").orEmpty()
         val dls = doc.select("dl[notice], dl[id^=notice_]")
         for (dl in dls) {
             val id = dl.attr("notice").ifBlank { dl.attr("id").removePrefix("notice_") }
             val body = dl.selectFirst("dd.ntc_body") ?: continue
-            val sender = body.selectFirst("a.xi2")?.text()?.trim().orEmpty()
+            val senderAnchor = body.selectFirst("a.xi2")
+            val sender = senderAnchor?.text()?.trim().orEmpty()
+            val senderUid = body.selectFirst("a[href*=space-uid]")
+                ?.absUrl("href")
+                ?.let { Regex("space-uid-(\\d+)").find(it)?.groupValues?.get(1) }
+                .orEmpty()
             val avatar = dl.selectFirst("dd.m.avt img")?.absUrl("src").orEmpty()
             val dateEl = dl.selectFirst("dt span.xg1")
             val date = (dateEl?.selectFirst("span[title]")?.text().orEmpty().ifBlank {
                 dateEl?.text().orEmpty()
             }).trim()
+            // 动作链接在正文本体里，克隆前先取出来；回打招呼 / 批准申请要在原生弹窗里复现。
+            val actionLinks = dl.select("a[href]").mapNotNull { a ->
+                val href = a.absUrl("href").ifBlank { a.attr("href") }
+                if (href.isBlank() || href.startsWith("javascript")) null else href
+            }
+            val approveUrl = actionLinks.firstOrNull {
+                it.contains("ac=friend") && it.contains("op=add")
+            }.orEmpty()
+            val replyUrl = actionLinks.firstOrNull {
+                it.contains("ac=poke") && it.contains("op=reply")
+            }.orEmpty()
             val clone = body.clone()
-            // 屏蔽/忽略/回打招呼/查看是动作按钮，不属于消息正文，也不应当成超链接展示。
+            // 屏蔽/忽略/回打招呼/批准申请是动作按钮，不属于消息正文，也不应当成超链接展示。
             clone.select("a.d, a.xw1, a.lit").remove()
             for (a in clone.select("a")) {
                 val href = a.absUrl("href")
                 if (href.contains("op=ignore") || href.contains("op=reply") ||
-                    href.contains("ac=common&op=ignore") || href.isBlank() || href.startsWith("javascript")
+                    href.contains("ac=friend") || href.contains("ac=common&op=ignore") ||
+                    href.isBlank() || href.startsWith("javascript")
                 ) a.remove()
             }
             val spans = collectSpans(clone, skipClass = "xi2").ifEmpty {
@@ -281,9 +365,11 @@ object Messages {
             }
             val primary = spans.firstOrNull { it.url.isNotBlank() }?.url.orEmpty()
             val title = sender.ifBlank { "系统提醒" }
+            // 好友申请页的 dl 没有 new/unread class（Discuz 好友申请是 pending 记录，只有接受/忽略后消失），
+            // 之前一律按已读展示；带「批准申请」的待处理申请视为未读。
             val unread = dl.classNames().any {
                 it.equals("new", true) || it.equals("unread", true)
-            } || dl.selectFirst(".new") != null
+            } || dl.selectFirst(".new") != null || approveUrl.isNotBlank()
             out.add(
                 MessageEntry(
                     key = "notice:$id",
@@ -293,10 +379,244 @@ object Messages {
                     date = date,
                     unread = unread,
                     primaryUrl = primary,
+                    approveUrl = approveUrl,
+                    replyUrl = replyUrl,
+                    formHash = docFormHash,
+                    senderUid = senderUid,
                 )
             )
         }
         return out
+    }
+
+    private fun queryMap(url: String): Map<String, String> {
+        val q = url.substringAfter('?', "").substringBefore('#')
+        if (q.isBlank()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (part in q.split('&')) {
+            val i = part.indexOf('=')
+            if (i <= 0) continue
+            val k = runCatching { java.net.URLDecoder.decode(part.substring(0, i), "UTF-8") }.getOrDefault(part.substring(0, i))
+            val v = runCatching { java.net.URLDecoder.decode(part.substring(i + 1), "UTF-8") }.getOrDefault(part.substring(i + 1))
+            out[k] = v
+        }
+        return out
+    }
+
+    /** 把消息页里的链接匹配到具体叶子（do/filter/view/type 全匹配）。 */
+    fun leafIndexOfUrl(url: String): Int {
+        val q = queryMap(url)
+        if (q["do"].isNullOrBlank()) return -1
+        return leaves.indexOfFirst { leaf ->
+            val lq = queryMap(leaf.baseUrl)
+            lq.isNotEmpty() && lq.all { (k, v) -> q[k] == v }
+        }
+    }
+
+    /** 把消息页里的链接匹配到五个大分类之一。 */
+    fun categoryOfUrl(url: String): Int {
+        val q = queryMap(url)
+        return when {
+            q["do"] == "pm" -> CATEGORY_PM
+            q["do"] == "notice" && q["view"] == "interactive" -> CATEGORY_INTERACTIVE
+            q["do"] == "notice" && q["view"] == "mypost" -> CATEGORY_POST
+            q["do"] == "notice" && q["view"] == "system" -> CATEGORY_SYSTEM
+            q["do"] == "notice" && q["view"] == "app" -> CATEGORY_APP
+            else -> -1
+        }
+    }
+
+    /** 首页/任意页面标题上是否出现站点给的「【新消息】」标记。 */
+    fun titleHasNewMessage(html: String): Boolean {
+        val title = Regex("<title[^>]*>(.*?)</title>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+            .find(html)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "").orEmpty()
+        return title.contains("新消息") || title.contains("【新消息】")
+    }
+
+    /**
+     * 解析消息页里的未读数：
+     * 1) 页面标签链接文案尾部的 (N)（如 消息(2)、好友(1)）；
+     * 2) Discuz 头部的 prompt_news_N / notice_* 元素；
+     * 3) 标题里的【新消息】。
+     */
+    fun parseMeta(html: String): MessageMeta {
+        val doc = runCatching { Jsoup.parse(html, SITE) }.getOrNull() ?: return MessageMeta()
+        val hasNew = titleHasNewMessage(html)
+        val leafCounts = LinkedHashMap<Int, Int>()
+        val catCounts = LinkedHashMap<Int, Int>()
+        var navFound = false
+        val trailing = Regex("^(.*?)\\s*[（(]\\s*(\\d+)\\s*[)）]\\s*$")
+        for (a in doc.select("a[href]")) {
+            val href = a.absUrl("href").ifBlank { a.attr("href") }
+            val q = queryMap(href)
+            val isMsgLink = q["do"] == "pm" ||
+                (q["do"] == "notice" && q["view"] in listOf("interactive", "mypost", "system", "app"))
+            if (!isMsgLink) continue
+            navFound = true
+            val txt = a.text().replace('\u00A0', ' ').replace(Regex("\\s+"), " ").trim()
+            val count = trailing.matchEntire(txt)?.groupValues?.get(2)?.toIntOrNull() ?: 0
+            val leaf = leafIndexOfUrl(href)
+            if (leaf >= 0) {
+                if (count > 0) leafCounts[leaf] = maxOf(leafCounts[leaf] ?: 0, count)
+                else if (leaf !in leafCounts) leafCounts[leaf] = 0
+            } else {
+                val cat = categoryOfUrl(href)
+                if (cat >= 0) {
+                    if (count > 0) catCounts[cat] = maxOf(catCounts[cat] ?: 0, count)
+                    else if (cat !in catCounts) catCounts[cat] = 0
+                }
+            }
+        }
+        // 头部提醒小图标：class 里的数字或元素文字里的数字。
+        for (em in doc.select("em[class*=notice_], em[class*=prompt_]")) {
+            val cls = em.className()
+            val n = em.text().trim().toIntOrNull()
+                ?: Regex("prompt_news_(\\d+)").find(cls)?.groupValues?.get(1)?.toIntOrNull()
+                ?: continue
+            if (n <= 0) continue
+            val cat = when {
+                cls.contains("news") || cls.contains("notice_pm") -> CATEGORY_PM
+                cls.contains("mypost") -> CATEGORY_POST
+                cls.contains("interactive") -> CATEGORY_INTERACTIVE
+                cls.contains("system") -> CATEGORY_SYSTEM
+                cls.contains("app") -> CATEGORY_APP
+                else -> -1
+            }
+            if (cat >= 0) catCounts[cat] = maxOf(catCounts[cat] ?: 0, n)
+        }
+        // 用叶子未读数补齐分类总数（页面只给了细分类括号时）。
+        for (cat in subEntries.indices) {
+            val sum = leafCounts.filter { (idx, n) -> n > 0 && leaves.getOrNull(idx)?.category == cat }.values.sum()
+            if (sum > 0) catCounts[cat] = maxOf(catCounts[cat] ?: 0, sum)
+        }
+        return MessageMeta(hasNew, leafCounts.filterValues { it > 0 }, catCounts.filterValues { it > 0 }, navFound)
+    }
+
+    /** 站点 popup GET 页（好友批准 / 回打招呼）里解析出可提交表单。 */
+    fun parseActionForm(rawHtml: String, baseUrl: String): ActionForm? {
+        val html = Site.unwrapCdata(rawHtml)
+        val doc = runCatching { Jsoup.parse(html, baseUrl) }.getOrNull() ?: return null
+        val candidates = doc.select("form").filter { f ->
+            val action = f.attr("action")
+            f.id() != "scbar_form" && !action.contains("search.php") &&
+                (action.contains("spacecp") || f.selectFirst("input[name=formhash]") != null)
+        }
+        val form = candidates.firstOrNull { it.attr("method").equals("post", true) }
+            ?: candidates.firstOrNull() ?: return null
+        val action = form.absUrl("action").ifBlank { baseUrl }
+        if (action.isBlank()) return null
+        val hidden = ArrayList<Pair<String, String>>()
+        val choices = ArrayList<ActionChoice>()
+        val texts = ArrayList<ActionText>()
+        val radioGroups = LinkedHashMap<String, MutableList<ActionChoice>>()
+        for (el in form.select("input[name]")) {
+            val type = el.attr("type").lowercase()
+            val name = el.attr("name")
+            when (type) {
+                "radio" -> {
+                    val forLabel = el.id().takeIf { it.isNotBlank() }?.let { id ->
+                        form.selectFirst("label[for=$id]")
+                    }
+                    val siblingLabel = el.nextElementSibling()?.takeIf { it.tagName().equals("label", true) }
+                    val labelEl = el.parents().firstOrNull { it.tagName().equals("label", true) }
+                        ?: forLabel ?: siblingLabel
+                        ?: el.parents().firstOrNull { it.hasClass("col-xs-6") || it.tagName() == "li" }
+                    var label = labelEl?.text()?.replace('\u00A0', ' ')?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                    if (label.isBlank()) label = el.parent()?.text()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+                    radioGroups.getOrPut(name) { ArrayList() }.add(
+                        ActionChoice(name, el.attr("value"), label.take(40), el.hasAttr("checked"))
+                    )
+                }
+                "checkbox" -> if (el.hasAttr("checked")) hidden.add(name to el.attr("value"))
+                "hidden" -> hidden.add(name to el.attr("value"))
+                "text", "search", "tel", "email", "url", "number", "password" -> {
+                    val tr = el.parents().firstOrNull { it.tagName() == "tr" }
+                    val label = tr?.selectFirst("th")?.text()?.trim().orEmpty()
+                        .ifBlank { el.attr("placeholder") }
+                        .ifBlank { "内容" }
+                    texts.add(ActionText(name, label, el.attr("value"), false))
+                }
+                else -> {}
+            }
+        }
+        for ((_, list) in radioGroups) choices.addAll(list)
+        for (ta in form.select("textarea[name]")) {
+            val tr = ta.parents().firstOrNull { it.tagName() == "tr" }
+            val label = tr?.selectFirst("th")?.text()?.trim().orEmpty().ifBlank { "内容" }
+            texts.add(ActionText(ta.attr("name"), label, ta.text(), true))
+        }
+        for (sel in form.select("select[name]")) {
+            val name = sel.attr("name")
+            val opts = sel.select("option")
+            for (opt in opts) {
+                choices.add(ActionChoice(name, opt.attr("value"), opt.text().trim(), opt.hasAttr("selected")))
+            }
+        }
+        val btn = form.selectFirst("button[type=submit], button:not([type]), input[type=submit]")
+        val submitName = btn?.attr("name").orEmpty()
+        val submitValue = when {
+            btn == null -> ""
+            btn.tagName().equals("input", true) -> btn.attr("value").ifBlank { "提交" }
+            else -> btn.attr("value").ifBlank { "1" }
+        }
+        return ActionForm(action, hidden, choices, texts, submitName, submitValue)
+    }
+
+    /** popup 页拿不到 form 时的兜底：直接向原动作 URL 提交 formhash + 默认提交键。 */
+    fun fallbackActionForm(actionUrl: String, kind: String, formHash: String): ActionForm {
+        val submit = if (kind == "friend_add") "friendsubmit" else "pokesubmit"
+        return ActionForm(
+            action = actionUrl,
+            hidden = if (formHash.isBlank()) emptyList() else listOf("formhash" to formHash),
+            submitName = submit,
+            submitValue = "true",
+        )
+    }
+
+    fun buildActionBody(
+        form: ActionForm,
+        choices: Map<String, String>,
+        texts: Map<String, String>,
+    ): String {
+        val overridden = form.choices.map { it.name }.toSet() + form.texts.map { it.name }.toSet()
+        val pairs = ArrayList<Pair<String, String>>()
+        for ((k, v) in form.hidden) if (k.isNotBlank() && k !in overridden) pairs.add(k to v)
+        for ((k, v) in choices) if (k.isNotBlank()) pairs.add(k to v)
+        for (t in form.texts) if (t.name.isNotBlank()) pairs.add(t.name to (texts[t.name] ?: t.value))
+        if (form.submitName.isNotBlank()) pairs.add(form.submitName to form.submitValue.ifBlank { "1" })
+        return pairs.joinToString("&") { (k, v) ->
+            java.net.URLEncoder.encode(k, "UTF-8") + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+        }
+    }
+
+    /** 提取操作失败后的站点提示文案。 */
+    fun actionError(raw: String): String {
+        val html = Site.unwrapCdata(raw)
+        val plain = runCatching { Jsoup.parse(html).text() }.getOrDefault(html)
+            .replace(Regex("\\s+"), " ").trim()
+        val msg = runCatching {
+            Jsoup.parse(html).selectFirst(".alert_error, .alert_info, #messagetext, #js_error, .error")
+                ?.text()?.trim().orEmpty()
+        }.getOrDefault("")
+        return msg.ifBlank { plain }.take(120)
+    }
+
+    /** 判断好友批准 / 回打招呼提交结果。 */
+    fun actionSucceeded(kind: String, raw: String): Boolean {
+        if (kind == "poke_reply") {
+            if (DailySocial.pokeSucceeded(raw)) return true
+        }
+        val html = Site.unwrapCdata(raw)
+        val plain = runCatching { Jsoup.parse(html).text() }.getOrDefault(html)
+        val bad = listOf("失败", "错误", "没有权限", "无权", "请先登录", "未登录", "验证码", "非法", "不能", "间隔")
+        if (bad.any { plain.contains(it) || raw.contains(it) } && !plain.contains("成功")) return false
+        if (raw.contains("errorhandle_")) return false
+        if (html.contains("succeedhandle_")) return true
+        if (plain.contains("成功") || plain.contains("已批准") || plain.contains("已发送") ||
+            plain.contains("已添加") || plain.contains("已处理") || plain.contains("批准申请") && kind == "friend_add" && !html.contains("<form")
+        ) return true
+        if (html.contains("<form") && !plain.contains("成功")) return false
+        return true
     }
 
     fun parseDetail(html: String, uid: String, fallbackName: String): MessageDetailData {
@@ -513,6 +833,7 @@ internal fun MessagesScreen(
     onMarkRead: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onLogin: () -> Unit,
+    onNoticeAction: (MessageEntry, String) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
     val segSource = rememberCouiBackdrop()
@@ -537,6 +858,12 @@ internal fun MessagesScreen(
             onSelectLeaf(leaf.category, leaf.sub)
         }
     }
+    val categoryLabels = Messages.categoryLabels.mapIndexed { idx, label ->
+        val count = state.unreadCategories[idx] ?: Messages.leaves
+            .filter { it.category == idx }
+            .sumOf { state.unreadLeaves[it.index] ?: 0 }
+        if (count > 0) "$label($count)" else label
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -545,7 +872,7 @@ internal fun MessagesScreen(
     ) {
         SegmentedControl(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            labels = Messages.categoryLabels,
+            labels = categoryLabels,
             selectedIndex = currentLeaf.category,
             onSelected = { cat ->
                 scope.launch { pager.scrollToPage(Messages.firstLeafIndex(cat).coerceIn(0, leaves.lastIndex)) }
@@ -555,7 +882,11 @@ internal fun MessagesScreen(
         )
         // 系统/应用这类只有一个叶子列表的分类不显示细分 chiptab。
         if (subs.size > 1) DiscoverSubTabs(
-            tabs = subs.mapIndexed { index, label -> index to label },
+            tabs = subs.mapIndexed { index, label ->
+                val leafIdx = Messages.leafIndex(currentLeaf.category, index)
+                val count = state.unreadLeaves[leafIdx] ?: 0
+                index to if (count > 0) "$label($count)" else label
+            },
             base = 0,
             selected = currentLeaf.sub.coerceIn(0, subs.lastIndex.coerceAtLeast(0)),
             backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
@@ -589,6 +920,7 @@ internal fun MessagesScreen(
                 onMarkRead = onMarkRead,
                 onOpenUrl = onOpenUrl,
                 onLogin = onLogin,
+                onNoticeAction = onNoticeAction,
             )
         }
     }
@@ -610,6 +942,7 @@ private fun MessageLeafPage(
     onMarkRead: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onLogin: () -> Unit,
+    onNoticeAction: (MessageEntry, String) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
     when {
@@ -705,6 +1038,32 @@ private fun MessageLeafPage(
                                             fontSize = 13,
                                             maxLines = 4,
                                         )
+                                    }
+                                    if (entry.approveUrl.isNotBlank() || entry.replyUrl.isNotBlank()) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            if (entry.replyUrl.isNotBlank()) {
+                                                CouiCapsuleButton(
+                                                    "回打招呼",
+                                                    { onNoticeAction(entry, "poke_reply") },
+                                                    primary = false,
+                                                    modifier = Modifier.height(32.dp)
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                            }
+                                            if (entry.approveUrl.isNotBlank()) {
+                                                CouiCapsuleButton(
+                                                    "批准申请",
+                                                    { onNoticeAction(entry, "friend_add") },
+                                                    primary = true,
+                                                    modifier = Modifier.height(32.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
