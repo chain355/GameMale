@@ -19,6 +19,13 @@ object Changelog {
     /** 新版本在上；旧版本只保留重要功能节点，不再逐条记录内部优化。 */
     val all: List<Release> = listOf(
         Release(
+            "7.21.6",
+            fixes = listOf(
+                "私信详情页顶栏渐变模糊严格按 COUI 原生顶栏高度绘制，不再糊到下方私信内容",
+                "恢复私信输入栏的模糊材质"
+            )
+        ),
+        Release(
             "7.21.5",
             fixes = listOf(
                 "私信页改用消息页同款列表采样方案：顶栏渐变模糊与输入栏模糊材质分别持有独立 backdrop，避免自采样闪退"

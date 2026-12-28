@@ -59,6 +59,7 @@ import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.segmentbutton.SegmentedControl
 import com.itos.coui.theme.CouiTheme
+import com.itos.coui.topappbar.TopAppBarSurface
 import kotlinx.coroutines.launch
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
@@ -1264,6 +1265,7 @@ internal fun MessageThreadScreen(
     }
     Box(Modifier.fillMaxSize().background(colors.background)) {
         Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
+        Box(Modifier.matchParentSize().couiBackdrop(composerBackdrop))
         Box(
             Modifier
                 .fillMaxSize()
@@ -1398,11 +1400,23 @@ internal fun MessageThreadScreen(
             }
         }
         if (blurEnabled) {
-            OverlayScrollHeader(
-                onHeight = {},
-                backdrop = listBackdrop,
+            // 严格按 COUI 原生顶栏高度（状态栏 + 56dp）铺渐变模糊，避免向下多糊住私信内容。
+            Box(
+                Modifier
+                    .align(Alignment.TopStart)
+                    .fillMaxWidth()
+                    .height(LocalBarInset.current)
             ) {
-                Spacer(Modifier.height(48.dp))
+                TopAppBarSurface(
+                    modifier = Modifier.matchParentSize(),
+                    backdrop = listBackdrop,
+                    referenceBlurRadius = 30.dp,
+                    gradientSpeed = 3f,
+                    gradientColor = colors.background,
+                    dark = CouiTheme.isDark,
+                ) {
+                    Box(Modifier.fillMaxSize())
+                }
             }
         }
         Box(
