@@ -52,7 +52,12 @@ sealed interface AppRoute : NavKey {
     @Serializable data object MedalShop : AppRoute
     /** 「我的」页进入的我的勋章：当前等级效果，并可跳转博物馆帖子。 */
     @Serializable data object MyMedals : AppRoute
+    /** 勋章详情：source 为 shop 或 mine，id 为 medal.id 或 owned.key。 */
+    @Serializable data class MedalDetail(val source: String, val id: String) : AppRoute
 }
+
+/** 勋章详情页的过渡锚点键，和勋章卡片的位置标记保持一致。 */
+internal fun medalDetailBoundsKey(source: String, id: String): String = "medal-detail:$source:$id"
 
 private val stackKeys = listOf(
     AppRoute.Home,

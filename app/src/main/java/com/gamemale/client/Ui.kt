@@ -1400,7 +1400,7 @@ private val pageEnterTokens = HashMap<String, Int>()
 
 private val openSpots = mutableStateMapOf<String, Rect>()
 
-private fun threadBoundsKey(url: String): String {
+internal fun threadBoundsKey(url: String): String {
     val tid = Regex("thread-(\\d+)").find(url)?.groupValues?.get(1)
         ?: Regex("tid=(\\d+)").find(url)?.groupValues?.get(1)
     return "thread:" + (tid ?: url)
@@ -1436,6 +1436,7 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     AppRoute.Points -> "points"
     AppRoute.MedalShop -> "medal-shop"
     AppRoute.MyMedals -> "my-medals"
+    is AppRoute.MedalDetail -> medalDetailBoundsKey(page.source, page.id)
     else -> null
 }
 
@@ -1468,8 +1469,9 @@ private fun appSceneTitle(
     AppRoute.Search -> "搜索"
     AppRoute.Attachments -> if (attachSelecting) "已选择 " + attachSelectionCount + " 项" else "附件管理"
     AppRoute.Points -> "我的积分"
-    AppRoute.MedalShop -> medalTitle?.takeIf { it.isNotBlank() } ?: "勋章商城"
-    AppRoute.MyMedals -> medalTitle?.takeIf { it.isNotBlank() } ?: "我的勋章"
+    AppRoute.MedalShop -> "勋章商城"
+    AppRoute.MyMedals -> "我的勋章"
+    is AppRoute.MedalDetail -> medalTitle?.takeIf { it.isNotBlank() } ?: "勋章详情"
     is AppRoute.Forum -> page.title.ifEmpty { "版块" }
     is AppRoute.Profile -> profileName?.takeIf { it.isNotBlank() } ?: page.name.ifEmpty { "个人主页" }
     is AppRoute.ProfileSearch -> "搜索：" + page.query
@@ -1585,6 +1587,8 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
         }
         // 板块详情页也要有分享/复制链接/浏览器/刷新/设置这一组。
         val boardOrThread = page is AppRoute.Thread || page is AppRoute.Blog || page is AppRoute.Forum
+        val medalPage = page is AppRoute.MedalShop || page is AppRoute.MyMedals || page is AppRoute.MedalDetail
+        val shareablePage = boardOrThread || medalPage
         val pageMenu = buildList {
             if (!host.loggedIn) add(Triple("登录", 4) { host.scene.onLogin() })
             if (page is AppRoute.Profile) {
@@ -1594,10 +1598,10 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
                 add(Triple("刷新", 2) { host.overlay.profile.onRefresh() })
                 add(Triple(if (host.overlay.profile.blocked) "取消屏蔽" else "屏蔽", 12) { host.overlay.profile.onToggleBlock() })
             } else {
-                if (boardOrThread) add(Triple("分享", 0) { host.scene.onShare() })
-                if (boardOrThread) add(Triple("复制链接", 5) { host.scene.onCopyLink() })
-                if (boardOrThread) add(Triple("用浏览器打开", 1) { host.scene.onOpenBrowser() })
-                if (boardOrThread) add(Triple("刷新", 2) { host.scene.onRefreshThread() })
+                if (shareablePage) add(Triple("分享", 0) { host.scene.onShare() })
+                if (shareablePage) add(Triple("复制链接", 5) { host.scene.onCopyLink() })
+                if (shareablePage) add(Triple("用浏览器打开", 1) { host.scene.onOpenBrowser() })
+                if (shareablePage) add(Triple("刷新", 2) { host.scene.onRefreshThread() })
                 if (page is AppRoute.Thread) add(
                     Triple(if (host.watchTidSaved) "取消收藏" else "收藏", 8) { host.scene.onToggleWatch() }
                 )
@@ -1613,10 +1617,14 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
         // 渲染线程压满：日志里 forum ok 之后整 55 秒没有心跳，随后 ANR 被杀，
         // 干净重启也没有异常栈。这里在低版本为列表页关掉整页录制，顶栏底栏走
         // 纯色（solidNav），其余页面维持原样。
-        // 发现页需要采样源做顶栏模糊和 ChipTab 材质，单独放行；其余三栏仍走纯色。
+        // 发现页需要采样源做顶栏模糊和 ChipTab 材质，单独放行；关注板块少于 3 个时
+        // 页面数量少，同样复用发现页的整页采样做渐变模糊，其余首页标签仍走纯色。
         val exploreTabActive = page is AppRoute.Home && host.rootPager.currentPage == EXPLORE_TAB
+        val followTabBlur = page is AppRoute.Home &&
+            host.rootPager.currentPage == FOLLOW_TAB &&
+            host.follows.count { it.kind != FollowStore.KIND_ALL } < 3
         val homeListSolid = page is AppRoute.Home &&
-            android.os.Build.VERSION.SDK_INT < 34 && !exploreTabActive
+            android.os.Build.VERSION.SDK_INT < 34 && !exploreTabActive && !followTabBlur
         val pageBlurOn = host.blurBg && !homeListSolid
         val overlayChrome = remember { mutableStateOf(false) }
         LaunchedEffect(page, host.rootPager.currentPage) {
@@ -1647,6 +1655,8 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
                 AppRoute.MyMedals -> host.overlay.medals.state.selectedOwnedMedal?.let {
                     it.title.ifBlank { it.name }
                 }
+                is AppRoute.MedalDetail -> host.overlay.medals.state.selectedShopMedal?.name
+                    ?: host.overlay.medals.state.selectedOwnedMedal?.let { it.title.ifBlank { it.name } }
                 else -> null
             }
         )
@@ -1840,8 +1850,8 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
                     else if (pageMenu.isNotEmpty()) host.setTopMenuOpen(!host.topMenuOpen)
                 },
                 loginName = host.loginName,
-                canShare = boardOrThread,
-                canRefresh = boardOrThread,
+                canShare = shareablePage,
+                canRefresh = shareablePage,
                 onRefresh = host.scene.onRefreshThread,
                 onOpenBrowser = host.scene.onOpenBrowser,
                 loggedIn = host.loggedIn,
@@ -1943,7 +1953,7 @@ private fun backSlideTransform(edge: Int, release: Boolean): ContentTransform {
 
 /** 记下点击区域在屏幕上的位置，供目标页展开和返回时使用。 */
 @Composable
-private fun Modifier.markSpot(key: String?): Modifier {
+internal fun Modifier.markSpot(key: String?): Modifier {
     if (key == null) return this
     return onGloballyPositioned { coords ->
         val b = coords.boundsInRoot()
@@ -2552,14 +2562,16 @@ fun AppUi(
             attachSelectionCount > 0 && attachSelectionCount >= attachments.size
         else -> false
     }
-    // 菜单项：未登录先给「登录」；分享/浏览器/刷新只在帖子页；设置始终有
+    // 菜单项：未登录先给「登录」；分享/浏览器/刷新覆盖帖子、板块与勋章页面；设置始终有
     val topBoardOrThread = route is AppRoute.Thread || route is AppRoute.Blog || route is AppRoute.Forum
+    val topMedalPage = route is AppRoute.MedalShop || route is AppRoute.MyMedals || route is AppRoute.MedalDetail
+    val topShareable = topBoardOrThread || topMedalPage
     val topMenuItems = buildList {
         if (!loggedIn) add(Triple("登录", 4) { onLogin() })
-        if (topBoardOrThread) add(Triple("分享", 0) { onShare() })
-        if (topBoardOrThread) add(Triple("复制链接", 5) { onCopyLink() })
-        if (topBoardOrThread) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
-        if (topBoardOrThread) add(Triple("刷新", 2) { onRefreshThread() })
+        if (topShareable) add(Triple("分享", 0) { onShare() })
+        if (topShareable) add(Triple("复制链接", 5) { onCopyLink() })
+        if (topShareable) add(Triple("用浏览器打开", 1) { onOpenBrowser() })
+        if (topShareable) add(Triple("刷新", 2) { onRefreshThread() })
         if (route is AppRoute.Profile ||
             (route == AppRoute.Home && rootPager.currentPage == PROFILE_TAB)
         ) {
@@ -3362,6 +3374,11 @@ fun AppUi(
                                     MyMedalsRoute(overlay.medals, overlay.scene.onLogin)
                                 }
                             }
+                            entry<AppRoute.MedalDetail> { detail ->
+                                ScenePage(detail) {
+                                    MedalDetailRoute(overlay.medals, overlay.medals.onCloseDetail)
+                                }
+                            }
                             entry<AppRoute.Attachments> {
                                 ScenePage(AppRoute.Attachments) {
                                 AttachManagerPage(
@@ -4080,7 +4097,7 @@ private fun Modifier.couiHomeNavGestures(
 
 /** 首页搜索、帖子回复共用 COUI 悬浮按钮；没有采样源时退回同尺寸胶囊。 */
 @Composable
-private fun CouiActionFab(
+internal fun CouiActionFab(
     onClick: () -> Unit,
     backdrop: CouiBackdrop?,
     contentDescription: String? = null,
@@ -5815,13 +5832,13 @@ private val LocalOverlayChrome = compositionLocalOf<androidx.compose.runtime.Mut
 
 /** 弹窗面板、输入区共用的当前页模糊源；页面切换时由根布局更新。 */
 private val LocalDialogBlur = compositionLocalOf<PageBlur?> { null }
-private val LocalDialogBlurEnabled = compositionLocalOf { true }
+internal val LocalDialogBlurEnabled = compositionLocalOf { true }
 
 /**
  * 一页自己的模糊源。页面之间不能共用，否则后打开的页会画出上一页。
  * 正文仍直接绘制；这里只多录一份，顶栏、底栏和菜单从这份里采样。
  */
-private class PageBlur(val layer: GraphicsLayer) {
+internal class PageBlur(val layer: GraphicsLayer) {
     var coordinates: LayoutCoordinates? = null
     var ready: Boolean = false
     var recording: Boolean = false
@@ -5841,12 +5858,12 @@ private class PageBlur(val layer: GraphicsLayer) {
 }
 
 @Composable
-private fun rememberPageBlur(): PageBlur {
+internal fun rememberPageBlur(): PageBlur {
     val layer = rememberGraphicsLayer()
     return remember(layer) { PageBlur(layer) }
 }
 
-private fun Modifier.capturePageBlur(source: PageBlur): Modifier = this.then(CaptureBlurElement(source))
+internal fun Modifier.capturePageBlur(source: PageBlur): Modifier = this.then(CaptureBlurElement(source))
 
 private fun Modifier.frost(
     source: PageBlur?,

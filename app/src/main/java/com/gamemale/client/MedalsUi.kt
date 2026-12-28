@@ -1,5 +1,12 @@
 package com.gamemale.client
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +26,11 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
@@ -29,6 +41,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
@@ -36,18 +49,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
+import com.itos.coui.backdrop.rememberCouiBackdrop
+import com.itos.coui.icons.CouiIcons
 import com.itos.coui.theme.CouiTheme
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,7 +93,6 @@ internal fun MedalShopRoute(deps: MedalDeps, onLogin: () -> Unit) {
         onSelectCategory = deps.onSelectCategory,
         onQuery = deps.onQuery,
         onOpenMedal = deps.onOpenShopMedal,
-        onCloseDetail = deps.onCloseDetail,
         onOpenMuseum = deps.onOpenMuseum,
         onBuy = deps.onBuy,
         onSearchMuseum = deps.onSearchMuseum,
@@ -84,7 +108,6 @@ internal fun MyMedalsRoute(deps: MedalDeps, onLogin: () -> Unit) {
         state = deps.state,
         onRetry = deps.onRetryMine,
         onOpenMedal = deps.onOpenOwnedMedal,
-        onCloseDetail = deps.onCloseDetail,
         onOpenMuseum = deps.onOpenMuseum,
         onSearchMuseum = deps.onSearchMuseum,
         onPickMuseumHit = deps.onPickMuseumHit,
@@ -101,7 +124,6 @@ internal fun MedalShopView(
     onSelectCategory: (String) -> Unit,
     onQuery: (String) -> Unit,
     onOpenMedal: (ShopMedal) -> Unit,
-    onCloseDetail: () -> Unit,
     onOpenMuseum: (String, String) -> Unit,
     onBuy: (ShopMedal) -> Unit,
     onSearchMuseum: (String) -> Unit,
@@ -121,113 +143,219 @@ internal fun MedalShopView(
             it.name.contains(q, true) || it.description.contains(q, true) || it.author.contains(q, true)
         }
     }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val navTransition = LocalNavAnimatedContentScope.current.transition
+    val settled = navTransition.currentState == navTransition.targetState
+    var fabShown by remember { mutableStateOf(false) }
+    LaunchedEffect(settled) {
+        if (settled) {
+            delay(90)
+            fabShown = true
+        } else {
+            fabShown = false
+        }
+    }
     LaunchedEffect(Unit) {
         if (!state.shopLoading && !state.cacheRefreshing && shop == null && state.error == null && !state.needLogin) {
             onRetry()
         }
     }
-    BackHandler(enabled = state.selectedShopMedal != null) { onCloseDetail() }
+    fun closeSearch() {
+        searchOpen = false
+        focusManager.clearFocus()
+        keyboard?.hide()
+        if (state.query.isNotEmpty()) onQuery("")
+    }
+    BackHandler(enabled = searchOpen) { closeSearch() }
+    // 搜索 FAB 和帖子回复 FAB 一样独立录制正文采样层，避免把按钮本身录进模糊源。
+    val blurEnabled = LocalDialogBlurEnabled.current && floatingChromeAllowed()
+    val fabBlur = rememberPageBlur()
+    val fabBackdrop = rememberCouiBackdrop(drawSource = {
+        if (fabBlur.ready) drawLayer(fabBlur.layer)
+    })
     Box(Modifier.fillMaxSize().background(colors.background)) {
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Adaptive(150.dp),
-            modifier = Modifier.fillMaxSize(),
-            state = gridState,
-            contentPadding = PaddingValues(
-                start = 12.dp, end = 12.dp,
-                top = 8.dp + LocalBarInset.current, bottom = 110.dp
-            ),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalItemSpacing = 8.dp
-        ) {
-            if (state.needLogin) {
-                item(span = StaggeredGridItemSpan.FullLine) {
-                    CardBox {
-                        Column(
-                            Modifier.fillMaxWidth().padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Txt("登录后查看勋章商城", size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface)
-                            Spacer(Modifier.height(10.dp))
-                            CouiCapsuleButton("去登录", onLogin, primary = true, modifier = Modifier.height(40.dp))
-                        }
-                    }
-                }
-            } else {
-                item(span = StaggeredGridItemSpan.FullLine) {
-                    MedalCacheBar(
-                        cachedAt = shop?.cachedAt ?: 0L,
-                        museumAt = state.museum?.cachedAt ?: 0L,
-                        refreshing = state.cacheRefreshing,
-                        progress = state.cacheProgress,
-                        medalCount = shop?.medals?.size ?: 0,
-                        museumCount = state.museum?.medals?.size ?: 0,
-                        onRefresh = onRefreshCache,
-                        onOpenMine = onOpenMine
-                    )
-                }
-                item(span = StaggeredGridItemSpan.FullLine) {
-                    MedalSearchField(state.query, onQuery)
-                }
-                if (categories.isNotEmpty()) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        MedalCategoryFlow(categories, selected, onSelectCategory)
-                    }
-                }
-                if (state.error != null && shop == null) {
+        Box(Modifier.fillMaxSize().then(if (blurEnabled) Modifier.capturePageBlur(fabBlur) else Modifier)) {
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Adaptive(150.dp),
+                modifier = Modifier.fillMaxSize(),
+                state = gridState,
+                contentPadding = PaddingValues(
+                    start = 12.dp, end = 12.dp,
+                    top = 8.dp + LocalBarInset.current, bottom = 110.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalItemSpacing = 8.dp
+            ) {
+                if (state.needLogin) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         CardBox {
-                            Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Txt(state.error ?: "加载失败", size = 13.sp, color = colors.onSurfaceVariant)
+                            Column(
+                                Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Txt("登录后查看勋章商城", size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface)
                                 Spacer(Modifier.height(10.dp))
-                                CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
+                                CouiCapsuleButton("去登录", onLogin, primary = true, modifier = Modifier.height(40.dp))
                             }
-                        }
-                    }
-                } else if ((state.shopLoading || state.cacheRefreshing) && medals.isEmpty()) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                MiniSpinner()
-                                Spacer(Modifier.height(10.dp))
-                                Txt(state.cacheProgress.ifBlank { "正在加载勋章商城…" }, size = 13.sp, color = colors.onSurfaceVariant)
-                            }
-                        }
-                    }
-                } else if (medals.isEmpty()) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 26.dp), contentAlignment = Alignment.Center) {
-                            Txt(if (state.query.isBlank()) "这个分类暂时没有勋章" else "没有匹配的勋章", size = 13.sp, color = colors.onSurfaceVariant)
                         }
                     }
                 } else {
-                    items(medals, key = { it.id }) { medal ->
-                        MedalTile(medal, state.museum) { onOpenMedal(medal) }
+                    item(span = StaggeredGridItemSpan.FullLine) {
+                        MedalCacheBar(
+                            cachedAt = shop?.cachedAt ?: 0L,
+                            museumAt = state.museum?.cachedAt ?: 0L,
+                            refreshing = state.cacheRefreshing,
+                            progress = state.cacheProgress,
+                            medalCount = shop?.medals?.size ?: 0,
+                            museumCount = state.museum?.medals?.size ?: 0,
+                            onRefresh = onRefreshCache,
+                            onOpenMine = onOpenMine
+                        )
+                    }
+                    if (categories.isNotEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            MedalCategoryFlow(categories, selected, onSelectCategory)
+                        }
+                    }
+                    if (state.error != null && shop == null) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            CardBox {
+                                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Txt(state.error ?: "加载失败", size = 13.sp, color = colors.onSurfaceVariant)
+                                    Spacer(Modifier.height(10.dp))
+                                    CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
+                                }
+                            }
+                        }
+                    } else if ((state.shopLoading || state.cacheRefreshing) && medals.isEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    MiniSpinner()
+                                    Spacer(Modifier.height(10.dp))
+                                    Txt(state.cacheProgress.ifBlank { "正在加载勋章商城…" }, size = 13.sp, color = colors.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    } else if (medals.isEmpty()) {
+                        item(span = StaggeredGridItemSpan.FullLine) {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 26.dp), contentAlignment = Alignment.Center) {
+                                Txt(if (state.query.isBlank()) "这个分类暂时没有勋章" else "没有匹配的勋章", size = 13.sp, color = colors.onSurfaceVariant)
+                            }
+                        }
+                    } else {
+                        items(medals, key = { it.id }) { medal ->
+                            MedalTile(
+                                medal = medal,
+                                museum = state.museum,
+                                boundsKey = medalDetailBoundsKey("shop", medal.id)
+                            ) {
+                                closeSearch()
+                                onOpenMedal(medal)
+                            }
+                        }
                     }
                 }
             }
         }
-        val detail = state.selectedShopMedal
-        if (detail != null) {
-            MedalDetailSheet(
-                title = detail.name,
-                imageUrl = detail.imageUrl,
-                lines = shopDetailLines(detail),
-                museum = Medals.matchMuseum(detail.name, state.museum, detail.imageUrl),
-                museumThread = state.museumThread,
-                museumLoading = state.museumLoading,
-                museumError = state.museumError,
-                searchLoading = state.museumSearchLoading,
-                searchHits = state.museumSearchHits,
-                searchError = state.museumSearchError,
-                buyEnabled = detail.canBuy,
-                buyBusy = state.buyBusy,
-                buyMessage = state.buyMessage,
-                onBuy = { onBuy(detail) },
-                onOpenMuseum = onOpenMuseum,
-                onSearchMuseum = { onSearchMuseum(detail.name) },
-                onPickMuseumHit = { hit -> onPickMuseumHit(detail.name, hit) },
-                onClose = onCloseDetail
+        AnimatedVisibility(
+            visible = fabShown && !searchOpen && !state.needLogin,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .padding(end = 16.dp, bottom = 16.dp),
+            enter = slideInVertically(
+                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(180, delayMillis = 40)),
+            exit = slideOutVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(160))
+        ) {
+            CouiActionFab(
+                onClick = { searchOpen = true },
+                backdrop = if (blurEnabled) fabBackdrop else null,
+                contentDescription = "搜索勋章"
+            ) {
+                IconImg(CouiIcons.Outlined.Search, 24.dp, Color.White)
+            }
+        }
+        AnimatedVisibility(
+            visible = searchOpen,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .imePadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            enter = slideInVertically(
+                animationSpec = tween(280, easing = FastOutSlowInEasing),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(180, delayMillis = 20)),
+            exit = slideOutVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                targetOffsetY = { it }
+            ) + fadeOut(tween(160))
+        ) {
+            MedalSearchBar(
+                query = state.query,
+                onQuery = onQuery,
+                onClose = { closeSearch() }
             )
+        }
+    }
+}
+
+@Composable
+private fun MedalSearchBar(
+    query: String,
+    onQuery: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    var draft by remember { mutableStateOf(query) }
+    LaunchedEffect(query) { if (draft != query) draft = query }
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        delay(140)
+        runCatching { focusRequester.requestFocus() }
+        keyboard?.show()
+    }
+    CardBox {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconImg(CouiIcons.Outlined.Search, 18.dp, colors.onSurfaceVariant)
+            Spacer(Modifier.width(10.dp))
+            BasicTextField(
+                value = draft,
+                onValueChange = {
+                    draft = it
+                    onQuery(it)
+                },
+                singleLine = true,
+                cursorBrush = SolidColor(colors.accent),
+                textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                modifier = Modifier.weight(1f).height(36.dp).focusRequester(focusRequester),
+                decorationBox = { inner ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+                        if (draft.isBlank()) Txt("搜索勋章名称、作者或说明", size = 13.sp, color = colors.onSurfaceVariant)
+                        inner()
+                    }
+                }
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                IconImg(CouiIcons.Filled.Close, 18.dp, colors.onSurfaceVariant)
+            }
         }
     }
 }
@@ -238,7 +366,6 @@ internal fun MyMedalsView(
     gridState: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
     onRetry: () -> Unit,
     onOpenMedal: (OwnedMedal) -> Unit,
-    onCloseDetail: () -> Unit,
     onOpenMuseum: (String, String) -> Unit,
     onSearchMuseum: (String) -> Unit,
     onPickMuseumHit: (String, MuseumMedal) -> Unit,
@@ -249,7 +376,6 @@ internal fun MyMedalsView(
     LaunchedEffect(Unit) {
         if (!state.mineLoading && mine == null && state.mineError == null && !state.needLogin) onRetry()
     }
-    BackHandler(enabled = state.selectedOwnedMedal != null) { onCloseDetail() }
     Box(Modifier.fillMaxSize().background(colors.background)) {
         LazyVerticalStaggeredGrid(
             columns = StaggeredGridCells.Adaptive(150.dp),
@@ -266,7 +392,7 @@ internal fun MyMedalsView(
                 item(span = StaggeredGridItemSpan.FullLine) {
                     CardBox {
                         Column(
-                            Modifier.fillMaxWidth().padding(16.dp),
+                            Modifier.fillMaxWidth(),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Txt("登录后查看我的勋章", size = 15.sp, weight = FontWeight.Medium, color = colors.onSurface)
@@ -279,7 +405,7 @@ internal fun MyMedalsView(
                 if (!mine?.stats.isNullOrEmpty()) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         CardBox {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Txt("持有概况", size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface)
                                 mine!!.stats.filter { it.held != "0" }.forEach { stat ->
                                     Txt(
@@ -295,7 +421,7 @@ internal fun MyMedalsView(
                 if (state.mineError != null && mine == null) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         CardBox {
-                            Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Txt(state.mineError ?: "加载失败", size = 13.sp, color = colors.onSurfaceVariant)
                                 Spacer(Modifier.height(10.dp))
                                 CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
@@ -316,34 +442,13 @@ internal fun MyMedalsView(
                     }
                 } else {
                     items(mine!!.medals, key = { it.key }) { medal ->
-                        OwnedMedalTile(medal) { onOpenMedal(medal) }
+                        OwnedMedalTile(
+                            medal = medal,
+                            boundsKey = medalDetailBoundsKey("mine", medal.key)
+                        ) { onOpenMedal(medal) }
                     }
                 }
             }
-        }
-        val detail = state.selectedOwnedMedal
-        if (detail != null) {
-            MedalDetailSheet(
-                title = detail.title.ifBlank { detail.name },
-                imageUrl = detail.imageUrl,
-                lines = ownedDetailLines(detail),
-                museum = Medals.matchMuseum(detail.title.ifBlank { detail.name }, state.museum, detail.imageUrl)
-                    ?: Medals.matchMuseum(detail.name, state.museum, detail.imageUrl),
-                museumThread = state.museumThread,
-                museumLoading = state.museumLoading,
-                museumError = state.museumError,
-                searchLoading = state.museumSearchLoading,
-                searchHits = state.museumSearchHits,
-                searchError = state.museumSearchError,
-                buyEnabled = false,
-                buyBusy = false,
-                buyMessage = null,
-                onBuy = {},
-                onOpenMuseum = onOpenMuseum,
-                onSearchMuseum = { onSearchMuseum(detail.title.ifBlank { detail.name }) },
-                onPickMuseumHit = { hit -> onPickMuseumHit(detail.title.ifBlank { detail.name }, hit) },
-                onClose = onCloseDetail
-            )
         }
     }
 }
@@ -361,7 +466,7 @@ private fun MedalCacheBar(
 ) {
     val colors = CouiTheme.colorScheme
     CardBox {
-        Column(Modifier.fillMaxWidth().padding(14.dp)) {
+        Column(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Txt("本地缓存", size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface)
@@ -376,7 +481,7 @@ private fun MedalCacheBar(
                         text = "我的勋章",
                         onClick = onOpenMine,
                         primary = false,
-                        modifier = Modifier.height(32.dp)
+                        modifier = Modifier.height(32.dp).markSpot("my-medals")
                     )
                     CouiCapsuleButton(
                         text = if (refreshing) "刷新中" else "刷新缓存",
@@ -396,42 +501,19 @@ private fun MedalCacheBar(
 }
 
 @Composable
-private fun MedalSearchField(query: String, onQuery: (String) -> Unit) {
-    val colors = CouiTheme.colorScheme
-    var draft by remember { mutableStateOf(query) }
-    LaunchedEffect(query) { if (draft != query) draft = query }
-    CardBox {
-        BasicTextField(
-            value = draft,
-            onValueChange = {
-                draft = it
-                onQuery(it)
-            },
-            singleLine = true,
-            cursorBrush = SolidColor(colors.accent),
-            textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
-            modifier = Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-            decorationBox = { inner ->
-                if (draft.isBlank()) Txt("搜索勋章名称、作者或说明", size = 13.sp, color = colors.onSurfaceVariant)
-                inner()
-            }
-        )
-    }
-}
-
-@Composable
 private fun MedalTile(
     medal: ShopMedal,
     museum: MuseumCatalog?,
+    boundsKey: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
     val matched = Medals.matchMuseum(medal.name, museum, medal.imageUrl) != null
     Box(modifier) {
-        CardBox(onClick = onClick) {
+        CardBox(onClick = onClick, boundsKey = boundsKey) {
         Column(
-            Modifier.fillMaxWidth().padding(10.dp),
+            Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -481,14 +563,15 @@ private fun MedalTile(
 @Composable
 private fun OwnedMedalTile(
     medal: OwnedMedal,
+    boundsKey: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
     Box(modifier) {
-        CardBox(onClick = onClick) {
+        CardBox(onClick = onClick, boundsKey = boundsKey) {
             Column(
-                Modifier.fillMaxWidth().padding(10.dp),
+                Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.Start,
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
@@ -549,7 +632,72 @@ private fun MedalImage(url: String, modifier: Modifier) {
 }
 
 @Composable
-private fun MedalDetailSheet(
+internal fun MedalDetailRoute(deps: MedalDeps, onClose: () -> Unit) {
+    val state = deps.state
+    val colors = CouiTheme.colorScheme
+    val shop = state.selectedShopMedal
+    val owned = state.selectedOwnedMedal
+    when {
+        shop != null -> MedalDetailPage(
+            title = shop.name,
+            imageUrl = shop.imageUrl,
+            lines = shopDetailLines(shop),
+            museum = Medals.matchMuseum(shop.name, state.museum, shop.imageUrl),
+            museumThread = state.museumThread,
+            museumLoading = state.museumLoading,
+            museumError = state.museumError,
+            searchLoading = state.museumSearchLoading,
+            searchHits = state.museumSearchHits,
+            searchError = state.museumSearchError,
+            buyEnabled = shop.canBuy,
+            buyBusy = state.buyBusy,
+            buyMessage = state.buyMessage,
+            onBuy = { deps.onBuy(shop) },
+            onOpenMuseum = deps.onOpenMuseum,
+            onSearchMuseum = { deps.onSearchMuseum(shop.name) },
+            onPickMuseumHit = { hit -> deps.onPickMuseumHit(shop.name, hit) }
+        )
+        owned != null -> {
+            val label = owned.title.ifBlank { owned.name }
+            MedalDetailPage(
+                title = label,
+                imageUrl = owned.imageUrl,
+                lines = ownedDetailLines(owned),
+                museum = Medals.matchMuseum(label, state.museum, owned.imageUrl)
+                    ?: Medals.matchMuseum(owned.name, state.museum, owned.imageUrl),
+                museumThread = state.museumThread,
+                museumLoading = state.museumLoading,
+                museumError = state.museumError,
+                searchLoading = state.museumSearchLoading,
+                searchHits = state.museumSearchHits,
+                searchError = state.museumSearchError,
+                buyEnabled = false,
+                buyBusy = false,
+                buyMessage = null,
+                onBuy = {},
+                onOpenMuseum = deps.onOpenMuseum,
+                onSearchMuseum = { deps.onSearchMuseum(label) },
+                onPickMuseumHit = { hit -> deps.onPickMuseumHit(label, hit) }
+            )
+        }
+        else -> Box(
+            Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .padding(top = LocalBarInset.current, start = 24.dp, end = 24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Txt("勋章信息已更新或暂不可用", size = 14.sp, color = colors.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                CouiCapsuleButton("返回", onClose, primary = false, modifier = Modifier.height(38.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun MedalDetailPage(
     title: String,
     imageUrl: String,
     lines: List<Pair<String, String>>,
@@ -566,141 +714,136 @@ private fun MedalDetailSheet(
     onBuy: () -> Unit,
     onOpenMuseum: (String, String) -> Unit,
     onSearchMuseum: () -> Unit,
-    onPickMuseumHit: (MuseumMedal) -> Unit,
-    onClose: () -> Unit
+    onPickMuseumHit: (MuseumMedal) -> Unit
 ) {
     val colors = CouiTheme.colorScheme
     var confirmBuy by remember { mutableStateOf(false) }
-    Box(
-        Modifier.fillMaxSize().background(colors.background.copy(alpha = 0.96f)).clickable(onClick = onClose)
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .padding(top = LocalBarInset.current),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(enabled = false) {}
-                .padding(top = LocalBarInset.current),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 40.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item {
-                CardBox {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        MedalImage(imageUrl, Modifier.size(88.dp))
-                        Spacer(Modifier.height(10.dp))
-                        lines.forEach { (k, v) ->
-                            if (v.isNotBlank()) {
-                                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                                    Txt(k, size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.width(72.dp))
-                                    Txt(v, size = 13.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
-                                }
+        item {
+            CardBox {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    MedalImage(imageUrl, Modifier.size(88.dp))
+                    Spacer(Modifier.height(10.dp))
+                    lines.forEach { (k, v) ->
+                        if (v.isNotBlank()) {
+                            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                                Txt(k, size = 12.sp, color = colors.onSurfaceVariant, modifier = Modifier.width(72.dp))
+                                Txt(v, size = 13.sp, color = colors.onSurface, modifier = Modifier.weight(1f))
                             }
                         }
                     }
                 }
             }
-            item {
-                CardBox {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Txt("勋章博物馆", size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface)
-                        if (museum == null) {
-                            Txt("总目录里暂未匹配到对应介绍帖", size = 12.sp, color = colors.onSurfaceVariant)
-                            CouiCapsuleButton(
-                                text = if (searchLoading) "搜索中…" else "在博物馆版块搜索",
-                                onClick = onSearchMuseum,
-                                primary = false,
-                                enabled = !searchLoading,
-                                modifier = Modifier.height(36.dp)
-                            )
-                            if (!searchError.isNullOrBlank()) {
-                                Txt(searchError, size = 12.sp, color = colors.onSurfaceVariant)
+        }
+        item {
+            CardBox {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Txt("勋章博物馆", size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface)
+                    if (museum == null) {
+                        Txt("总目录里暂未匹配到对应介绍帖", size = 12.sp, color = colors.onSurfaceVariant)
+                        CouiCapsuleButton(
+                            text = if (searchLoading) "搜索中…" else "在博物馆版块搜索",
+                            onClick = onSearchMuseum,
+                            primary = false,
+                            enabled = !searchLoading,
+                            modifier = Modifier.height(36.dp)
+                        )
+                        if (!searchError.isNullOrBlank()) {
+                            Txt(searchError, size = 12.sp, color = colors.onSurfaceVariant)
+                        }
+                        searchHits.take(8).forEach { hit ->
+                            Column(
+                                Modifier.fillMaxWidth().clickable { onPickMuseumHit(hit) }.padding(vertical = 4.dp)
+                            ) {
+                                Txt(hit.name, size = 13.sp, color = colors.onSurface)
+                                Txt("点选后会记入本地目录", size = 11.sp, color = colors.onSurfaceVariant)
                             }
-                            searchHits.take(8).forEach { hit ->
-                                Column(
-                                    Modifier.fillMaxWidth().clickable { onPickMuseumHit(hit) }.padding(vertical = 4.dp)
-                                ) {
-                                    Txt(hit.name, size = 13.sp, color = colors.onSurface)
-                                    Txt("点选后会记入本地目录", size = 11.sp, color = colors.onSurfaceVariant)
+                        }
+                    } else {
+                        Txt(museum.name, size = 13.sp, color = colors.onSurface)
+                        CouiCapsuleButton(
+                            text = "打开博物馆帖子",
+                            onClick = { onOpenMuseum(museum.url, museum.name) },
+                            primary = false,
+                            modifier = Modifier.height(38.dp).markSpot(threadBoundsKey(museum.url))
+                        )
+                        when {
+                            museumLoading && museumThread == null -> {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    MiniSpinner(16.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Txt("正在读取博物馆信息…", size = 12.sp, color = colors.onSurfaceVariant)
                                 }
                             }
-                        } else {
-                            Txt(museum.name, size = 13.sp, color = colors.onSurface)
-                            CouiCapsuleButton(
-                                text = "打开博物馆帖子",
-                                onClick = { onOpenMuseum(museum.url, museum.name) },
-                                primary = false,
-                                modifier = Modifier.height(38.dp)
-                            )
-                            when {
-                                museumLoading && museumThread == null -> {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        MiniSpinner(16.dp)
-                                        Spacer(Modifier.width(8.dp))
-                                        Txt("正在读取博物馆信息…", size = 12.sp, color = colors.onSurfaceVariant)
-                                    }
+                            museumError != null && museumThread == null -> {
+                                Txt(museumError, size = 12.sp, color = colors.onSurfaceVariant)
+                            }
+                            museumThread != null -> {
+                                val shares = museumThread.posts.filter { !it.official }
+                                if (shares.isEmpty()) {
+                                    Txt("暂无用户分享", size = 12.sp, color = colors.onSurfaceVariant)
                                 }
-                                museumError != null && museumThread == null -> {
-                                    Txt(museumError, size = 12.sp, color = colors.onSurfaceVariant)
-                                }
-                                museumThread != null -> {
-                                    val shares = museumThread.posts.filter { !it.official }
-                                    if (shares.isEmpty()) {
-                                        Txt("暂无用户分享", size = 12.sp, color = colors.onSurfaceVariant)
-                                    }
-                                    shares.take(8).forEach { post ->
-                                        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                                            Txt(
-                                                post.author + "  " + post.time,
-                                                size = 11.sp,
-                                                color = colors.accent
-                                            )
-                                            val pieces = post.pieces.ifEmpty {
-                                                buildList {
-                                                    if (post.text.isNotBlank()) add(MuseumPiece.Text(post.text))
-                                                    post.images.forEach { add(MuseumPiece.Image(it)) }
-                                                }
+                                shares.take(8).forEach { post ->
+                                    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                                        Txt(
+                                            post.author + "  " + post.time,
+                                            size = 11.sp,
+                                            color = colors.accent
+                                        )
+                                        val pieces = post.pieces.ifEmpty {
+                                            buildList {
+                                                if (post.text.isNotBlank()) add(MuseumPiece.Text(post.text))
+                                                post.images.forEach { add(MuseumPiece.Image(it)) }
                                             }
-                                            pieces.forEach { piece ->
-                                                when (piece) {
-                                                    is MuseumPiece.Text -> Txt(
-                                                        piece.text,
-                                                        size = 12.sp,
-                                                        color = colors.onSurfaceVariant
-                                                    )
-                                                    is MuseumPiece.Image -> {
-                                                        Spacer(Modifier.height(6.dp))
-                                                        MuseumPostImage(piece)
-                                                    }
+                                        }
+                                        pieces.forEach { piece ->
+                                            when (piece) {
+                                                is MuseumPiece.Text -> Txt(
+                                                    piece.text,
+                                                    size = 12.sp,
+                                                    color = colors.onSurfaceVariant
+                                                )
+                                                is MuseumPiece.Image -> {
+                                                    Spacer(Modifier.height(6.dp))
+                                                    MuseumPostImage(piece)
                                                 }
                                             }
                                         }
                                     }
-                                    if (museumThread.pageCount > 1) {
-                                        Txt(
-                                            "帖子共 ${museumThread.pageCount} 页，完整内容可打开博物馆帖子查看",
-                                            size = 11.sp,
-                                            color = colors.onSurfaceVariant
-                                        )
-                                    }
+                                }
+                                if (museumThread.pageCount > 1) {
+                                    Txt(
+                                        "帖子共 ${museumThread.pageCount} 页，完整内容可打开博物馆帖子查看",
+                                        size = 11.sp,
+                                        color = colors.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
                     }
                 }
             }
-            if (buyEnabled) {
-                item {
-                    CouiCapsuleButton(
-                        text = if (buyBusy) "购买中…" else "购买",
-                        onClick = { confirmBuy = true },
-                        primary = true,
-                        enabled = !buyBusy,
-                        fillWidth = true,
-                        modifier = Modifier.fillMaxWidth().height(42.dp)
-                    )
-                    if (!buyMessage.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Txt(buyMessage, size = 12.sp, color = colors.onSurfaceVariant)
-                    }
+        }
+        if (buyEnabled) {
+            item {
+                CouiCapsuleButton(
+                    text = if (buyBusy) "购买中…" else "购买",
+                    onClick = { confirmBuy = true },
+                    primary = true,
+                    enabled = !buyBusy,
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                )
+                if (!buyMessage.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Txt(buyMessage, size = 12.sp, color = colors.onSurfaceVariant)
                 }
             }
         }

@@ -932,6 +932,7 @@ class MainActivity : ComponentActivity() {
                             AppRoute.Points -> loadPointsAll(reset = false)
                             AppRoute.MedalShop -> refreshMedalCache()
                             AppRoute.MyMedals -> loadMyMedals(force = true)
+                            is AppRoute.MedalDetail -> refreshMedalDetail()
                             else -> Unit
                         }
                     },
@@ -940,6 +941,10 @@ class MainActivity : ComponentActivity() {
                             is AppRoute.Thread -> openInBrowser(top.url)
                             is AppRoute.Blog -> openInBrowser(top.url)
                             is AppRoute.Forum -> openInBrowser(top.url)
+                            AppRoute.MedalShop, AppRoute.MyMedals, is AppRoute.MedalDetail -> {
+                                val url = navUrl()
+                                if (url.isNotBlank()) openInBrowser(url)
+                            }
                             else -> Unit
                         }
                     },
@@ -1416,6 +1421,10 @@ class MainActivity : ComponentActivity() {
                     is AppRoute.Thread -> openInBrowser(top.url)
                     is AppRoute.Blog -> openInBrowser(top.url)
                     is AppRoute.Forum -> openInBrowser(top.url)
+                    AppRoute.MedalShop, AppRoute.MyMedals, is AppRoute.MedalDetail -> {
+                        val url = navUrl()
+                        if (url.isNotBlank()) openInBrowser(url)
+                    }
                     else -> Unit
                 }
             },
@@ -1427,6 +1436,7 @@ class MainActivity : ComponentActivity() {
                     AppRoute.Points -> loadPointsAll(reset = false)
                     AppRoute.MedalShop -> refreshMedalCache()
                     AppRoute.MyMedals -> loadMyMedals(force = true)
+                    is AppRoute.MedalDetail -> refreshMedalDetail()
                     else -> Unit
                 }
             },
@@ -2785,6 +2795,10 @@ class MainActivity : ComponentActivity() {
                 loadMyMedals(force = true)
                 report(false)
             }
+            is AppRoute.MedalDetail -> {
+                refreshMedalDetail()
+                report(false)
+            }
             is AppRoute.Profile -> {
                 loadProfile(n.uid, n.name, force = true)
                 report(false)
@@ -3297,19 +3311,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun closeMedalDetail() {
-        medalMuseumGen++
-        medalState = medalState.copy(
-            detailMedalId = null,
-            detailOwnedKey = null,
-            museumThread = null,
-            museumLoading = false,
-            museumError = null,
-            buyBusy = false,
-            buyMessage = null,
-            museumSearchLoading = false,
-            museumSearchHits = emptyList(),
-            museumSearchError = null
-        )
+        // 保留详情数据到下一次打开/进入列表时再清，避免返回过渡期间详情页先变成空状态。
+        if (routes.top is AppRoute.MedalDetail) {
+            medalMuseumGen++
+            routes.pop()
+        }
     }
 
     private fun openShopMedalDetail(medal: ShopMedal) {
@@ -3323,6 +3329,8 @@ class MainActivity : ComponentActivity() {
         val matched = Medals.matchMuseum(medal.name, medalState.museum, medal.imageUrl)
         medalState = medalState.copy(museumSearchHits = emptyList(), museumSearchError = null)
         if (matched != null) loadMuseumThread(matched.url)
+        val route = AppRoute.MedalDetail("shop", medal.id)
+        if (routes.top != route) routes.push(route)
     }
 
     private fun openOwnedMedalDetail(medal: OwnedMedal) {
@@ -3336,6 +3344,25 @@ class MainActivity : ComponentActivity() {
             ?: Medals.matchMuseum(medal.name, medalState.museum, medal.imageUrl)
         medalState = medalState.copy(museumSearchHits = emptyList(), museumSearchError = null)
         if (matched != null) loadMuseumThread(matched.url)
+        val route = AppRoute.MedalDetail("mine", medal.key)
+        if (routes.top != route) routes.push(route)
+    }
+
+    /** 勋章详情刷新：重新拉取商城/我的勋章缓存，并重载当前勋章的博物馆帖子。 */
+    private fun refreshMedalDetail() {
+        val owned = medalState.selectedOwnedMedal
+        val shop = medalState.selectedShopMedal
+        if (owned != null) loadMyMedals(force = true) else if (shop != null) refreshMedalCache()
+        val medal = shop?.let {
+            Medals.matchMuseum(it.name, medalState.museum, it.imageUrl)
+        } ?: owned?.let { m ->
+            Medals.matchMuseum(m.title.ifBlank { m.name }, medalState.museum, m.imageUrl)
+                ?: Medals.matchMuseum(m.name, medalState.museum, m.imageUrl)
+        }
+        if (medal != null) {
+            medalState = medalState.copy(museumThread = null, museumError = null)
+            loadMuseumThread(medal.url)
+        }
     }
 
     private fun refreshMedalCache() {
@@ -5466,9 +5493,7 @@ class MainActivity : ComponentActivity() {
 
     private fun goBack() {
         if (loginPage) { closeLogin(); return }
-        if ((routes.top == AppRoute.MedalShop || routes.top == AppRoute.MyMedals) &&
-            (medalState.detailMedalId != null || medalState.detailOwnedKey != null)
-        ) {
+        if (routes.top is AppRoute.MedalDetail) {
             closeMedalDetail()
             return
         }
@@ -6724,6 +6749,11 @@ class MainActivity : ComponentActivity() {
         val title = when (top) {
             is AppRoute.Thread -> top.title
             is AppRoute.Blog -> profileVm.blogPage?.subject?.takeIf { it.isNotBlank() } ?: top.title
+            AppRoute.MedalShop -> "勋章商城"
+            AppRoute.MyMedals -> "我的勋章"
+            is AppRoute.MedalDetail -> medalState.selectedShopMedal?.name
+                ?: medalState.selectedOwnedMedal?.let { it.title.ifBlank { it.name } }
+                ?: "勋章详情"
             else -> "GameMale 帖子"
         }
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -7396,6 +7426,9 @@ class MainActivity : ComponentActivity() {
         is AppRoute.Thread -> n.url
         is AppRoute.Blog -> n.url
         AppRoute.Search -> SITE + "search.php?mod=forum"
+        AppRoute.MedalShop -> Medals.SHOP_URL
+        AppRoute.MyMedals -> Medals.MY_URL
+        is AppRoute.MedalDetail -> if (medalState.selectedOwnedMedal != null || (routes.top as? AppRoute.MedalDetail)?.source == "mine") Medals.MY_URL else Medals.SHOP_URL
         else -> ""
     }
 
@@ -8967,7 +9000,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun profileUidFromText(raw: String): String? {
+        if (!raw.contains("gamemale.com", ignoreCase = true)) return null
+        val url = raw.replace("&amp;", "&")
+        Regex("""space-uid-([1-9]\d*)""").find(url)?.groupValues?.get(1)?.let { return it }
+        if (url.contains("home.php") && url.contains("mod=space")) {
+            val doParam = Regex("""[?&]do=([A-Za-z]+)""").find(url)?.groupValues?.get(1)
+            if (doParam == null || doParam == "index" || doParam == "profile") {
+                Regex("""[?&]uid=([1-9]\d*)""").find(url)?.groupValues?.get(1)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun openExternal(url: String) {
+        val profileUid = profileUidFromText(url)
+        if (profileUid != null) {
+            Diag.log("nav", "in-app profile uid=" + profileUid + " url=" + url)
+            openProfile(profileUid, "")
+            return
+        }
         val find = Site.findPostTarget(url)
         if (find != null) {
             Diag.log("nav", "in-app findpost tid=" + find.tid + " pid=" + find.pid + " url=" + url)
