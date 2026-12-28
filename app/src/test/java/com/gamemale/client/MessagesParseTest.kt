@@ -47,8 +47,10 @@ class MessagesParseTest {
         assertEquals(2, d.items.size)
         assertEquals("您", d.items[0].sender)
         assertEquals("", d.items[0].senderUid)
+        assertTrue(d.items[0].own)
         assertEquals("北苍霜月", d.items[1].sender)
         assertEquals("621588", d.items[1].senderUid)
+        assertFalse(d.items[1].own)
     }
 
     @Test fun pendingFriendRequestIsUnreadAndExposesApproveUrl() {
@@ -68,6 +70,21 @@ class MessagesParseTest {
         assertTrue(e.approveUrl.contains("ac=friend"))
         assertEquals("740299", e.senderUid)
         assertFalse(e.spans.joinToString("") { it.text }.contains("批准申请"))
+    }
+
+    @Test fun approvedFriendRequestIsMarkedApprovedAndRead() {
+        val html = """
+            <html><body>
+            <dl class="cl" id="notice_5654605" notice="5654605">
+              <dd class="ntc_body"><a class="xi2" href="https://www.gamemale.com/space-uid-740299.html">orz12</a> 请求加您为好友，已批准 <a class="disabled" href="home.php?mod=spacecp&amp;ac=friend&amp;op=add&amp;uid=740299&amp;from=notice">批准申请</a></dd>
+            </dl>
+            </body></html>
+        """.trimIndent()
+        val data = Messages.parseList(html, "https://www.gamemale.com/home.php?mod=space&do=notice&view=interactive&type=friend")
+        assertEquals(1, data.entries.size)
+        val e = data.entries[0]
+        assertTrue(e.approved)
+        assertFalse(e.unread)
     }
 
     @Test fun parseMetaReadsParenthesesCountsAndTitle() {

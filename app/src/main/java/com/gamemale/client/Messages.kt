@@ -15,14 +15,17 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +51,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.itos.coui.backdrop.couiBackdrop
@@ -78,6 +82,8 @@ data class MessageEntry(
     /** 列表页里的全局 formhash，弹窗表单缺字段时兜底。 */
     val formHash: String = "",
     val senderUid: String = "",
+    /** 好友申请在页面标记里已显示为已批准（本地批准记录另由 approvedKeys 管理）。 */
+    val approved: Boolean = false,
 )
 
 data class MessageSpan(val text: String, val url: String = "")
@@ -144,6 +150,8 @@ data class MessageDetailItem(
     val date: String,
     val spans: List<MessageSpan>,
     val senderUid: String = "",
+    /** 是否为我方发出的私信。 */
+    val own: Boolean = false,
 )
 
 data class MessageDetailData(
@@ -174,6 +182,8 @@ data class MessagesState(
     /** 正在下拉刷新的列表 URL，用于驱动刷新动画。 */
     val refreshingUrl: String? = null,
     val readKeys: Set<String> = emptySet(),
+    /** 已批准过的好友申请 key；服务端页面仍保留旧申请时把按钮显示为不可点的「已批准」。 */
+    val approvedKeys: Set<String> = emptySet(),
     /** 各叶子消息列表的未读数（解析自消息页标签后的括号数字 + 本地未读条目兜底）。 */
     val unreadLeaves: Map<Int, Int> = emptyMap(),
     /** 五个大分类的未读数。 */
@@ -273,6 +283,11 @@ object Messages {
     fun detailUrl(uid: String): String =
         SITE + "home.php?mod=space&do=pm&subop=view&touid=" + uid
 
+    /** 个人主页「发短消息」链接对应的独立写信页，用于空白会话获取发送表单。 */
+    fun composeUrl(uid: String): String =
+        SITE + "home.php?mod=spacecp&ac=pm&op=showmsg&handlekey=showmsg_" + uid +
+            "&touid=" + uid + "&pmid=0&daterange=2"
+
     fun isLoginPage(html: String): Boolean {
         // Discuz 未登录时 discuz_uid 恒为 0；登录后的空消息页也会命中 .emp / do=pm 等页面标记。
         if (Regex("discuz_uid\\s*=\\s*['\"]?0['\"]?").containsMatchIn(html)) return true
@@ -369,6 +384,11 @@ object Messages {
                 it.contains("ac=poke") && it.contains("op=reply")
             }.orEmpty()
             val ignoreUrl = actionLinks.firstOrNull { it.contains("op=ignore") }.orEmpty()
+            val dlText = dl.text()
+            val approved = approveUrl.isNotBlank() && (
+                dlText.contains("已批准") || dlText.contains("已同意") ||
+                    dl.selectFirst("a.disabled, .disabled") != null
+                )
             val clone = body.clone()
             // 屏蔽/忽略/回打招呼/批准申请是动作按钮，不属于消息正文，也不应当成超链接展示。
             clone.select("a.d, a.xw1, a.lit").remove()
@@ -386,9 +406,9 @@ object Messages {
             val title = sender.ifBlank { "系统提醒" }
             // 好友申请页的 dl 没有 new/unread class（Discuz 好友申请是 pending 记录，只有接受/忽略后消失），
             // 之前一律按已读展示；带「批准申请」的待处理申请视为未读。
-            val unread = dl.classNames().any {
+            val unread = !approved && (dl.classNames().any {
                 it.equals("new", true) || it.equals("unread", true)
-            } || dl.selectFirst(".new") != null || approveUrl.isNotBlank()
+            } || dl.selectFirst(".new") != null || approveUrl.isNotBlank())
             out.add(
                 MessageEntry(
                     key = "notice:$id",
@@ -403,6 +423,7 @@ object Messages {
                     ignoreUrl = ignoreUrl,
                     formHash = docFormHash,
                     senderUid = senderUid,
+                    approved = approved,
                 )
             )
         }
@@ -671,6 +692,7 @@ object Messages {
                     date = date,
                     spans = spans,
                     senderUid = senderUid,
+                    own = own,
                 )
             )
         }
@@ -796,10 +818,11 @@ private fun MessageRichText(
     onOpen: (String) -> Unit,
     modifier: Modifier = Modifier,
     color: Color = CouiTheme.colorScheme.onSurface,
+    linkColor: Color = CouiTheme.colorScheme.accent,
     fontSize: Int = 14,
     maxLines: Int = Int.MAX_VALUE,
 ) {
-    val accent = CouiTheme.colorScheme.accent
+    val accent = linkColor
     val openNow = rememberUpdatedState(onOpen)
     val annotated = remember(spans, accent) {
         buildAnnotatedString {
@@ -855,6 +878,7 @@ internal fun MessagesScreen(
     onOpenUrl: (String) -> Unit,
     onLogin: () -> Unit,
     onNoticeAction: (MessageEntry, String) -> Unit,
+    blurBg: Boolean = false,
 ) {
     val colors = CouiTheme.colorScheme
     val segSource = rememberCouiBackdrop()
@@ -867,6 +891,15 @@ internal fun MessagesScreen(
     val scope = rememberCoroutineScope()
     val currentLeaf = leaves[pager.currentPage.coerceIn(0, leaves.lastIndex)]
     val subs = Messages.subLabels(currentLeaf.category)
+    // 与发现页一致：把列表录进页面模糊源，由 OverlayScrollHeader 的连续渐变材质同时覆盖顶栏与分类标签。
+    val listBlur = rememberPageBlur()
+    val listBackdrop = rememberCouiBackdrop(drawSource = {
+        if (listBlur.ready) drawLayer(listBlur.layer)
+    })
+    var headerH by remember { mutableStateOf(0.dp) }
+    val listTop = if (headerH > 0.dp) headerH else LocalBarInset.current
+    val overlayChrome = LocalOverlayChrome.current
+    SideEffect { if (overlayChrome != null) overlayChrome.value = blurBg }
     // 外部状态（例如从消息页返回后重新打开）变化时对齐 Pager。
     LaunchedEffect(state.category, state.subIndex) {
         val target = Messages.leafIndex(state.category, state.subIndex)
@@ -885,66 +918,76 @@ internal fun MessagesScreen(
             .sumOf { state.unreadLeaves[it.index] ?: 0 }
         if (count > 0) "$label($count)" else label
     }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .padding(top = LocalBarInset.current)
-    ) {
-        SegmentedControl(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            labels = categoryLabels,
-            selectedIndex = currentLeaf.category,
-            onSelected = { cat ->
-                scope.launch { pager.scrollToPage(Messages.firstLeafIndex(cat).coerceIn(0, leaves.lastIndex)) }
-            },
-            backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
-            dark = CouiTheme.isDark,
-        )
-        // 系统/应用这类只有一个叶子列表的分类不显示细分 chiptab。
-        if (subs.size > 1) DiscoverSubTabs(
-            tabs = subs.mapIndexed { index, label ->
-                val leafIdx = Messages.leafIndex(currentLeaf.category, index)
-                val count = state.unreadLeaves[leafIdx] ?: 0
-                index to if (count > 0) "$label($count)" else label
-            },
-            base = 0,
-            selected = currentLeaf.sub.coerceIn(0, subs.lastIndex.coerceAtLeast(0)),
-            backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
-            onSelect = { sub ->
-                val target = Messages.leafIndex(currentLeaf.category, sub)
-                scope.launch { pager.animateScrollToPage(target.coerceIn(0, leaves.lastIndex)) }
-            },
-        )
-        Spacer(Modifier.height(4.dp))
-        HorizontalPager(
-            state = pager,
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            beyondViewportPageCount = 1,
-            key = { leaves[it].index },
-        ) { idx ->
-            val leaf = leaves[idx]
-            val pageNum = state.leafPages[leaf.index] ?: 1
-            val url = Messages.urlOfLeaf(leaf.index, pageNum)
-            MessageLeafPage(
-                leaf = leaf,
-                pageNum = pageNum,
-                url = url,
-                data = state.pages[url],
-                loading = state.loadingUrl == url,
-                error = state.errors[url],
-                needLogin = state.needLogin,
-                readKeys = state.readKeys,
-                refreshing = state.refreshingUrl == url,
-                onRefresh = { onRefresh(leaf.category, leaf.sub) },
-                onRetry = { onRetry(leaf.category, leaf.sub) },
-                onPage = { page -> onPage(leaf.category, leaf.sub, page) },
-                onOpenEntry = onOpenEntry,
-                onMarkRead = onMarkRead,
-                onOpenUrl = onOpenUrl,
-                onLogin = onLogin,
-                onNoticeAction = onNoticeAction,
-            )
+    Box(Modifier.fillMaxSize().background(colors.background)) {
+        Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (blurBg) Modifier.capturePageBlur(listBlur) else Modifier)
+        ) {
+            HorizontalPager(
+                state = pager,
+                modifier = Modifier.fillMaxSize(),
+                beyondViewportPageCount = 1,
+                key = { leaves[it].index },
+            ) { idx ->
+                val leaf = leaves[idx]
+                val pageNum = state.leafPages[leaf.index] ?: 1
+                val url = Messages.urlOfLeaf(leaf.index, pageNum)
+                MessageLeafPage(
+                    leaf = leaf,
+                    pageNum = pageNum,
+                    url = url,
+                    data = state.pages[url],
+                    loading = state.loadingUrl == url,
+                    error = state.errors[url],
+                    needLogin = state.needLogin,
+                    readKeys = state.readKeys,
+                    approvedKeys = state.approvedKeys,
+                    refreshing = state.refreshingUrl == url,
+                    topInset = listTop,
+                    onRefresh = { onRefresh(leaf.category, leaf.sub) },
+                    onRetry = { onRetry(leaf.category, leaf.sub) },
+                    onPage = { page -> onPage(leaf.category, leaf.sub, page) },
+                    onOpenEntry = onOpenEntry,
+                    onMarkRead = onMarkRead,
+                    onOpenUrl = onOpenUrl,
+                    onLogin = onLogin,
+                    onNoticeAction = onNoticeAction,
+                )
+            }
+        }
+        OverlayScrollHeader(
+            onHeight = { h -> headerH = h },
+            backdrop = if (blurBg) listBackdrop else null,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                SegmentedControl(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    labels = categoryLabels,
+                    selectedIndex = currentLeaf.category,
+                    onSelected = { cat ->
+                        scope.launch { pager.scrollToPage(Messages.firstLeafIndex(cat).coerceIn(0, leaves.lastIndex)) }
+                    },
+                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
+                    dark = CouiTheme.isDark,
+                )
+                // 系统/应用这类只有一个叶子列表的分类不显示细分 chiptab。
+                if (subs.size > 1) DiscoverSubTabs(
+                    tabs = subs.mapIndexed { index, label ->
+                        val leafIdx = Messages.leafIndex(currentLeaf.category, index)
+                        val count = state.unreadLeaves[leafIdx] ?: 0
+                        index to if (count > 0) "$label($count)" else label
+                    },
+                    base = 0,
+                    selected = currentLeaf.sub.coerceIn(0, subs.lastIndex.coerceAtLeast(0)),
+                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
+                    onSelect = { sub ->
+                        val target = Messages.leafIndex(currentLeaf.category, sub)
+                        scope.launch { pager.animateScrollToPage(target.coerceIn(0, leaves.lastIndex)) }
+                    },
+                )
+            }
         }
     }
 }
@@ -959,7 +1002,9 @@ private fun MessageLeafPage(
     error: String?,
     needLogin: Boolean,
     readKeys: Set<String>,
+    approvedKeys: Set<String>,
     refreshing: Boolean,
+    topInset: Dp,
     onRefresh: () -> Unit,
     onRetry: () -> Unit,
     onPage: (Int) -> Unit,
@@ -976,6 +1021,7 @@ private fun MessageLeafPage(
         onRefresh = onRefresh,
         atTop = { !listState.canScrollBackward },
         modifier = Modifier.fillMaxSize(),
+        topInset = topInset,
     ) {
     when {
         needLogin -> {
@@ -1006,11 +1052,12 @@ private fun MessageLeafPage(
             LazyColumn(
                 modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
                 state = listState,
-                contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 32.dp),
+                contentPadding = PaddingValues(start = 12.dp, top = topInset + 4.dp, end = 12.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(data.entries, key = { it.key }) { entry ->
-                    val isRead = !entry.unread || entry.key in readKeys
+                    val approved = entry.approved || entry.key in approvedKeys
+                    val isRead = !entry.unread || entry.key in readKeys || approved
                     var cardBounds by remember(entry.key) { mutableStateOf(Rect.Zero) }
                     val cardKey = if (entry.pmUid.isNotBlank()) {
                         "message-thread:${entry.pmUid}"
@@ -1089,12 +1136,22 @@ private fun MessageLeafPage(
                                                 Spacer(Modifier.width(8.dp))
                                             }
                                             if (entry.approveUrl.isNotBlank()) {
-                                                CouiCapsuleButton(
-                                                    "批准申请",
-                                                    { onNoticeAction(entry, "friend_add") },
-                                                    primary = true,
-                                                    modifier = Modifier.height(32.dp)
-                                                )
+                                                if (approved) {
+                                                    CouiCapsuleButton(
+                                                        "已批准",
+                                                        {},
+                                                        primary = false,
+                                                        enabled = false,
+                                                        modifier = Modifier.height(32.dp)
+                                                    )
+                                                } else {
+                                                    CouiCapsuleButton(
+                                                        "批准申请",
+                                                        { onNoticeAction(entry, "friend_add") },
+                                                        primary = true,
+                                                        modifier = Modifier.height(32.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1220,62 +1277,92 @@ internal fun MessageThreadScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(detail.items, key = { it.key }) { item ->
+                            val own = item.own || (item.senderUid.isBlank() && item.sender == "您")
                             var cardBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
                             var avatarBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
                             val primaryKey = item.spans.firstNotNullOfOrNull { span ->
                                 messageLinkBoundsKey(span.url)
                             }
+                            val avatarModifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.container)
+                                .onGloballyPositioned { avatarBounds = it.boundsInRoot() }
+                                .then(
+                                    if (!own && item.senderUid.isNotBlank()) Modifier.clickable {
+                                        recordProfileSpot(item.senderUid, avatarBounds)
+                                        onOpenProfile(item.senderUid, item.sender)
+                                    } else Modifier
+                                )
+                            val avatar: @Composable () -> Unit = {
+                                Box(avatarModifier, contentAlignment = Alignment.Center) {
+                                    if (item.avatar.isNotBlank()) {
+                                        NetImage(item.avatar, Modifier.fillMaxSize(), crop = true)
+                                    } else {
+                                        IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurfaceVariant)
+                                    }
+                                }
+                            }
                             Box(Modifier.fillMaxWidth().onGloballyPositioned { cardBounds = it.boundsInRoot() }) {
-                                CardBox(boundsKey = primaryKey) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                                        Box(
-                                            Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(colors.container)
-                                                .onGloballyPositioned { avatarBounds = it.boundsInRoot() }
-                                                .then(
-                                                    if (item.senderUid.isNotBlank()) Modifier.clickable {
-                                                        recordProfileSpot(item.senderUid, avatarBounds)
-                                                        onOpenProfile(item.senderUid, item.sender)
-                                                    } else Modifier
-                                                ),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            if (item.avatar.isNotBlank()) {
-                                                NetImage(item.avatar, Modifier.fillMaxSize(), crop = true)
-                                            } else {
-                                                IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurfaceVariant)
-                                            }
-                                        }
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = if (own) Arrangement.End else Arrangement.Start,
+                                    verticalAlignment = Alignment.Top,
+                                ) {
+                                    if (!own) {
+                                        avatar()
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                                    Column(
+                                        modifier = Modifier.widthIn(max = 280.dp),
+                                        horizontalAlignment = if (own) Alignment.End else Alignment.Start,
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (!own) {
                                                 Txt(
                                                     item.sender,
-                                                    modifier = Modifier.weight(1f),
-                                                    size = 13.sp,
-                                                    weight = FontWeight.SemiBold,
-                                                    color = colors.onSurface,
+                                                    size = 12.sp,
+                                                    weight = FontWeight.Medium,
+                                                    color = colors.onSurfaceVariant,
                                                     maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
-                                                if (item.date.isNotBlank()) {
-                                                    Txt(item.date, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
-                                                }
+                                                if (item.date.isNotBlank()) Spacer(Modifier.width(6.dp))
                                             }
+                                            if (item.date.isNotBlank()) {
+                                                Txt(item.date, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(4.dp))
+                                        val bubbleShape = RoundedCornerShape(
+                                            topStart = if (own) 16.dp else 4.dp,
+                                            topEnd = if (own) 4.dp else 16.dp,
+                                            bottomStart = 16.dp,
+                                            bottomEnd = 16.dp,
+                                        )
+                                        Box(
+                                            Modifier
+                                                .clip(bubbleShape)
+                                                .background(if (own) colors.accent else colors.container)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
                                             if (item.spans.isNotEmpty()) {
-                                                Spacer(Modifier.height(4.dp))
                                                 MessageRichText(
                                                     spans = item.spans,
                                                     onOpen = { link ->
                                                         messageLinkBoundsKey(link)?.let { recordPageSpot(it, cardBounds) }
                                                         onOpenUrl(link)
                                                     },
-                                                    modifier = Modifier.fillMaxWidth(),
+                                                    color = if (own) colors.onAccent else colors.onSurface,
+                                                    linkColor = if (own) colors.onAccent else colors.accent,
                                                     fontSize = 14,
                                                 )
                                             }
                                         }
+                                    }
+                                    if (own) {
+                                        Spacer(Modifier.width(8.dp))
+                                        avatar()
                                     }
                                 }
                             }

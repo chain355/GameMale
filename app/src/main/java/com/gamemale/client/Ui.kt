@@ -396,22 +396,18 @@ private val ReplyVector: ImageVector by lazy {
     }.build()
 }
 
-/** 消息页「全部标为已读」扫把图标（COUI 图标集没有扫把，这里自绘线稿）。 */
-private val BroomVector: ImageVector by lazy {
-    ImageVector.Builder("Broom", 24.dp, 24.dp, 24f, 24f).apply {
-        path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineJoin = StrokeJoin.Round) {
-            moveTo(19.2f, 4.8f)
-            lineTo(11.2f, 12.8f)
-            moveTo(12.9f, 10.7f)
-            curveTo(9.2f, 12.5f, 7.1f, 15.7f, 6.1f, 20.2f)
-            curveTo(10.4f, 19.2f, 13.6f, 17.2f, 15.7f, 13.5f)
-            close()
-            moveTo(8.9f, 13.4f)
-            lineTo(10.9f, 18.3f)
-            moveTo(10.8f, 12.5f)
-            lineTo(12.8f, 17.1f)
-            moveTo(12.7f, 11.8f)
-            lineTo(14.5f, 15.9f)
+/** 消息页「全部标为已读」对勾图标；COUI 图标集没有对应资源，这里自绘。 */
+private val CheckVector: ImageVector by lazy {
+    ImageVector.Builder("Check", 24.dp, 24.dp, 24f, 24f).apply {
+        path(
+            stroke = SolidColor(Color.White),
+            strokeLineWidth = 2.2f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        ) {
+            moveTo(5.5f, 12.5f)
+            lineTo(10.2f, 17.2f)
+            lineTo(18.8f, 7.2f)
         }
     }.build()
 }
@@ -3444,6 +3440,7 @@ fun AppUi(
                                         chromeActive = true,
                                         onOpenPoints = overlay.profile.onOpenPoints,
                                         onOpenMessages = overlay.profile.onOpenMessages,
+                                        onOpenMessage = overlay.profile.onOpenMessage,
                                         showPoints = profile.uid == currentAccountId,
                                         blocked = overlay.profile.blocked,
                                         onUnblock = {
@@ -3464,7 +3461,8 @@ fun AppUi(
                                         onMarkRead = overlay.messages.onMarkRead,
                                         onOpenUrl = overlay.messages.onOpenUrl,
                                         onLogin = overlay.messages.onLogin,
-                                        onNoticeAction = overlay.messages.onNoticeAction
+                                        onNoticeAction = overlay.messages.onNoticeAction,
+                                        blurBg = blurBg,
                                     )
                                 }
                             }
@@ -4989,7 +4987,7 @@ private fun TopBar(
                         CouiTopAppBarButton(
                             modifier = Modifier.markSpot("mark-read-all"),
                             onClick = onClearUnread,
-                        ) { IconImg(BroomVector, 20.dp, colors.onSurface) }
+                        ) { IconImg(CheckVector, 20.dp, colors.onSurface) }
                     } else if (showAvatar) {
                         CouiTopAppBarButton(
                             modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
@@ -5063,7 +5061,7 @@ private fun TopBar(
                     CouiTopAppBarButton(
                         modifier = Modifier.markSpot("mark-read-all"),
                         onClick = onClearUnread,
-                    ) { IconImg(BroomVector, 20.dp, colors.onSurface) }
+                    ) { IconImg(CheckVector, 20.dp, colors.onSurface) }
                 } else if (showAvatar) {
                     CouiTopAppBarButton(
                         modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
@@ -5135,7 +5133,7 @@ private fun TopBar(
                     )
                 } else if (showClearUnread) {
                     CouiCircleButton(
-                        BroomVector,
+                        CheckVector,
                         onClearUnread,
                         backdrop = backdrop,
                         blurPx = 0f,
@@ -5198,7 +5196,7 @@ private fun TopBar(
                 )
             } else if (showClearUnread) {
                 CouiCircleButton(
-                    BroomVector,
+                    CheckVector,
                     onClearUnread,
                     backdrop = null,
                 )
@@ -6107,7 +6105,7 @@ private fun ErrorView(
 internal val LocalBarInset = compositionLocalOf { 0.dp }
 
 /** 发现页 / 我的页自己画加长顶栏模糊时，关掉 ScenePage 顶栏自己的那一层，避免叠两次。 */
-private val LocalOverlayChrome = compositionLocalOf<androidx.compose.runtime.MutableState<Boolean>?> { null }
+internal val LocalOverlayChrome = compositionLocalOf<androidx.compose.runtime.MutableState<Boolean>?> { null }
 
 /** 弹窗面板、输入区共用的当前页模糊源；页面切换时由根布局更新。 */
 private val LocalDialogBlur = compositionLocalOf<PageBlur?> { null }
@@ -7553,7 +7551,7 @@ private fun ForumSortButton(byReply: Boolean = false, onSort: (Boolean) -> Unit)
  * 切换栏不再另铺灰底，避免和顶栏之间出现颜色断层。
  */
 @Composable
-private fun OverlayScrollHeader(
+internal fun OverlayScrollHeader(
     onHeight: (Dp) -> Unit,
     backdrop: CouiBackdrop?,
     content: @Composable ColumnScope.() -> Unit,
@@ -13808,6 +13806,7 @@ private fun ProfileContent(
     chromeActive: Boolean = false,
     onOpenPoints: () -> Unit = {},
     onOpenMessages: () -> Unit = {},
+    onOpenMessage: (String, String) -> Unit = { _, _ -> },
     hasNewMessage: Boolean = false,
     showPoints: Boolean = false,
     blocked: Boolean = false,
@@ -14000,6 +13999,25 @@ private fun ProfileContent(
                             )
                         }
                     } else {
+                        CouiButton(
+                            modifier = Modifier
+                                .widthIn(min = 60.dp)
+                                .height(40.dp),
+                            onClick = { onOpenMessage(uid, name) },
+                            backdrop = null,
+                            dark = CouiTheme.isDark,
+                            style = CouiButtonStyle.Secondary,
+                            themeTint = colors.accent,
+                            colors = CouiButtonDefaults.secondaryColors(CouiTheme.isDark),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        ) {
+                            CouiText(
+                                text = "私信",
+                                kind = CouiTextKind.Button,
+                                color = CouiButtonDefaults.secondaryColors(CouiTheme.isDark).content,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
                         FollowToggleButton(followed, onToggleFollow)
                     }
                 }

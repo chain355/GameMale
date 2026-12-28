@@ -195,6 +195,7 @@ data class ProfileDeps(
     val onOpenMedalShop: () -> Unit = {},
     val onOpenMyMedals: () -> Unit = {},
     val onOpenMessages: () -> Unit = {},
+    val onOpenMessage: (String, String) -> Unit = { _, _ -> },
     val messageHasNew: Boolean = false
 )
 
@@ -1346,6 +1347,7 @@ class MainActivity : ComponentActivity() {
         onOpenMedalShop = { openMedalShop() },
         onOpenMyMedals = { openMyMedals() },
         onOpenMessages = { openMessages() },
+        onOpenMessage = { uid, name -> openMessageThread(uid, name) },
         messageHasNew = !messagesState.localReadAll &&
             (messagesState.hasNewMessage || messagesState.unreadTotal > 0)
     )
@@ -3160,9 +3162,12 @@ class MainActivity : ComponentActivity() {
     private fun ensureMessagesReadLoaded() {
         if (messagesReadLoaded) return
         messagesReadLoaded = true
-        val stored = getSharedPreferences("gm", MODE_PRIVATE)
-            .getStringSet("readMessages", emptySet()).orEmpty().toSet()
-        if (stored.isNotEmpty()) messagesState = messagesState.copy(readKeys = stored)
+        val p = getSharedPreferences("gm", MODE_PRIVATE)
+        val stored = p.getStringSet("readMessages", emptySet()).orEmpty().toSet()
+        val approved = p.getStringSet("approvedFriendRequests", emptySet()).orEmpty().toSet()
+        if (stored.isNotEmpty() || approved.isNotEmpty()) {
+            messagesState = messagesState.copy(readKeys = stored, approvedKeys = approved)
+        }
     }
 
     private fun markMessageRead(key: String) {
@@ -3248,7 +3253,10 @@ class MainActivity : ComponentActivity() {
         } else {
             nextLeaves.putAll(messagesState.unreadLeaves)
         }
-        val localUnread = data.entries.count { it.unread && it.key !in messagesState.readKeys }
+        val localUnread = data.entries.count {
+            it.unread && it.key !in messagesState.readKeys &&
+                !it.approved && it.key !in messagesState.approvedKeys
+        }
         if (messagesState.localReadAll) {
             if (localUnread == 0) {
                 // 手动全部已读后，服务端旧计数在刷新时先不回流；等出现新未读条目再恢复提示。
@@ -3311,7 +3319,10 @@ class MainActivity : ComponentActivity() {
             hasNewMessage = false,
             localReadAll = true,
         )
-        val target = entries.filter { it.key !in oldRead && (it.unread || it.approveUrl.isNotBlank()) }
+        val target = entries.filter {
+            it.key !in oldRead && it.key !in messagesState.approvedKeys &&
+                !it.approved && (it.unread || it.approveUrl.isNotBlank())
+        }
         val pmPlids = target.filter { it.key.startsWith("pm:") }
             .map { it.key.removePrefix("pm:") }
             .filter { it.isNotBlank() && it.all(Char::isDigit) }
@@ -3440,6 +3451,13 @@ class MainActivity : ComponentActivity() {
             r.onSuccess { raw ->
                 if (Messages.actionSucceeded(action.kind, raw)) {
                     messagesState = messagesState.copy(noticeAction = null)
+                    if (action.kind == "friend_add") {
+                        val approved = messagesState.approvedKeys + action.entryKey
+                        getSharedPreferences("gm", MODE_PRIVATE).edit()
+                            .putStringSet("approvedFriendRequests", HashSet(approved))
+                            .apply()
+                        messagesState = messagesState.copy(approvedKeys = approved)
+                    }
                     markMessageRead(action.entryKey)
                     toast(if (action.kind == "friend_add") "已批准好友申请" else "已回打招呼")
                     val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
@@ -3486,17 +3504,40 @@ class MainActivity : ComponentActivity() {
             detailError = null,
             detail = if (cached != null) cached else null
         )
+        fun publish(detail: MessageDetailData) {
+            if (messagesState.detailUid != uid) return
+            messagesState = messagesState.copy(
+                detail = detail,
+                detailLoadingUid = if (messagesState.detailLoadingUid == uid) null else messagesState.detailLoadingUid,
+                detailError = null
+            )
+        }
         Diag.log("messages", "detail uid=" + uid)
         fetchPage(Messages.detailUrl(uid), fresh) { r ->
             r.onSuccess { html ->
                 bgParse({ Messages.parseDetail(html, uid, "") }) { parsed ->
                     parsed.onSuccess { detail ->
-                        if (messagesState.detailUid == uid) {
-                            messagesState = messagesState.copy(
-                                detail = detail,
-                                detailLoadingUid = if (messagesState.detailLoadingUid == uid) null else messagesState.detailLoadingUid,
-                                detailError = null
-                            )
+                        if (detail.sendAction.isNotBlank() && detail.formHash.isNotBlank()) {
+                            publish(detail)
+                            return@onSuccess
+                        }
+                        // 空白会话页面没有发送表单时，再从站点「发短消息」写信页取表单，页面保持空白可输入。
+                        Diag.log("messages", "detail compose fallback uid=" + uid)
+                        fetchPage(Messages.composeUrl(uid), true) { fr ->
+                            fr.onSuccess { composeHtml ->
+                                bgParse({ Messages.parseDetail(composeHtml, uid, detail.name) }) { cp ->
+                                    cp.onSuccess { form ->
+                                        publish(
+                                            detail.copy(
+                                                name = detail.name.ifBlank { form.name },
+                                                sendAction = detail.sendAction.ifBlank { form.sendAction },
+                                                formHash = detail.formHash.ifBlank { form.formHash },
+                                                topUid = detail.topUid.ifBlank { form.topUid },
+                                            )
+                                        )
+                                    }.onFailure { publish(detail) }
+                                }
+                            }.onFailure { publish(detail) }
                         }
                     }.onFailure { e ->
                         if (messagesState.detailUid == uid) {
@@ -3547,11 +3588,19 @@ class MainActivity : ComponentActivity() {
                             detailSendNonce = messagesState.detailSendNonce + 1,
                         )
                         loadMessageDetail(uid, fresh = true)
+                        // 从个人主页进入的空白会话：发送后刷新消息通知里的私信列表，并把会话内容回填到当前页。
                         val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
-                        val page = messagesState.leafPages[leaf.index] ?: 1
-                        if (leaf.category == Messages.CATEGORY_PM) {
-                            loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
-                        }
+                        val listLeaf = if (leaf.category == Messages.CATEGORY_PM) leaf
+                            else Messages.leafOf(Messages.CATEGORY_PM, 0)
+                        val listPage = messagesState.leafPages[listLeaf.index] ?: 1
+                        loadMessageList(Messages.urlOfLeaf(listLeaf.index, listPage), fresh = true)
+                        main.postDelayed({
+                            if (messagesState.detailUid == uid &&
+                                (messagesState.detail?.items.isNullOrEmpty())
+                            ) {
+                                loadMessageDetail(uid, fresh = true)
+                            }
+                        }, 700L)
                     } else {
                         messagesState = messagesState.copy(detailSending = false)
                         toast(msg.ifBlank { "消息发送失败" })
