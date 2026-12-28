@@ -1070,15 +1070,20 @@ private fun IconHistory(c: Color) {
 }
 
 @Composable
-private fun SearchDialog(
+internal fun SearchDialog(
     history: List<String>,
     onDeleteHistory: (String) -> Unit,
     onCancel: () -> Unit,
     onSearch: (String) -> Unit,
-    backdrop: CouiBackdrop?
+    backdrop: CouiBackdrop?,
+    placeholder: String = "搜索帖子、作者、关键词",
+    liveQuery: Boolean = false,
+    initialText: String = "",
+    onQueryChange: (String) -> Unit = {},
+    recordResultSpot: Boolean = true
 ) {
     val colors = CouiTheme.colorScheme
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initialText) }
     // 首帧先保持不可见，再切到可见，才能让遮罩和输入栏真正播放入场动画。
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
@@ -1098,9 +1103,14 @@ private fun SearchDialog(
     }
     fun submit(raw: String) {
         val query = raw.trim()
+        if (liveQuery) {
+            keyboard?.hide()
+            focusManager.clearFocus()
+            return
+        }
         if (query.isEmpty()) return
         // 搜索结果是整页展开：把输入栏的位置留给页面转场，进入和退出都从这颗搜索胶囊长出来。
-        if (barRect.width > 1f && barRect.height > 1f) {
+        if (recordResultSpot && barRect.width > 1f && barRect.height > 1f) {
             openSpots["search-result"] = barRect
         }
         dismiss { onSearch(query) }
@@ -1155,8 +1165,11 @@ private fun SearchDialog(
                 Box(Modifier.fillMaxWidth().onGloballyPositioned { barRect = it.boundsInRoot() }) {
                     CouiMessageField(
                         value = text,
-                        onValueChange = { text = it },
-                        placeholder = "搜索帖子、作者、关键词",
+                        onValueChange = {
+                            text = it
+                            if (liveQuery) onQueryChange(it)
+                        },
+                        placeholder = placeholder,
                         onSubmit = { submit(it) },
                         backdrop = backdrop
                     )
@@ -1415,6 +1428,41 @@ private fun blogBoundsKey(url: String): String {
 
 private fun profileBoundsKey(uid: String): String = "profile:$uid"
 
+/** 识别帖子正文/评论里的个人空间链接，点击时在应用内打开个人主页。 */
+internal fun profileUidFromText(raw: String): String? {
+    if (!raw.contains("gamemale.com", ignoreCase = true)) return null
+    val url = raw.replace("&amp;", "&")
+    Regex("""space-uid-([1-9]\d*)""").find(url)?.groupValues?.get(1)?.let { return it }
+    if (url.contains("home.php") && url.contains("mod=space")) {
+        val doParam = Regex("""[?&]do=([A-Za-z]+)""").find(url)?.groupValues?.get(1)
+        if (doParam == null || doParam == "index" || doParam == "profile") {
+            Regex("""[?&]uid=([1-9]\d*)""").find(url)?.groupValues?.get(1)?.let { return it }
+        }
+    }
+    return null
+}
+
+/** 计算文本段落中某段字符的屏幕位置，供个人主页从链接位置展开。 */
+private fun textRangeBounds(
+    layout: androidx.compose.ui.text.TextLayoutResult,
+    start: Int,
+    end: Int,
+    origin: androidx.compose.ui.geometry.Offset
+): Rect? {
+    val len = layout.layoutInput.text.length
+    if (len <= 0 || end <= start) return null
+    val s = start.coerceIn(0, len - 1)
+    val e = (end - 1).coerceIn(s, len - 1)
+    val a = layout.getBoundingBox(s)
+    val b = layout.getBoundingBox(e)
+    return Rect(
+        minOf(a.left, b.left) + origin.x,
+        minOf(a.top, b.top) + origin.y,
+        maxOf(a.right, b.right) + origin.x,
+        maxOf(a.bottom, b.bottom) + origin.y
+    ).takeIf { it.width > 1f && it.height > 1f }
+}
+
 private fun boardBoundsKey(url: String): String? {
     val fid = Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
         ?: Regex("forum-(\\d+)-\\d+").find(url)?.groupValues?.get(1)
@@ -1617,12 +1665,12 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
         // 渲染线程压满：日志里 forum ok 之后整 55 秒没有心跳，随后 ANR 被杀，
         // 干净重启也没有异常栈。这里在低版本为列表页关掉整页录制，顶栏底栏走
         // 纯色（solidNav），其余页面维持原样。
-        // 发现页需要采样源做顶栏模糊和 ChipTab 材质，单独放行；关注板块少于 3 个时
+        // 发现页需要采样源做顶栏模糊和 ChipTab 材质，单独放行；关注板块少于 4 个时
         // 页面数量少，同样复用发现页的整页采样做渐变模糊，其余首页标签仍走纯色。
         val exploreTabActive = page is AppRoute.Home && host.rootPager.currentPage == EXPLORE_TAB
         val followTabBlur = page is AppRoute.Home &&
             host.rootPager.currentPage == FOLLOW_TAB &&
-            host.follows.count { it.kind != FollowStore.KIND_ALL } < 3
+            host.follows.count { it.kind != FollowStore.KIND_ALL } < 4
         val homeListSolid = page is AppRoute.Home &&
             android.os.Build.VERSION.SDK_INT < 34 && !exploreTabActive && !followTabBlur
         val pageBlurOn = host.blurBg && !homeListSolid
@@ -9556,6 +9604,7 @@ private fun ThreadView(
                         FloorBox(
                             floor = floor,
                             onOpenProfile = onOpenProfile,
+                            onExternal = onExternal,
                             onReply = { c -> openFloorComposer(floor.pid, c.uid, c.author) }
                         )
                     }
@@ -9787,6 +9836,7 @@ private val FloorTriangleUp: ImageVector by lazy {
 private fun FloorBox(
     floor: FloorThread,
     onOpenProfile: (String, String) -> Unit,
+    onExternal: (String) -> Unit,
     onReply: (FloorComment) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
@@ -9842,7 +9892,10 @@ private fun FloorBox(
                             .size(28.dp)
                             .clip(CircleShape)
                             .background(colors.onSurface.copy(alpha = 0.08f))
-                            .clickable(enabled = c.uid.isNotBlank()) { onOpenProfile(c.uid, c.author) }
+                            .then(
+                                if (c.uid.isNotBlank()) Modifier.tapSpot(profileBoundsKey(c.uid)) { onOpenProfile(c.uid, c.author) }
+                                else Modifier
+                            )
                     ) {
                         if (c.avatar.isNotBlank()) {
                             NetImage(c.avatar, Modifier.fillMaxSize(), crop = true)
@@ -9863,7 +9916,10 @@ private fun FloorBox(
                                     c.author,
                                     modifier = Modifier
                                         .weight(1f, fill = false)
-                                        .clickable(enabled = c.uid.isNotBlank()) { onOpenProfile(c.uid, c.author) },
+                                        .then(
+                                            if (c.uid.isNotBlank()) Modifier.tapSpot(profileBoundsKey(c.uid)) { onOpenProfile(c.uid, c.author) }
+                                            else Modifier
+                                        ),
                                     size = 12.sp,
                                     weight = FontWeight.Medium,
                                     color = colors.accent,
@@ -9886,7 +9942,7 @@ private fun FloorBox(
                         }
                         Spacer(Modifier.height(2.dp))
                         if (c.blocks.isNotEmpty()) {
-                            PostBlocks(c.blocks, onImage = {}, onExternal = {}, compact = true)
+                            PostBlocks(c.blocks, onImage = {}, onExternal = onExternal, compact = true)
                         } else if (c.message.isNotBlank()) {
                             Txt(c.message, size = 13.sp, color = colors.onSurface, lineHeight = 1.45f)
                         }
@@ -10787,17 +10843,24 @@ private fun PostBlocks(
         }
         when (item) {
             is Block.Text -> RichPostText(item, onExternal, standard = standard)
-            is Block.Link -> Txt(
-                item.text,
-                modifier = Modifier
+            is Block.Link -> {
+                val pUid = profileUidFromText(item.url)
+                val linkMod = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable { onExternal(item.url) }
-                    .padding(horizontal = 2.dp, vertical = 1.dp),
-                size = 15.sp,
-                color = colors.accent,
-                align = if (standard) TextAlign.Start else null,
-                lineHeight = if (standard) 23f / 15f else 1.55f
-            )
+                    .then(
+                        if (pUid != null) Modifier.tapSpot(profileBoundsKey(pUid)) { onExternal(item.url) }
+                        else Modifier.clickable { onExternal(item.url) }
+                    )
+                    .padding(horizontal = 2.dp, vertical = 1.dp)
+                Txt(
+                    item.text,
+                    modifier = linkMod,
+                    size = 15.sp,
+                    color = colors.accent,
+                    align = if (standard) TextAlign.Start else null,
+                    lineHeight = if (standard) 23f / 15f else 1.55f
+                )
+            }
             is Block.Image -> PostImage(item, onImage)
             is Block.Attachment -> {
                 val at = LocalPostAttachments.current[item.url]
@@ -10900,8 +10963,19 @@ private fun PostTextParagraph(
     val dark = colors.onSurface.luminance() > 0.5f
     val accent = colors.accent
     val openLink = rememberUpdatedState(onOpen)
+    val layoutState = remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    val originState = remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val annotated = remember(block, dark, accent, colors.onSurface, standard) {
-        buildPostAnnotated(block, dark, colors.onSurface, accent, standard) { url -> openLink.value(url) }
+        buildPostAnnotated(block, dark, colors.onSurface, accent, standard) { url, start, end ->
+            val uid = profileUidFromText(url)
+            val layout = layoutState.value
+            if (uid != null && layout != null) {
+                textRangeBounds(layout, start, end, originState.value)?.let {
+                    openSpots[profileBoundsKey(uid)] = it
+                }
+            }
+            openLink.value(url)
+        }
     }
     val align = if (standard) TextAlign.Start else when (block.align) {
         PostAlign.Center -> TextAlign.Center
@@ -10928,13 +11002,16 @@ private fun PostTextParagraph(
     BasicText(
         text = annotated,
         inlineContent = inline,
-        modifier = Modifier.then(if (fillWidth) Modifier.fillMaxWidth() else Modifier),
+        modifier = Modifier
+            .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+            .onGloballyPositioned { originState.value = it.boundsInRoot().topLeft },
         style = TextStyle(
             color = colors.onSurface,
             fontSize = 15.sp,
             lineHeight = 23.sp,
             textAlign = align
-        )
+        ),
+        onTextLayout = { layoutState.value = it }
     )
 }
 
@@ -10950,7 +11027,7 @@ private fun buildPostAnnotated(
     fallback: Color,
     accent: Color,
     standard: Boolean = false,
-    onOpen: ((String) -> Unit)? = null,
+    onOpen: ((String, Int, Int) -> Unit)? = null,
 ): AnnotatedString = buildAnnotatedString {
     var cursor = 0
     val spots = block.images.sortedBy { it.index }
@@ -10998,7 +11075,7 @@ private fun buildPostAnnotated(
                 LinkAnnotation.Url(
                     m.url,
                     TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
-                    LinkInteractionListener { onOpen?.invoke(m.url) }
+                    LinkInteractionListener { onOpen?.invoke(m.url, start, end) }
                 ),
                 start,
                 end

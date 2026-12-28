@@ -283,79 +283,20 @@ internal fun MedalShopView(
                 IconImg(CouiIcons.Outlined.Search, 24.dp, Color.White)
             }
         }
-        AnimatedVisibility(
-            visible = searchOpen,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .windowInsetsPadding(WindowInsets.systemBars)
-                .imePadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            enter = slideInVertically(
-                animationSpec = tween(280, easing = FastOutSlowInEasing),
-                initialOffsetY = { it }
-            ) + fadeIn(tween(180, delayMillis = 20)),
-            exit = slideOutVertically(
-                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                targetOffsetY = { it }
-            ) + fadeOut(tween(160))
-        ) {
-            MedalSearchBar(
-                query = state.query,
-                onQuery = onQuery,
-                onClose = { closeSearch() }
+        if (searchOpen) {
+            // 复用首页搜索 FAB 展开的输入栏与过渡动画；勋章搜索实时过滤当前列表。
+            SearchDialog(
+                history = emptyList(),
+                onDeleteHistory = {},
+                onCancel = { closeSearch() },
+                onSearch = {},
+                backdrop = if (blurEnabled) fabBackdrop else null,
+                placeholder = "搜索勋章名称、作者或说明",
+                liveQuery = true,
+                initialText = state.query,
+                onQueryChange = onQuery,
+                recordResultSpot = false
             )
-        }
-    }
-}
-
-@Composable
-private fun MedalSearchBar(
-    query: String,
-    onQuery: (String) -> Unit,
-    onClose: () -> Unit
-) {
-    val colors = CouiTheme.colorScheme
-    var draft by remember { mutableStateOf(query) }
-    LaunchedEffect(query) { if (draft != query) draft = query }
-    val focusRequester = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) {
-        delay(140)
-        runCatching { focusRequester.requestFocus() }
-        keyboard?.show()
-    }
-    CardBox {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconImg(CouiIcons.Outlined.Search, 18.dp, colors.onSurfaceVariant)
-            Spacer(Modifier.width(10.dp))
-            BasicTextField(
-                value = draft,
-                onValueChange = {
-                    draft = it
-                    onQuery(it)
-                },
-                singleLine = true,
-                cursorBrush = SolidColor(colors.accent),
-                textStyle = TextStyle(color = colors.onSurface, fontSize = 14.sp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                modifier = Modifier.weight(1f).height(36.dp).focusRequester(focusRequester),
-                decorationBox = { inner ->
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isBlank()) Txt("搜索勋章名称、作者或说明", size = 13.sp, color = colors.onSurfaceVariant)
-                        inner()
-                    }
-                }
-            )
-            Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onClose),
-                contentAlignment = Alignment.Center
-            ) {
-                IconImg(CouiIcons.Filled.Close, 18.dp, colors.onSurfaceVariant)
-            }
         }
     }
 }

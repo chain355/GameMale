@@ -9000,19 +9000,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun profileUidFromText(raw: String): String? {
-        if (!raw.contains("gamemale.com", ignoreCase = true)) return null
-        val url = raw.replace("&amp;", "&")
-        Regex("""space-uid-([1-9]\d*)""").find(url)?.groupValues?.get(1)?.let { return it }
-        if (url.contains("home.php") && url.contains("mod=space")) {
-            val doParam = Regex("""[?&]do=([A-Za-z]+)""").find(url)?.groupValues?.get(1)
-            if (doParam == null || doParam == "index" || doParam == "profile") {
-                Regex("""[?&]uid=([1-9]\d*)""").find(url)?.groupValues?.get(1)?.let { return it }
-            }
-        }
-        return null
-    }
-
     private fun openExternal(url: String) {
         val profileUid = profileUidFromText(url)
         if (profileUid != null) {
