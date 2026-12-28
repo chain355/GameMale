@@ -666,8 +666,16 @@ object Messages {
         val html = Site.unwrapCdata(raw)
         val plain = runCatching { Jsoup.parse(html).text() }.getOrDefault(html)
         val text = plain + "\n" + html.replace(Regex("<[^>]+>"), " ")
-        if (text.contains("已是好友") || text.contains("已经是好友") || text.contains("已经是您的好友")) return true
-        return Regex("(已经|已)(批准|同意|添加|处理|通过)").containsMatchIn(text)
+        if (Regex("(已是|已经是|已经成为|已成为).{0,8}(好友|朋友)").containsMatchIn(text)) return true
+        if (Regex("(互为好友|加为好友|添加为好友|是您的好友|是你的好友)").containsMatchIn(text)) return true
+        return Regex("(已经|已)(批准|同意|添加|处理|通过)|(批准|同意|添加|处理|通过)过").containsMatchIn(text)
+    }
+
+    /** 站点返回明确失败提示（而不是「已经批准过」这类幂等成功）。 */
+    fun actionHardFailed(raw: String): Boolean {
+        val text = actionError(raw)
+        val bad = listOf("失败", "错误", "没有权限", "无权", "请先登录", "未登录", "验证码", "非法", "不能", "间隔", "频繁", "无效")
+        return bad.any { text.contains(it) }
     }
 
     fun parseDetail(html: String, uid: String, fallbackName: String): MessageDetailData {
@@ -1234,14 +1242,9 @@ internal fun MessageThreadScreen(
     val error = state.detailError
     val displayName = detail?.name?.takeIf { it.isNotBlank() } ?: name.ifBlank { "对方" }
     val blurEnabled = LocalDialogBlurEnabled.current && floatingChromeAllowed()
-    // 复用外层当前页的模糊录制源，避免在页面采样层里再嵌一层 capturePageBlur，
-    // 否则外层顶栏原生渐变模糊采不到正文。
-    val pageBlur = LocalDialogBlur.current
-    val localBlur = rememberPageBlur()
-    val composerBlur = pageBlur ?: localBlur
-    val composerBackdrop = rememberCouiBackdrop(drawSource = {
-        if (composerBlur.ready) drawLayer(composerBlur.layer)
-    })
+    // 直接复用外层页面已登记的整页采样源，不在正文里再挂采样源或嵌套录制层；
+    // 否则会和外层顶栏渐变模糊互相采样导致闪退。
+    val composerBackdrop = LocalPageBackdrop.current
     var draft by remember(uid) { mutableStateOf("") }
     var seenNonce by remember(uid) { mutableIntStateOf(state.detailSendNonce) }
     LaunchedEffect(state.detailSendNonce) {
@@ -1251,14 +1254,9 @@ internal fun MessageThreadScreen(
         }
     }
     Box(Modifier.fillMaxSize().background(colors.background)) {
-        Box(Modifier.matchParentSize().couiBackdrop(composerBackdrop))
         Box(
             Modifier
                 .fillMaxSize()
-                .then(
-                    if (pageBlur == null && blurEnabled) Modifier.capturePageBlur(localBlur)
-                    else Modifier
-                )
         ) {
             Box(Modifier.fillMaxSize().background(colors.background))
             when {

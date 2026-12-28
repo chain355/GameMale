@@ -3453,12 +3453,17 @@ class MainActivity : ComponentActivity() {
             val cur = messagesState.noticeAction ?: return@postForm
             if (cur.entryKey != action.entryKey || cur.kind != action.kind) return@postForm
             r.onSuccess { raw ->
+                val err = Messages.actionError(raw)
                 val already = Messages.actionAlreadyDone(action.kind, raw) ||
-                    Messages.actionAlreadyDone(action.kind, Messages.actionError(raw))
-                if (Messages.actionSucceeded(action.kind, raw) || already) {
+                    Messages.actionAlreadyDone(action.kind, err)
+                // 好友批准是幂等动作：只要站点没有给出明确失败提示，就按已批准处理，
+                // 避免各站点「已经批准过/已是好友」文案差异导致按钮状态不同步。
+                val idempotentOk = action.kind == "friend_add" && !Messages.actionHardFailed(err)
+                Diag.log("messages", "action result kind=" + action.kind + " already=" + already + " err=" + err.take(60))
+                if (Messages.actionSucceeded(action.kind, raw) || already || idempotentOk) {
                     completeNoticeAction(action.entryKey, action.kind, already = already)
                 } else {
-                    val msg = Messages.actionError(raw).ifBlank { "操作失败，请稍后重试" }
+                    val msg = err.ifBlank { "操作失败，请稍后重试" }
                     messagesState = messagesState.copy(
                         noticeAction = cur.copy(sending = false, error = msg)
                     )

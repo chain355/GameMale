@@ -161,8 +161,12 @@ class MessagesParseTest {
     @Test fun detectsAlreadyApprovedFriendRequest() {
         assertTrue(Messages.actionAlreadyDone("friend_add", "<root><![CDATA[<div>您已经批准过该好友申请</div>]]></root>"))
         assertTrue(Messages.actionAlreadyDone("friend_add", "<html><body>对方已经是您的好友</body></html>"))
+        assertTrue(Messages.actionAlreadyDone("friend_add", "<html><body>你们已经是朋友了</body></html>"))
+        assertTrue(Messages.actionAlreadyDone("friend_add", "<html><body>该申请已处理过</body></html>"))
         assertFalse(Messages.actionAlreadyDone("friend_add", "<root><![CDATA[<form><button>批准申请</button></form>]]></root>"))
         assertFalse(Messages.actionAlreadyDone("poke_reply", "<div>已经批准</div>"))
+        assertTrue(Messages.actionHardFailed("<div id=\"messagetext\">抱歉，您没有权限批准该申请</div>"))
+        assertFalse(Messages.actionHardFailed("<div id=\"messagetext\">你们已经是好友了</div>"))
     }
 
 }

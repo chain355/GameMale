@@ -1906,23 +1906,27 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
             // 这个节点不显示内容，只负责把当前页录制层登记成 COUI 顶栏/底栏/浮动按钮的采样源。
             // 之前只 remember 了 backdrop 却没挂到节点上，导致顶栏渐变模糊失效、底栏材质发白。
             Box(Modifier.matchParentSize().couiBackdrop(contentBackdrop))
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .then(if (pageBlurOn) Modifier.capturePageBlur(pageBlur) else Modifier)
+            CompositionLocalProvider(
+                LocalPageBackdrop provides if (pageBlurOn) contentBackdrop else null
             ) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .then(
-                            if (largeTopBar && largeBehavior != null)
-                                Modifier.largeBarContentShift(largeBehavior)
-                                    .nestedScroll(largeBehavior.nestedScrollConnection)
-                            else Modifier
-                        )
+                        .then(if (pageBlurOn) Modifier.capturePageBlur(pageBlur) else Modifier)
                 ) {
-                    Box(Modifier.fillMaxSize().background(host.colors.background))
-                    content()
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (largeTopBar && largeBehavior != null)
+                                    Modifier.largeBarContentShift(largeBehavior)
+                                        .nestedScroll(largeBehavior.nestedScrollConnection)
+                                else Modifier
+                            )
+                    ) {
+                        Box(Modifier.fillMaxSize().background(host.colors.background))
+                        content()
+                    }
                 }
             }
             TopBar(
@@ -6112,6 +6116,8 @@ internal val LocalOverlayChrome = compositionLocalOf<androidx.compose.runtime.Mu
 
 /** 弹窗面板、输入区共用的当前页模糊源；页面切换时由根布局更新。 */
 internal val LocalDialogBlur = compositionLocalOf<PageBlur?> { null }
+/** 当前页面已登记的整页采样源；底部输入栏等内部浮层复用它，避免在页面录制层里自采样。 */
+internal val LocalPageBackdrop = compositionLocalOf<CouiBackdrop?> { null }
 internal val LocalDialogBlurEnabled = compositionLocalOf { true }
 
 /**
