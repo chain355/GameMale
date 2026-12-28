@@ -120,6 +120,7 @@ data class MessageDeps(
     val state: MessagesState = MessagesState(),
     val onSelectLeaf: (Int, Int) -> Unit = { _, _ -> },
     val onRetry: (Int, Int) -> Unit = { _, _ -> },
+    val onRefresh: (Int, Int) -> Unit = { _, _ -> },
     val onPage: (Int, Int, Int) -> Unit = { _, _, _ -> },
     val onOpenEntry: (MessageEntry) -> Unit = {},
     val onMarkRead: (String) -> Unit = {},
@@ -150,6 +151,7 @@ data class ScenePageDeps(
     val onBack: () -> Unit = {},
     val onToggleDark: () -> Unit = {},
     val onDump: () -> Unit = {},
+    val onMarkAllMessagesRead: () -> Unit = {},
     val onDeleteSearchHistory: (String) -> Unit = {},
     val threadOf: (String) -> ThreadPage? = { null }
 )
@@ -1344,7 +1346,8 @@ class MainActivity : ComponentActivity() {
         onOpenMedalShop = { openMedalShop() },
         onOpenMyMedals = { openMyMedals() },
         onOpenMessages = { openMessages() },
-        messageHasNew = messagesState.hasNewMessage || messagesState.unreadTotal > 0
+        messageHasNew = !messagesState.localReadAll &&
+            (messagesState.hasNewMessage || messagesState.unreadTotal > 0)
     )
 
     private fun overlayDeps(): OverlayDeps = OverlayDeps(
@@ -1489,6 +1492,7 @@ class MainActivity : ComponentActivity() {
                 applyStatusBar()
             },
             onDump = { dumpHtml("debug") },
+            onMarkAllMessagesRead = { markAllMessagesRead() },
             onDeleteSearchHistory = { q -> removeSearchHistory(q) },
             threadOf = { threadFor(it) }
         ),
@@ -1496,6 +1500,7 @@ class MainActivity : ComponentActivity() {
             state = messagesState,
             onSelectLeaf = { category, sub -> selectMessageLeaf(category, sub) },
             onRetry = { category, sub -> retryMessageLeaf(category, sub) },
+            onRefresh = { category, sub -> refreshMessageLeaf(category, sub) },
             onPage = { category, sub, page -> pageMessageLeaf(category, sub, page) },
             onOpenEntry = { entry ->
                 if (entry.pmUid.isNotBlank()) openMessageThread(entry.pmUid, entry.title)
@@ -3131,6 +3136,16 @@ class MainActivity : ComponentActivity() {
         loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
     }
 
+    /** 消息列表下拉刷新：强制重新请求当前页，并把 refreshingUrl 交给刷新动画。 */
+    private fun refreshMessageLeaf(category: Int, sub: Int) {
+        val leaf = Messages.leafOf(category, sub)
+        val page = messagesState.leafPages[leaf.index] ?: 1
+        val url = Messages.urlOfLeaf(leaf.index, page)
+        if (messagesState.loadingUrl == url) return
+        messagesState = messagesState.copy(refreshingUrl = url)
+        loadMessageList(url, fresh = true, refreshing = true)
+    }
+
     private fun pageMessageLeaf(category: Int, sub: Int, page: Int) {
         val leaf = Messages.leafOf(category, sub)
         val next = page.coerceAtLeast(1)
@@ -3160,7 +3175,7 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
-    private fun loadMessageList(url: String, fresh: Boolean = false) {
+    private fun loadMessageList(url: String, fresh: Boolean = false, refreshing: Boolean = false) {
         if (!fresh && messagesState.pages.containsKey(url)) return
         if (messagesState.loadingUrl == url) return
         val now = System.currentTimeMillis()
@@ -3168,23 +3183,27 @@ class MainActivity : ComponentActivity() {
         messageLoadCooldown[url] = now
         messagesState = messagesState.copy(
             loadingUrl = url,
+            refreshingUrl = if (refreshing) url else messagesState.refreshingUrl,
             needLogin = false,
             errors = messagesState.errors - url
         )
-        Diag.log("messages", "load url=" + url)
+        fun finished(state: MessagesState): MessagesState = state.copy(
+            loadingUrl = if (state.loadingUrl == url) null else state.loadingUrl,
+            refreshingUrl = if (state.refreshingUrl == url) null else state.refreshingUrl,
+        )
+        Diag.log("messages", "load url=" + url + (if (refreshing) " refreshing=true" else ""))
         fetchPage(url, fresh) { r ->
             r.onSuccess { html ->
                 if (Messages.isLoginPage(html)) {
                     if (messagesState.loadingUrl == url) {
-                        messagesState = messagesState.copy(loadingUrl = null, needLogin = true)
+                        messagesState = finished(messagesState).copy(needLogin = true)
                     }
                     return@onSuccess
                 }
                 if (!Messages.looksLikeMessageList(html)) {
                     Diag.log("messages", "load incomplete len=" + html.length + " url=" + url)
                     if (messagesState.loadingUrl == url) {
-                        messagesState = messagesState.copy(
-                            loadingUrl = null,
+                        messagesState = finished(messagesState).copy(
                             errors = messagesState.errors + (url to "消息加载失败，请检查网络后重试")
                         )
                     }
@@ -3192,16 +3211,14 @@ class MainActivity : ComponentActivity() {
                 }
                 bgParse({ Messages.parseList(html, url) to Messages.parseMeta(html) }) { parsed ->
                     parsed.onSuccess { (data, meta) ->
-                        messagesState = messagesState.copy(
-                            loadingUrl = if (messagesState.loadingUrl == url) null else messagesState.loadingUrl,
+                        messagesState = finished(messagesState).copy(
                             pages = messagesState.pages + (url to data),
                             errors = messagesState.errors - url
                         )
                         applyMessageMeta(meta, url, data)
                     }.onFailure { e ->
                         if (messagesState.loadingUrl == url) {
-                            messagesState = messagesState.copy(
-                                loadingUrl = null,
+                            messagesState = finished(messagesState).copy(
                                 errors = messagesState.errors + (url to ("消息加载失败：" + (e.message ?: "解析出错")))
                             )
                         }
@@ -3209,8 +3226,7 @@ class MainActivity : ComponentActivity() {
                 }
             }.onFailure { e ->
                 if (messagesState.loadingUrl == url) {
-                    messagesState = messagesState.copy(
-                        loadingUrl = null,
+                    messagesState = finished(messagesState).copy(
                         errors = messagesState.errors + (url to ("消息加载失败：" + (e.message ?: "网络错误")))
                     )
                 }
@@ -3233,6 +3249,25 @@ class MainActivity : ComponentActivity() {
             nextLeaves.putAll(messagesState.unreadLeaves)
         }
         val localUnread = data.entries.count { it.unread && it.key !in messagesState.readKeys }
+        if (messagesState.localReadAll) {
+            if (localUnread == 0) {
+                // 手动全部已读后，服务端旧计数在刷新时先不回流；等出现新未读条目再恢复提示。
+                messagesState = messagesState.copy(
+                    unreadLeaves = emptyMap(),
+                    unreadCategories = emptyMap(),
+                    hasNewMessage = false,
+                )
+                return
+            }
+            // 出现了本地已读集合之外的新未读条目：解除压制，只把这次新未读计入当前叶子。
+            messagesState = messagesState.copy(
+                unreadLeaves = if (leafIdx >= 0) mapOf(leafIdx to localUnread) else emptyMap(),
+                unreadCategories = if (leafCat >= 0) mapOf(leafCat to localUnread) else emptyMap(),
+                hasNewMessage = true,
+                localReadAll = false,
+            )
+            return
+        }
         if (leafIdx >= 0) {
             val count = maxOf(meta.leafCounts[leafIdx] ?: 0, localUnread)
             if (count > 0) nextLeaves[leafIdx] = count else nextLeaves.remove(leafIdx)
@@ -3258,6 +3293,65 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** 扫把按钮：本地先把所有已加载消息标为已读并清空红点，再尽力同步站点的已读接口。 */
+    private fun markAllMessagesRead() {
+        ensureMessagesReadLoaded()
+        val oldRead = messagesState.readKeys
+        val entries = messagesState.pages.values.flatMap { it.entries }
+        val nextRead = oldRead + entries.map { it.key }
+        if (nextRead != oldRead) {
+            getSharedPreferences("gm", MODE_PRIVATE).edit()
+                .putStringSet("readMessages", HashSet(nextRead))
+                .apply()
+        }
+        messagesState = messagesState.copy(
+            readKeys = nextRead,
+            unreadLeaves = emptyMap(),
+            unreadCategories = emptyMap(),
+            hasNewMessage = false,
+            localReadAll = true,
+        )
+        val target = entries.filter { it.key !in oldRead && (it.unread || it.approveUrl.isNotBlank()) }
+        val pmPlids = target.filter { it.key.startsWith("pm:") }
+            .map { it.key.removePrefix("pm:") }
+            .filter { it.isNotBlank() && it.all(Char::isDigit) }
+            .distinct()
+        val ignoreUrls = target.map { it.ignoreUrl }
+            .filter { it.isNotBlank() }
+            .distinct()
+        Diag.log("messages", "mark-all read pm=" + pmPlids.size + " ignore=" + ignoreUrls.size)
+        val callbacks = ArrayList<((Boolean) -> Unit) -> Unit>()
+        if (pmPlids.isNotEmpty()) {
+            val url = SITE + "home.php?mod=spacecp&ac=pm&op=setpmstatus&plids=" +
+                pmPlids.joinToString(",") + "&inajax=1"
+            callbacks.add { done ->
+                HttpFetch.get(desktopFetchUrl(url), SITE) { r ->
+                    Diag.log("messages", "mark-all pm ok=" + r.isSuccess)
+                    done(r.isSuccess)
+                }
+            }
+        }
+        for (ignore in ignoreUrls) {
+            callbacks.add { done ->
+                HttpFetch.get(desktopFetchUrl(ignore), SITE) { r ->
+                    Diag.log("messages", "mark-all ignore ok=" + r.isSuccess)
+                    done(r.isSuccess)
+                }
+            }
+        }
+        if (callbacks.isEmpty()) {
+            toast("已全部标记为已读")
+            return
+        }
+        var left = callbacks.size
+        fun finishOne(ok: Boolean) {
+            left -= 1
+            if (left <= 0) main.postDelayed({ checkNewMessages(force = true) }, 350L)
+        }
+        toast("已全部标记为已读")
+        for (cb in callbacks) cb { ok -> finishOne(ok) }
+    }
+
     /** 轻量探测站点首页标题是否闪烁/带「【新消息】」，用于「我的」页消息卡片红点。 */
     private fun checkNewMessages(force: Boolean = false) {
         if (!::fetcher.isInitialized || !loggedIn) return
@@ -3269,6 +3363,13 @@ class MainActivity : ComponentActivity() {
                 if (Messages.isLoginPage(html)) return@onSuccess
                 val meta = Messages.parseMeta(html)
                 val has = meta.hasNewTitle || meta.categoryCounts.values.any { it > 0 }
+                if (messagesState.localReadAll) {
+                    // 站点标题/分类计数还没被服务端清掉时，不把旧未读重新点成红点；
+                    // 若服务端已无新消息，则解除压制，后续真正的新消息可以正常提示。
+                    if (!has) messagesState = messagesState.copy(localReadAll = false, hasNewMessage = false)
+                    Diag.log("messages", "new-check suppressed localReadAll has=" + has)
+                    return@onSuccess
+                }
                 if (messagesState.hasNewMessage != has) {
                     messagesState = messagesState.copy(hasNewMessage = has)
                 }
@@ -5982,6 +6083,12 @@ class MainActivity : ComponentActivity() {
                         load(currentFollowUrl())
                     }
                 }
+            }
+            AppRoute.Messages -> {
+                // 从私信详情/帖子详情返回消息页时强制刷新当前列表，让服务端已读后的未读括号数回落。
+                val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
+                val page = messagesState.leafPages[leaf.index] ?: 1
+                loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
             }
             else -> {}
         }

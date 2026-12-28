@@ -28,6 +28,7 @@ class MessagesParseTest {
         assertEquals(2, data.entries.size)
         assertEquals("毛茸茸兽兽", data.entries[0].title)
         assertTrue(data.entries[0].spans.joinToString("") { it.text }.contains("拍拍肩膀"))
+        assertTrue(data.entries[0].ignoreUrl.contains("op=ignore"))
         assertEquals("陷身", data.entries[1].title)
         assertTrue(data.entries[1].spans.joinToString("") { it.text }.contains("握个手"))
     }

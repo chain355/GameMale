@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -72,6 +73,8 @@ data class MessageEntry(
     val approveUrl: String = "",
     /** 提醒类消息里的「回打招呼」入口。 */
     val replyUrl: String = "",
+    /** 提醒类消息里的「忽略/标为已读」链接。 */
+    val ignoreUrl: String = "",
     /** 列表页里的全局 formhash，弹窗表单缺字段时兜底。 */
     val formHash: String = "",
     val senderUid: String = "",
@@ -168,6 +171,8 @@ data class MessagesState(
     val detailError: String? = null,
     val detailSending: Boolean = false,
     val detailSendNonce: Int = 0,
+    /** 正在下拉刷新的列表 URL，用于驱动刷新动画。 */
+    val refreshingUrl: String? = null,
     val readKeys: Set<String> = emptySet(),
     /** 各叶子消息列表的未读数（解析自消息页标签后的括号数字 + 本地未读条目兜底）。 */
     val unreadLeaves: Map<Int, Int> = emptyMap(),
@@ -175,6 +180,8 @@ data class MessagesState(
     val unreadCategories: Map<Int, Int> = emptyMap(),
     /** 首页标题曾出现「【新消息】」/ 消息页解析出未读时为 true。 */
     val hasNewMessage: Boolean = false,
+    /** 用户点了「全部标为已读」；服务端未读尚未刷新期间先压住旧未读与首页红点。 */
+    val localReadAll: Boolean = false,
     /** 当前打开的好友批准/回打招呼弹窗。 */
     val noticeAction: NoticeActionState? = null,
 ) {
@@ -361,6 +368,7 @@ object Messages {
             val replyUrl = actionLinks.firstOrNull {
                 it.contains("ac=poke") && it.contains("op=reply")
             }.orEmpty()
+            val ignoreUrl = actionLinks.firstOrNull { it.contains("op=ignore") }.orEmpty()
             val clone = body.clone()
             // 屏蔽/忽略/回打招呼/批准申请是动作按钮，不属于消息正文，也不应当成超链接展示。
             clone.select("a.d, a.xw1, a.lit").remove()
@@ -392,6 +400,7 @@ object Messages {
                     primaryUrl = primary,
                     approveUrl = approveUrl,
                     replyUrl = replyUrl,
+                    ignoreUrl = ignoreUrl,
                     formHash = docFormHash,
                     senderUid = senderUid,
                 )
@@ -839,6 +848,7 @@ internal fun MessagesScreen(
     state: MessagesState,
     onSelectLeaf: (Int, Int) -> Unit,
     onRetry: (Int, Int) -> Unit,
+    onRefresh: (Int, Int) -> Unit,
     onPage: (Int, Int, Int) -> Unit,
     onOpenEntry: (MessageEntry) -> Unit,
     onMarkRead: (String) -> Unit,
@@ -925,6 +935,8 @@ internal fun MessagesScreen(
                 error = state.errors[url],
                 needLogin = state.needLogin,
                 readKeys = state.readKeys,
+                refreshing = state.refreshingUrl == url,
+                onRefresh = { onRefresh(leaf.category, leaf.sub) },
                 onRetry = { onRetry(leaf.category, leaf.sub) },
                 onPage = { page -> onPage(leaf.category, leaf.sub, page) },
                 onOpenEntry = onOpenEntry,
@@ -947,6 +959,8 @@ private fun MessageLeafPage(
     error: String?,
     needLogin: Boolean,
     readKeys: Set<String>,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     onRetry: () -> Unit,
     onPage: (Int) -> Unit,
     onOpenEntry: (MessageEntry) -> Unit,
@@ -956,6 +970,13 @@ private fun MessageLeafPage(
     onNoticeAction: (MessageEntry, String) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
+    val listState = rememberLazyListState()
+    DiscoverPull(
+        refreshing = refreshing,
+        onRefresh = onRefresh,
+        atTop = { !listState.canScrollBackward },
+        modifier = Modifier.fillMaxSize(),
+    ) {
     when {
         needLogin -> {
             MessagePlaceholder("登录后查看消息") {
@@ -984,6 +1005,7 @@ private fun MessageLeafPage(
         else -> {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
+                state = listState,
                 contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1088,6 +1110,7 @@ private fun MessageLeafPage(
                 }
             }
         }
+    }
     }
 }
 

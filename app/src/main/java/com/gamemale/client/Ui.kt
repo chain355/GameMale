@@ -44,6 +44,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.runtime.CompositionLocalProvider
@@ -391,6 +392,26 @@ private val ReplyVector: ImageVector by lazy {
             lineTo(3.0f, 8.2f)
             curveTo(3.0f, 5.3f, 5.0f, 3.2f, 8.0f, 3.2f)
             close()
+        }
+    }.build()
+}
+
+/** 消息页「全部标为已读」扫把图标（COUI 图标集没有扫把，这里自绘线稿）。 */
+private val BroomVector: ImageVector by lazy {
+    ImageVector.Builder("Broom", 24.dp, 24.dp, 24f, 24f).apply {
+        path(stroke = SolidColor(Color.White), strokeLineWidth = 1.8f, strokeLineJoin = StrokeJoin.Round) {
+            moveTo(19.2f, 4.8f)
+            lineTo(11.2f, 12.8f)
+            moveTo(12.9f, 10.7f)
+            curveTo(9.2f, 12.5f, 7.1f, 15.7f, 6.1f, 20.2f)
+            curveTo(10.4f, 19.2f, 13.6f, 17.2f, 15.7f, 13.5f)
+            close()
+            moveTo(8.9f, 13.4f)
+            lineTo(10.9f, 18.3f)
+            moveTo(10.8f, 12.5f)
+            lineTo(12.8f, 17.1f)
+            moveTo(12.7f, 11.8f)
+            lineTo(14.5f, 15.9f)
         }
     }.build()
 }
@@ -1929,7 +1950,9 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
                 loggedIn = host.loggedIn,
                 avatarUrl = host.avatarUrl,
                 avatarInert = page is AppRoute.Settings || page == AppRoute.Attachments || page == AppRoute.DataManage,
-                showAvatar = page !is AppRoute.Settings && page != AppRoute.DataManage,
+                showAvatar = page !is AppRoute.Settings && page != AppRoute.DataManage && page != AppRoute.Messages,
+                showClearUnread = page == AppRoute.Messages,
+                onClearUnread = host.scene.onMarkAllMessagesRead,
                 onShare = host.scene.onShare,
                 onDump = host.scene.onDump,
                 titleClickable = page !is AppRoute.Settings && page != AppRoute.DataManage,
@@ -3435,6 +3458,7 @@ fun AppUi(
                                         state = overlay.messages.state,
                                         onSelectLeaf = overlay.messages.onSelectLeaf,
                                         onRetry = overlay.messages.onRetry,
+                                        onRefresh = overlay.messages.onRefresh,
                                         onPage = overlay.messages.onPage,
                                         onOpenEntry = overlay.messages.onOpenEntry,
                                         onMarkRead = overlay.messages.onMarkRead,
@@ -4831,6 +4855,8 @@ private fun TopBar(
     avatarUrl: String?,
     avatarInert: Boolean = false,
     showAvatar: Boolean = true,
+    showClearUnread: Boolean = false,
+    onClearUnread: () -> Unit = {},
     showSettings: Boolean = false,
     onAvatar: () -> Unit = {},
     onBack: () -> Unit,
@@ -4959,6 +4985,11 @@ private fun TopBar(
                                 color = colors.onSurface
                             )
                         }
+                    } else if (showClearUnread) {
+                        CouiTopAppBarButton(
+                            modifier = Modifier.markSpot("mark-read-all"),
+                            onClick = onClearUnread,
+                        ) { IconImg(BroomVector, 20.dp, colors.onSurface) }
                     } else if (showAvatar) {
                         CouiTopAppBarButton(
                             modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
@@ -5028,6 +5059,11 @@ private fun TopBar(
                             color = colors.onSurface
                         )
                     }
+                } else if (showClearUnread) {
+                    CouiTopAppBarButton(
+                        modifier = Modifier.markSpot("mark-read-all"),
+                        onClick = onClearUnread,
+                    ) { IconImg(BroomVector, 20.dp, colors.onSurface) }
                 } else if (showAvatar) {
                     CouiTopAppBarButton(
                         modifier = (if (menuAnchor != null) Modifier.couiMenuAnchor(menuAnchor) else Modifier)
@@ -5097,6 +5133,13 @@ private fun TopBar(
                         backdrop = backdrop,
                         blurPx = 0f,
                     )
+                } else if (showClearUnread) {
+                    CouiCircleButton(
+                        BroomVector,
+                        onClearUnread,
+                        backdrop = backdrop,
+                        blurPx = 0f,
+                    )
                 } else if (showAvatar) {
                     Box(
                         Modifier
@@ -5152,6 +5195,12 @@ private fun TopBar(
                     if (selectionAllSelected) CouiIcons.Filled.Close else CouiIcons.Outlined.ListFilter,
                     onSelectAll,
                     backdrop = null
+                )
+            } else if (showClearUnread) {
+                CouiCircleButton(
+                    BroomVector,
+                    onClearUnread,
+                    backdrop = null,
                 )
             } else if (showAvatar) {
                 Box(
@@ -8036,7 +8085,7 @@ private fun DiscoverBoardsPane(
 }
 
 @Composable
-private fun DiscoverPull(
+internal fun DiscoverPull(
     refreshing: Boolean,
     onRefresh: () -> Unit,
     atTop: () -> Boolean,
@@ -13690,7 +13739,7 @@ private fun ProfileFeatureCard(
     Box(
         modifier
             .clip(RoundedCornerShape(18.dp))
-            .background(colors.container)
+            .background(colors.container.copy(alpha = 0.72f))
             .clickable { onClick() }
     ) {
         Column(
@@ -14223,17 +14272,18 @@ private fun ProfileContent(
                 profilePager(listTop, listTop)
             }
         }
-        // 分段标签放在模糊采样层之外，避免 TopAppBarSurface 采样到包含自身的图层；
-        // 吸顶后仍复用同一个 listBackdrop 与同样参数的渐变模糊。
-        if (own && !blocked) {
+        // 顶栏与吸顶分段标签共用一张连续渐变模糊面，避免两个 TopAppBarSurface 拼接处出现断层；
+        // 仍在采样层之外，不会把自身录进 listBackdrop。
+        if (own) {
+            val stickyHeight = if (!blocked && ownChipsStuck) barInset + ownChipsDp else barInset
             Box(
                 Modifier
                     .align(Alignment.TopStart)
                     .fillMaxWidth()
-                    .padding(top = barInset + ownRemainInfoDp)
+                    .height(stickyHeight)
                     .zIndex(2f)
             ) {
-                if (ownChipsStuck && blurBg) {
+                if (blurBg) {
                     TopAppBarSurface(
                         modifier = Modifier.matchParentSize(),
                         backdrop = listBackdrop,
@@ -14241,29 +14291,24 @@ private fun ProfileContent(
                         gradientSpeed = 3f,
                         gradientColor = colors.background,
                         dark = CouiTheme.isDark,
-                    ) { Box(Modifier.fillMaxSize()) }
-                }
-                Box(Modifier.fillMaxWidth().onSizeChanged { ownChipsPx.intValue = it.height }) {
-                    headerChips()
-                }
-            }
-        }
-        if (own) {
-            // 固定顶栏材质：给系统状态栏与大标题提供模糊/实底，滚动内容从下面穿过。
-            Box(Modifier.align(Alignment.TopStart).fillMaxWidth().zIndex(3f)) {
-                if (blurBg) {
-                    TopAppBarSurface(
-                        modifier = Modifier.fillMaxWidth(),
-                        backdrop = listBackdrop,
-                        referenceBlurRadius = with(density) { 30f.toDp() },
-                        gradientSpeed = 3f,
-                        gradientColor = colors.background,
-                        dark = CouiTheme.isDark,
                     ) {
-                        Box(Modifier.fillMaxWidth().height(barInset))
+                        Box(Modifier.fillMaxSize())
                     }
                 } else {
-                    Box(Modifier.fillMaxWidth().height(barInset).background(colors.background))
+                    Box(Modifier.fillMaxSize().background(colors.background))
+                }
+            }
+            if (!blocked) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .fillMaxWidth()
+                        .padding(top = barInset + ownRemainInfoDp)
+                        .zIndex(3f)
+                ) {
+                    Box(Modifier.fillMaxWidth().onSizeChanged { ownChipsPx.intValue = it.height }) {
+                        headerChips()
+                    }
                 }
             }
         } else {
