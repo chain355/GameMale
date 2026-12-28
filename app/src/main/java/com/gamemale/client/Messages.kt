@@ -56,7 +56,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
-import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.segmentbutton.SegmentedControl
 import com.itos.coui.theme.CouiTheme
@@ -1242,9 +1241,19 @@ internal fun MessageThreadScreen(
     val loading = state.detailLoadingUid == uid || (detail == null && state.detailError == null)
     val error = state.detailError
     val displayName = detail?.name?.takeIf { it.isNotBlank() } ?: name.ifBlank { "对方" }
-    // 输入栏使用独立的窗口级模糊源：既能有 COUI 原生材质，又不会与顶栏的整页采样源冲突。
-    val composerBackdrop = rememberCouiWindowBackdrop()
-    val composerBlur = LocalDialogBlurEnabled.current && floatingChromeAllowed()
+    val blurEnabled = LocalDialogBlurEnabled.current && floatingChromeAllowed()
+    // 消息页同款方案：只录制正文列表，顶栏渐变模糊和底部输入栏都从这份列表采样；
+    // 输入栏自身不进采样层，避免自采样递归闪退，也不与外层整页采样冲突。
+    val listBlur = rememberPageBlur()
+    val listBackdrop = rememberCouiBackdrop(drawSource = {
+        if (listBlur.ready) drawLayer(listBlur.layer)
+    })
+    // 输入栏和顶栏各自持有一枚 backdrop（同一份列表采样层），避免两个组件争用同一个 renderer。
+    val composerBackdrop = rememberCouiBackdrop(drawSource = {
+        if (listBlur.ready) drawLayer(listBlur.layer)
+    })
+    val overlayChrome = LocalOverlayChrome.current
+    SideEffect { if (overlayChrome != null) overlayChrome.value = blurEnabled }
     var draft by remember(uid) { mutableStateOf("") }
     var seenNonce by remember(uid) { mutableIntStateOf(state.detailSendNonce) }
     LaunchedEffect(state.detailSendNonce) {
@@ -1254,9 +1263,11 @@ internal fun MessageThreadScreen(
         }
     }
     Box(Modifier.fillMaxSize().background(colors.background)) {
+        Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
         Box(
             Modifier
                 .fillMaxSize()
+                .then(if (blurEnabled) Modifier.capturePageBlur(listBlur) else Modifier)
         ) {
             Box(Modifier.fillMaxSize().background(colors.background))
             when {
@@ -1386,6 +1397,14 @@ internal fun MessageThreadScreen(
                 }
             }
         }
+        if (blurEnabled) {
+            OverlayScrollHeader(
+                onHeight = {},
+                backdrop = listBackdrop,
+            ) {
+                Spacer(Modifier.height(48.dp))
+            }
+        }
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -1400,7 +1419,7 @@ internal fun MessageThreadScreen(
                     val text = input.trim()
                     if (!state.detailSending && text.isNotEmpty()) onSendMessage(text)
                 },
-                backdrop = if (composerBlur) composerBackdrop else null,
+                backdrop = if (blurEnabled) composerBackdrop else null,
                 stateKey = uid,
                 autoFocus = false,
                 enabled = detail != null && !state.detailSending,
