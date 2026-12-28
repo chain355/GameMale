@@ -118,16 +118,16 @@ data class MedalDeps(
 /** 「消息」页与私信详情页状态和回调。 */
 data class MessageDeps(
     val state: MessagesState = MessagesState(),
-    val onSelectCategory: (Int) -> Unit = {},
-    val onSelectSub: (Int) -> Unit = {},
-    val onRetry: () -> Unit = {},
-    val onPage: (Int) -> Unit = {},
+    val onSelectLeaf: (Int, Int) -> Unit = { _, _ -> },
+    val onRetry: (Int, Int) -> Unit = { _, _ -> },
+    val onPage: (Int, Int, Int) -> Unit = { _, _, _ -> },
     val onOpenEntry: (MessageEntry) -> Unit = {},
     val onMarkRead: (String) -> Unit = {},
     val onOpenUrl: (String) -> Unit = {},
     val onOpenThread: (String, String) -> Unit = { _, _ -> },
     val onRetryDetail: (String) -> Unit = {},
     val onLogin: () -> Unit = {},
+    val onSendMessage: (String) -> Unit = {},
 )
 
 /** 页面顶栏/菜单用到的回调，避免 AppUi 再把这些参数传进 SceneHost。 */
@@ -1487,19 +1487,9 @@ class MainActivity : ComponentActivity() {
         ),
         messages = MessageDeps(
             state = messagesState,
-            onSelectCategory = { category ->
-                messagesState = messagesState.copy(category = category, subIndex = 0, page = 1)
-                loadMessageList(Messages.url(category, 0, 1), fresh = false)
-            },
-            onSelectSub = { sub ->
-                messagesState = messagesState.copy(subIndex = sub, page = 1)
-                loadMessageList(Messages.url(messagesState.category, sub, 1), fresh = false)
-            },
-            onRetry = { loadMessageList(Messages.url(messagesState.category, messagesState.subIndex, messagesState.page), fresh = true) },
-            onPage = { page ->
-                messagesState = messagesState.copy(page = page.coerceAtLeast(1))
-                loadMessageList(Messages.url(messagesState.category, messagesState.subIndex, page.coerceAtLeast(1)), fresh = false)
-            },
+            onSelectLeaf = { category, sub -> selectMessageLeaf(category, sub) },
+            onRetry = { category, sub -> retryMessageLeaf(category, sub) },
+            onPage = { category, sub, page -> pageMessageLeaf(category, sub, page) },
             onOpenEntry = { entry ->
                 if (entry.pmUid.isNotBlank()) openMessageThread(entry.pmUid, entry.title)
                 else if (entry.primaryUrl.isNotBlank()) openExternal(entry.primaryUrl)
@@ -1508,7 +1498,8 @@ class MainActivity : ComponentActivity() {
             onOpenUrl = { url -> openExternal(url) },
             onOpenThread = { uid, name -> openMessageThread(uid, name) },
             onRetryDetail = { uid -> loadMessageDetail(uid, fresh = true) },
-            onLogin = { openLogin() }
+            onLogin = { openLogin() },
+            onSendMessage = { text -> sendPrivateMessage(text) }
         ),
         swipe = currentSwipeDeps(),
         onOpenTag = { url, title -> openTagPage(url, title) }
@@ -3108,7 +3099,34 @@ class MainActivity : ComponentActivity() {
     private fun openMessages() {
         ensureMessagesReadLoaded()
         if (routes.top !is AppRoute.Messages) routes.push(AppRoute.Messages)
-        loadMessageList(Messages.url(messagesState.category, messagesState.subIndex, messagesState.page), fresh = false)
+        val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
+        val page = messagesState.leafPages[leaf.index] ?: 1
+        loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = false)
+    }
+
+    /** 消息页横切/点击分类后的统一入口：记录当前叶子与页码，并加载对应列表。 */
+    private fun selectMessageLeaf(category: Int, sub: Int) {
+        val leaf = Messages.leafOf(category, sub)
+        messagesState = messagesState.copy(category = leaf.category, subIndex = leaf.sub)
+        val page = messagesState.leafPages[leaf.index] ?: 1
+        loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = false)
+    }
+
+    private fun retryMessageLeaf(category: Int, sub: Int) {
+        val leaf = Messages.leafOf(category, sub)
+        val page = messagesState.leafPages[leaf.index] ?: 1
+        loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
+    }
+
+    private fun pageMessageLeaf(category: Int, sub: Int, page: Int) {
+        val leaf = Messages.leafOf(category, sub)
+        val next = page.coerceAtLeast(1)
+        messagesState = messagesState.copy(
+            category = leaf.category,
+            subIndex = leaf.sub,
+            leafPages = messagesState.leafPages + (leaf.index to next)
+        )
+        loadMessageList(Messages.urlOfLeaf(leaf.index, next), fresh = false)
     }
 
     private fun ensureMessagesReadLoaded() {
@@ -3222,6 +3240,52 @@ class MainActivity : ComponentActivity() {
                         detailLoadingUid = null,
                         detailError = "消息加载失败：" + (e.message ?: "网络错误")
                     )
+                }
+            }
+        }
+    }
+
+    /** 在私信详情页底部发送消息；成功后清空输入框并刷新当前会话。 */
+    private fun sendPrivateMessage(text: String) {
+        val draft = text.trim()
+        if (draft.isEmpty() || messagesState.detailSending) return
+        val detail = messagesState.detail ?: return
+        val uid = detail.uid
+        if (uid.isBlank() || detail.sendAction.isBlank() || detail.formHash.isBlank()) {
+            toast("消息表单尚未加载完成，请稍后重试")
+            return
+        }
+        messagesState = messagesState.copy(detailSending = true)
+        val fields = listOf(
+            "formhash" to detail.formHash,
+            "topmuid" to detail.topUid.ifBlank { uid },
+            "message" to draft,
+            "pmsubmit" to "true",
+        )
+        Diag.log("messages", "send uid=" + uid)
+        fetcher.postForm(detail.sendAction, fields) { r ->
+            runOnUiThread {
+                if (messagesState.detailUid != uid) return@runOnUiThread
+                r.onSuccess { raw ->
+                    val (ok, msg) = Messages.sendResult(raw)
+                    if (ok) {
+                        messagesState = messagesState.copy(
+                            detailSending = false,
+                            detailSendNonce = messagesState.detailSendNonce + 1,
+                        )
+                        loadMessageDetail(uid, fresh = true)
+                        val leaf = Messages.leafOf(messagesState.category, messagesState.subIndex)
+                        val page = messagesState.leafPages[leaf.index] ?: 1
+                        if (leaf.category == Messages.CATEGORY_PM) {
+                            loadMessageList(Messages.urlOfLeaf(leaf.index, page), fresh = true)
+                        }
+                    } else {
+                        messagesState = messagesState.copy(detailSending = false)
+                        toast(msg.ifBlank { "消息发送失败" })
+                    }
+                }.onFailure { e ->
+                    messagesState = messagesState.copy(detailSending = false)
+                    toast("消息发送失败：" + (e.message ?: "网络错误"))
                 }
             }
         }

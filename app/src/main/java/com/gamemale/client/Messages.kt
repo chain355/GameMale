@@ -11,38 +11,50 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.segmentbutton.SegmentedControl
 import com.itos.coui.theme.CouiTheme
+import kotlinx.coroutines.launch
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 
@@ -79,13 +91,17 @@ data class MessageDetailData(
     val uid: String = "",
     val name: String = "",
     val items: List<MessageDetailItem> = emptyList(),
+    val sendAction: String = "",
+    val formHash: String = "",
+    val topUid: String = "",
 )
 
 /** 消息页状态（MainActivity 持有，切换页面后保留）。 */
 data class MessagesState(
     val category: Int = 0,
     val subIndex: Int = 0,
-    val page: Int = 1,
+    /** 每个叶子列表当前停留的页码。 */
+    val leafPages: Map<Int, Int> = emptyMap(),
     val pages: Map<String, MessageListData> = emptyMap(),
     val loadingUrl: String? = null,
     val errors: Map<String, String> = emptyMap(),
@@ -94,33 +110,89 @@ data class MessagesState(
     val detailUid: String = "",
     val detailLoadingUid: String? = null,
     val detailError: String? = null,
+    val detailSending: Boolean = false,
+    val detailSendNonce: Int = 0,
     val readKeys: Set<String> = emptySet(),
+)
+
+data class MessageLeaf(
+    val index: Int,
+    val category: Int,
+    val sub: Int,
+    val label: String,
+    val baseUrl: String,
 )
 
 object Messages {
     const val CATEGORY_PM = 0
-    const val CATEGORY_NOTICE = 1
+    const val CATEGORY_INTERACTIVE = 1
+    const val CATEGORY_POST = 2
+    const val CATEGORY_SYSTEM = 3
+    const val CATEGORY_APP = 4
 
-    val categoryLabels = listOf("私信", "提醒")
-    val pmLabels = listOf("私人", "公共")
-    val noticeLabels = listOf("互动", "帖子", "系统", "应用")
+    /** 顶部分段选择器：五个分类都用两字，避免窄屏截断。 */
+    val categoryLabels = listOf("私信", "互动", "帖子", "系统", "应用")
+
+    /** 每个分类下的细分消息类型（顺序、名称与站点页面一致）。 */
+    val subEntries: List<List<Pair<String, String>>> = listOf(
+        listOf(
+            "私人" to "do=pm&filter=privatepm",
+            "公共" to "do=pm&filter=announcepm",
+        ),
+        listOf(
+            "打招呼" to "do=notice&view=interactive&type=poke",
+            "好友" to "do=notice&view=interactive&type=friend",
+            "留言" to "do=notice&view=interactive&type=wall",
+            "评论" to "do=notice&view=interactive&type=comment",
+            "挺你" to "do=notice&view=interactive&type=click",
+            "分享" to "do=notice&view=interactive&type=sharenotice",
+        ),
+        listOf(
+            "帖子" to "do=notice&view=mypost&type=post",
+            "点评" to "do=notice&view=mypost&type=pcomment",
+            "活动" to "do=notice&view=mypost&type=activity",
+            "悬赏" to "do=notice&view=mypost&type=reward",
+            "商品" to "do=notice&view=mypost&type=goods",
+            "提到我的" to "do=notice&view=mypost&type=at",
+        ),
+        listOf("系统提醒" to "do=notice&view=system"),
+        listOf("应用提醒" to "do=notice&view=app"),
+    )
+
+    /** 所有可横划切换的叶子列表（分类+细分类型）。 */
+    val leaves: List<MessageLeaf> = buildList {
+        var index = 0
+        subEntries.forEachIndexed { category, subs ->
+            subs.forEachIndexed { sub, (label, query) ->
+                add(MessageLeaf(index++, category, sub, label, SITE + "home.php?mod=space&" + query))
+            }
+        }
+    }
+
+    private val firstLeafByCategory = IntArray(subEntries.size) { cat ->
+        leaves.indexOfFirst { it.category == cat }.coerceAtLeast(0)
+    }
+
+    fun firstLeafIndex(category: Int): Int =
+        firstLeafByCategory.getOrElse(category) { 0 }
+
+    fun leafIndex(category: Int, sub: Int): Int {
+        val list = subEntries.getOrNull(category) ?: return 0
+        val s = sub.coerceIn(0, list.lastIndex.coerceAtLeast(0))
+        return leaves.indexOfFirst { it.category == category && it.sub == s }.coerceAtLeast(0)
+    }
+
+    fun leafOf(category: Int, sub: Int): MessageLeaf =
+        leaves.getOrElse(leafIndex(category, sub)) { leaves.first() }
 
     fun subLabels(category: Int): List<String> =
-        if (category == CATEGORY_PM) pmLabels else noticeLabels
+        subEntries.getOrNull(category)?.map { it.first }.orEmpty()
 
-    fun url(category: Int, subIndex: Int, page: Int = 1): String {
-        val base = if (category == CATEGORY_PM) {
-            val filter = if (subIndex == 1) "announcepm" else "privatepm"
-            SITE + "home.php?mod=space&do=pm&filter=" + filter
-        } else {
-            val view = when (subIndex) {
-                0 -> "interactive"
-                1 -> "mypost"
-                2 -> "system"
-                else -> "app"
-            }
-            SITE + "home.php?mod=space&do=notice&view=" + view
-        }
+    fun url(category: Int, subIndex: Int, page: Int = 1): String =
+        urlOfLeaf(leafIndex(category, subIndex), page)
+
+    fun urlOfLeaf(leafIndex: Int, page: Int = 1): String {
+        val base = leaves.getOrElse(leafIndex) { leaves.first() }.baseUrl
         return if (page > 1) base + "&page=" + page else base
     }
 
@@ -233,11 +305,14 @@ object Messages {
         for (dl in doc.select("dl[id^=pmlist_]")) {
             val id = dl.attr("id").removePrefix("pmlist_")
             val ptm = dl.selectFirst("dd.ptm") ?: continue
-            val sender = ptm.selectFirst(".xi2.xw1")?.text()?.trim().orEmpty().ifBlank { "您" }
+            // 自己的消息是 <span class="xi2 xw1">您</span>，对方的是指向其空间的 <a class="xw1">昵称</a>。
+            val sender = ptm.selectFirst(".xi2.xw1")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                ?: ptm.selectFirst("a.xw1")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                ?: "您"
             val avatar = dl.selectFirst("dd.m img")?.absUrl("src").orEmpty()
             val date = ptm.selectFirst(".xg1")?.text()?.trim().orEmpty()
             val clone = ptm.clone()
-            clone.select(".xi2.xw1, .xg1, .pm_o, .o, input").remove()
+            clone.select(".xi2.xw1, a.xw1, .xg1, .pm_o, .p_pop, .o, input").remove()
             val spans = collectSpans(clone)
             out.add(
                 MessageDetailItem(
@@ -249,7 +324,39 @@ object Messages {
                 )
             )
         }
-        return MessageDetailData(uid, name, out)
+        val form = doc.select("form#pmform").firstOrNull()
+            ?: doc.select("form").firstOrNull { f ->
+                val act = f.attr("action")
+                act.contains("ac=pm") && act.contains("op=send")
+            }
+        val action = form?.absUrl("action")?.ifBlank { form.attr("action") }.orEmpty()
+        val formHash = form?.selectFirst("input[name=formhash]")?.attr("value").orEmpty()
+        val topUid = form?.selectFirst("input[name=topmuid]")?.attr("value").orEmpty()
+            .ifBlank { uid }
+        return MessageDetailData(uid, name, out, action, formHash, topUid)
+    }
+
+    /** 组装私信 POST 表单（字段名与站点 pmform 一致）。 */
+    fun sendBody(detail: MessageDetailData, text: String): String = listOf(
+        "formhash" to detail.formHash,
+        "topmuid" to detail.topUid.ifBlank { detail.uid },
+        "message" to text,
+        "pmsubmit" to "true",
+    ).joinToString("&") { (k, v) ->
+        java.net.URLEncoder.encode(k, "UTF-8") + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+    }
+
+    /** 判断发送私信接口返回是否成功；Discuz 常返回 JSON/提示页或跳转页。 */
+    fun sendResult(raw: String): Pair<Boolean, String> {
+        val bad = listOf("抱歉", "错误", "失败", "没有权限", "不能给自己", "请勿重复", "间隔", "验证码", "非法")
+        val doc = runCatching { Jsoup.parse(raw) }.getOrNull()
+        val msg = doc?.selectFirst(".alert_error, .alert_info, #messagetext, .error, #js_error")
+            ?.text()?.trim().orEmpty()
+        if (msg.isNotBlank() && bad.any { msg.contains(it) }) return false to msg
+        val cdata = Regex("<!\\[CDATA\\[(.*?)]]>", setOf(RegexOption.DOT_MATCHES_ALL))
+            .find(raw)?.groupValues?.get(1)?.replace(Regex("<[^>]+>"), "")?.trim().orEmpty()
+        if (cdata.isNotBlank() && bad.any { cdata.contains(it) }) return false to cdata.take(120)
+        return true to ""
     }
 
     private fun parsePager(doc: org.jsoup.nodes.Document): Pair<Int, Int> {
@@ -389,10 +496,9 @@ private fun MessageRichText(
 @Composable
 internal fun MessagesScreen(
     state: MessagesState,
-    onSelectCategory: (Int) -> Unit,
-    onSelectSub: (Int) -> Unit,
-    onRetry: () -> Unit,
-    onPage: (Int) -> Unit,
+    onSelectLeaf: (Int, Int) -> Unit,
+    onRetry: (Int, Int) -> Unit,
+    onPage: (Int, Int, Int) -> Unit,
     onOpenEntry: (MessageEntry) -> Unit,
     onMarkRead: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
@@ -400,11 +506,27 @@ internal fun MessagesScreen(
 ) {
     val colors = CouiTheme.colorScheme
     val segSource = rememberCouiBackdrop()
-    val subs = Messages.subLabels(state.category)
-    val url = Messages.url(state.category, state.subIndex, state.page)
-    val data = state.pages[url]
-    val loading = state.loadingUrl == url
-    val error = state.errors[url]
+    val leaves = Messages.leaves
+    val initialLeaf = Messages.leafIndex(state.category, state.subIndex)
+    val pager = rememberPagerState(
+        initialPage = initialLeaf.coerceIn(0, leaves.lastIndex),
+        pageCount = { leaves.size },
+    )
+    val scope = rememberCoroutineScope()
+    val currentLeaf = leaves[pager.currentPage.coerceIn(0, leaves.lastIndex)]
+    val subs = Messages.subLabels(currentLeaf.category)
+    // 外部状态（例如从消息页返回后重新打开）变化时对齐 Pager。
+    LaunchedEffect(state.category, state.subIndex) {
+        val target = Messages.leafIndex(state.category, state.subIndex)
+        if (target != pager.currentPage && !pager.isScrollInProgress) pager.scrollToPage(target)
+    }
+    // 横划或点击落定后把当前分类/细分写回状态并加载该列表。
+    LaunchedEffect(pager.settledPage) {
+        val leaf = leaves.getOrNull(pager.settledPage) ?: return@LaunchedEffect
+        if (leaf.category != state.category || leaf.sub != state.subIndex) {
+            onSelectLeaf(leaf.category, leaf.sub)
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
@@ -414,58 +536,122 @@ internal fun MessagesScreen(
         SegmentedControl(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             labels = Messages.categoryLabels,
-            selectedIndex = state.category,
-            onSelected = onSelectCategory,
+            selectedIndex = currentLeaf.category,
+            onSelected = { cat ->
+                scope.launch { pager.scrollToPage(Messages.firstLeafIndex(cat).coerceIn(0, leaves.lastIndex)) }
+            },
             backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
             dark = CouiTheme.isDark,
         )
         DiscoverSubTabs(
             tabs = subs.mapIndexed { index, label -> index to label },
             base = 0,
-            selected = state.subIndex.coerceIn(0, subs.lastIndex.coerceAtLeast(0)),
+            selected = currentLeaf.sub.coerceIn(0, subs.lastIndex.coerceAtLeast(0)),
             backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
-            onSelect = onSelectSub,
+            onSelect = { sub ->
+                val target = Messages.leafIndex(currentLeaf.category, sub)
+                scope.launch { pager.animateScrollToPage(target.coerceIn(0, leaves.lastIndex)) }
+            },
         )
         Spacer(Modifier.height(4.dp))
-        when {
-            state.needLogin || (data == null && error == null && !loading && state.pages.isEmpty() && state.needLogin) -> {
-                MessagePlaceholder("登录后查看消息") {
-                    Spacer(Modifier.height(12.dp))
-                    CouiCapsuleButton("去登录", onLogin, primary = true, modifier = Modifier.height(40.dp))
+        HorizontalPager(
+            state = pager,
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            beyondViewportPageCount = 1,
+            key = { leaves[it].index },
+        ) { idx ->
+            val leaf = leaves[idx]
+            val pageNum = state.leafPages[leaf.index] ?: 1
+            val url = Messages.urlOfLeaf(leaf.index, pageNum)
+            MessageLeafPage(
+                leaf = leaf,
+                pageNum = pageNum,
+                url = url,
+                data = state.pages[url],
+                loading = state.loadingUrl == url,
+                error = state.errors[url],
+                needLogin = state.needLogin,
+                readKeys = state.readKeys,
+                onRetry = { onRetry(leaf.category, leaf.sub) },
+                onPage = { page -> onPage(leaf.category, leaf.sub, page) },
+                onOpenEntry = onOpenEntry,
+                onMarkRead = onMarkRead,
+                onOpenUrl = onOpenUrl,
+                onLogin = onLogin,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageLeafPage(
+    leaf: MessageLeaf,
+    pageNum: Int,
+    url: String,
+    data: MessageListData?,
+    loading: Boolean,
+    error: String?,
+    needLogin: Boolean,
+    readKeys: Set<String>,
+    onRetry: () -> Unit,
+    onPage: (Int) -> Unit,
+    onOpenEntry: (MessageEntry) -> Unit,
+    onMarkRead: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onLogin: () -> Unit,
+) {
+    val colors = CouiTheme.colorScheme
+    when {
+        needLogin -> {
+            MessagePlaceholder("登录后查看消息") {
+                Spacer(Modifier.height(12.dp))
+                CouiCapsuleButton("去登录", onLogin, primary = true, modifier = Modifier.height(40.dp))
+            }
+        }
+        error != null && data == null -> {
+            MessagePlaceholder(error ?: "消息加载失败") {
+                Spacer(Modifier.height(12.dp))
+                CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
+            }
+        }
+        data == null || (loading && data.entries.isEmpty()) -> {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    MiniSpinner()
+                    Spacer(Modifier.height(10.dp))
+                    Txt("正在加载消息…", size = 13.sp, color = colors.onSurfaceVariant)
                 }
             }
-            error != null && data == null -> {
-                MessagePlaceholder(error ?: "消息加载失败") {
-                    Spacer(Modifier.height(12.dp))
-                    CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
-                }
-            }
-            data == null || (loading && data.entries.isEmpty()) -> {
-                Box(Modifier.fillMaxWidth().fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        MiniSpinner()
-                        Spacer(Modifier.height(10.dp))
-                        Txt("正在加载消息…", size = 13.sp, color = colors.onSurfaceVariant)
+        }
+        data.entries.isEmpty() -> {
+            MessagePlaceholder(data.emptyText.ifBlank { "暂时没有消息" }) {}
+        }
+        else -> {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
+                contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(data.entries, key = { it.key }) { entry ->
+                    val isRead = !entry.unread || entry.key in readKeys
+                    var cardBounds by remember(entry.key) { mutableStateOf(Rect.Zero) }
+                    val cardKey = if (entry.pmUid.isNotBlank()) {
+                        "message-thread:${entry.pmUid}"
+                    } else {
+                        messageLinkBoundsKey(entry.primaryUrl)
                     }
-                }
-            }
-            data.entries.isEmpty() -> {
-                MessagePlaceholder(data.emptyText.ifBlank { "暂时没有消息" }) {}
-            }
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
-                    contentPadding = PaddingValues(start = 12.dp, top = 4.dp, end = 12.dp, bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(data.entries, key = { it.key }) { entry ->
-                        val isRead = !entry.unread || entry.key in state.readKeys
+                    Box(
+                        Modifier.fillMaxWidth().onGloballyPositioned {
+                            cardBounds = it.boundsInRoot()
+                        }
+                    ) {
                         CardBox(
                             onClick = {
                                 onMarkRead(entry.key)
                                 onOpenEntry(entry)
                             },
                             read = isRead,
+                            boundsKey = cardKey,
                         ) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                                 Box(
@@ -500,6 +686,7 @@ internal fun MessagesScreen(
                                         MessageRichText(
                                             spans = entry.spans,
                                             onOpen = { link ->
+                                                messageLinkBoundsKey(link)?.let { recordPageSpot(it, cardBounds) }
                                                 onMarkRead(entry.key)
                                                 onOpenUrl(link)
                                             },
@@ -512,10 +699,10 @@ internal fun MessagesScreen(
                             }
                         }
                     }
-                    if (data.pageCount > 1) {
-                        item(key = "message-pager") {
-                            MessagePagerRow(data.page, data.pageCount, onPage)
-                        }
+                }
+                if (data.pageCount > 1) {
+                    item(key = "message-pager") {
+                        MessagePagerRow(pageNum, data.pageCount, onPage)
                     }
                 }
             }
@@ -567,79 +754,112 @@ internal fun MessageThreadScreen(
     onRetry: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onLogin: () -> Unit,
+    onSendMessage: (String) -> Unit,
 ) {
     val colors = CouiTheme.colorScheme
     val detail = state.detail?.takeIf { it.uid == uid }
     val loading = state.detailLoadingUid == uid || (detail == null && state.detailError == null)
     val error = state.detailError
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .padding(top = LocalBarInset.current)
-    ) {
-        when {
-            detail == null && loading -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        MiniSpinner()
-                        Spacer(Modifier.height(10.dp))
-                        Txt("正在加载消息…", size = 13.sp, color = colors.onSurfaceVariant)
+    val displayName = detail?.name?.takeIf { it.isNotBlank() } ?: name.ifBlank { "对方" }
+    val blurEnabled = LocalDialogBlurEnabled.current && floatingChromeAllowed()
+    val composerBlur = rememberPageBlur()
+    val composerBackdrop = rememberCouiBackdrop(drawSource = {
+        if (composerBlur.ready) drawLayer(composerBlur.layer)
+    })
+    var draft by remember(uid) { mutableStateOf("") }
+    var seenNonce by remember(uid) { mutableIntStateOf(state.detailSendNonce) }
+    LaunchedEffect(state.detailSendNonce) {
+        if (state.detailSendNonce != seenNonce) {
+            seenNonce = state.detailSendNonce
+            draft = ""
+        }
+    }
+    Box(Modifier.fillMaxSize().background(colors.background)) {
+        Box(Modifier.matchParentSize().couiBackdrop(composerBackdrop))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (blurEnabled) Modifier.capturePageBlur(composerBlur) else Modifier)
+        ) {
+            Box(Modifier.fillMaxSize().background(colors.background))
+            when {
+                detail == null && loading -> {
+                    Box(Modifier.fillMaxSize().padding(bottom = 84.dp), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            MiniSpinner()
+                            Spacer(Modifier.height(10.dp))
+                            Txt("正在加载消息…", size = 13.sp, color = colors.onSurfaceVariant)
+                        }
                     }
                 }
-            }
-            detail == null && error != null -> {
-                MessagePlaceholder(error) {
-                    Spacer(Modifier.height(12.dp))
-                    CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
+                detail == null && error != null -> {
+                    Box(Modifier.fillMaxSize().padding(bottom = 84.dp)) {
+                        MessagePlaceholder(error) {
+                            Spacer(Modifier.height(12.dp))
+                            CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
+                        }
+                    }
                 }
-            }
-            detail == null -> {
-                MessagePlaceholder("暂时没有消息") {}
-            }
-            detail.items.isEmpty() -> MessagePlaceholder("暂时没有消息") {}
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
-                    contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(detail.items, key = { it.key }) { item ->
-                        CardBox {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                                Box(
-                                    Modifier.size(36.dp).clip(CircleShape).background(colors.container),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (item.avatar.isNotBlank()) {
-                                        NetImage(item.avatar, Modifier.fillMaxSize(), crop = true)
-                                    } else {
-                                        IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurfaceVariant)
-                                    }
-                                }
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Txt(
-                                            item.sender,
-                                            modifier = Modifier.weight(1f),
-                                            size = 13.sp,
-                                            weight = FontWeight.SemiBold,
-                                            color = colors.onSurface,
-                                            maxLines = 1,
-                                        )
-                                        if (item.date.isNotBlank()) {
-                                            Txt(item.date, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                detail == null -> {
+                    Box(Modifier.fillMaxSize().padding(bottom = 84.dp)) { MessagePlaceholder("暂时没有消息") {} }
+                }
+                detail.items.isEmpty() -> {
+                    Box(Modifier.fillMaxSize().padding(bottom = 84.dp)) { MessagePlaceholder("暂时没有消息") {} }
+                }
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().then(Modifier.largeTopBarNestedScroll()),
+                        contentPadding = PaddingValues(
+                            start = 12.dp, top = LocalBarInset.current + 8.dp, end = 12.dp, bottom = 110.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(detail.items, key = { it.key }) { item ->
+                            var cardBounds by remember(item.key) { mutableStateOf(Rect.Zero) }
+                            val primaryKey = item.spans.firstNotNullOfOrNull { span ->
+                                messageLinkBoundsKey(span.url)
+                            }
+                            Box(Modifier.fillMaxWidth().onGloballyPositioned { cardBounds = it.boundsInRoot() }) {
+                                CardBox(boundsKey = primaryKey) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                        Box(
+                                            Modifier.size(36.dp).clip(CircleShape).background(colors.container),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (item.avatar.isNotBlank()) {
+                                                NetImage(item.avatar, Modifier.fillMaxSize(), crop = true)
+                                            } else {
+                                                IconImg(CouiIcons.Filled.UserCircle, 22.dp, colors.onSurfaceVariant)
+                                            }
                                         }
-                                    }
-                                    if (item.spans.isNotEmpty()) {
-                                        Spacer(Modifier.height(4.dp))
-                                        MessageRichText(
-                                            spans = item.spans,
-                                            onOpen = onOpenUrl,
-                                            modifier = Modifier.fillMaxWidth(),
-                                            fontSize = 14,
-                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Txt(
+                                                    item.sender,
+                                                    modifier = Modifier.weight(1f),
+                                                    size = 13.sp,
+                                                    weight = FontWeight.SemiBold,
+                                                    color = colors.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                                if (item.date.isNotBlank()) {
+                                                    Txt(item.date, size = 11.sp, color = colors.onSurfaceVariant, maxLines = 1)
+                                                }
+                                            }
+                                            if (item.spans.isNotEmpty()) {
+                                                Spacer(Modifier.height(4.dp))
+                                                MessageRichText(
+                                                    spans = item.spans,
+                                                    onOpen = { link ->
+                                                        messageLinkBoundsKey(link)?.let { recordPageSpot(it, cardBounds) }
+                                                        onOpenUrl(link)
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    fontSize = 14,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -647,6 +867,25 @@ internal fun MessageThreadScreen(
                     }
                 }
             }
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .imePadding()
+        ) {
+            CouiMessageField(
+                value = draft,
+                onValueChange = { if (!state.detailSending) draft = it },
+                placeholder = "发消息给 $displayName",
+                onSubmit = { input ->
+                    val text = input.trim()
+                    if (!state.detailSending && text.isNotEmpty()) onSendMessage(text)
+                },
+                backdrop = if (blurEnabled) composerBackdrop else null,
+                stateKey = uid,
+                enabled = detail != null && !state.detailSending,
+            )
         }
     }
 }

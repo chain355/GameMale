@@ -1491,6 +1491,19 @@ private fun pageBoundsKey(page: AppRoute): String? = when (page) {
     else -> null
 }
 
+/** 供消息正文里的链接登记跳转起点，点链接时也能沿用同一套展开转场。 */
+internal fun recordPageSpot(key: String?, bounds: androidx.compose.ui.geometry.Rect) {
+    if (key != null && bounds.width > 1f && bounds.height > 1f) openSpots[key] = bounds
+}
+
+internal fun messageLinkBoundsKey(raw: String): String? {
+    val url = raw.trim()
+    if (url.isBlank()) return null
+    profileUidFromText(url)?.takeIf { it.isNotBlank() }?.let { return profileBoundsKey(it) }
+    Site.threadTidOf(url)?.takeIf { it.isNotBlank() }?.let { return threadBoundsKey(url) }
+    return null
+}
+
 /** 页面标题放到 AppUi 外面算，避免 ScenePage 再捕获一轮参数把方法撑过寄存器上限。 */
 private fun appSceneTitle(
     page: AppRoute,
@@ -3413,8 +3426,7 @@ fun AppUi(
                                 ScenePage(AppRoute.Messages) {
                                     MessagesScreen(
                                         state = overlay.messages.state,
-                                        onSelectCategory = overlay.messages.onSelectCategory,
-                                        onSelectSub = overlay.messages.onSelectSub,
+                                        onSelectLeaf = overlay.messages.onSelectLeaf,
                                         onRetry = overlay.messages.onRetry,
                                         onPage = overlay.messages.onPage,
                                         onOpenEntry = overlay.messages.onOpenEntry,
@@ -3432,7 +3444,8 @@ fun AppUi(
                                         name = thread.name,
                                         onRetry = { overlay.messages.onRetryDetail(thread.uid) },
                                         onOpenUrl = overlay.messages.onOpenUrl,
-                                        onLogin = overlay.messages.onLogin
+                                        onLogin = overlay.messages.onLogin,
+                                        onSendMessage = overlay.messages.onSendMessage
                                     )
                                 }
                             }
@@ -6717,126 +6730,177 @@ private fun FollowHomePage(
     chromeActive: Boolean = false,
 ) {
     // 实际关注板块少于 4 个时复用发现页的顶栏渐变模糊；页面浮层需要告诉外层顶栏可以透明叠在正文上。
+    val colors = CouiTheme.colorScheme
     val overlayChrome = LocalOverlayChrome.current
     val followBlur = follows.count { it.kind != FollowStore.KIND_ALL } < 4
-    SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = followBlur && blurBg }
+    val blurOn = followBlur && blurBg
+    SideEffect { if (chromeActive && overlayChrome != null) overlayChrome.value = blurOn }
     // 分段器自己的磨砂/轮廓光采样源：不用外层整页图层，避免与顶栏抢同一个 renderer。
     val segSource = rememberCouiBackdrop()
+    val segBackdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null
     // 关注项三个以内用分段器切换；再多就把切换放到顶栏的板块按钮里。
     val hasSegmenter = follows.size in 1..3
     // snapshotFlow 只建一次，闭包里必须读最新的关注列表和选中项，不能用首次组合的旧值。
     val followsNow = rememberUpdatedState(follows)
     val followIndexNow = rememberUpdatedState(followIndex)
     val onSelectNow = rememberUpdatedState(onSelect)
-    Column(Modifier.fillMaxSize()) {
-        if (hasSegmenter) {
+    val density = LocalDensity.current
+    var headerH by remember { mutableStateOf(0.dp) }
+    val listTop = when {
+        !hasSegmenter -> LocalBarInset.current
+        blurOn -> if (headerH > 0.dp) headerH else LocalBarInset.current
+        else -> 0.dp
+    }
+    // 发现页同款采样层：列表和顶部分段器都录进 listBlur，顶栏只采样它。
+    val listBlur = rememberPageBlur()
+    val listBackdrop = rememberCouiBackdrop(drawSource = {
+        if (listBlur.ready) drawLayer(listBlur.layer)
+    })
+    val pageCount = follows.size.coerceAtLeast(1)
+    val pager = rememberPagerState(
+        initialPage = followIndex.coerceIn(0, pageCount - 1),
+        pageCount = { pageCount },
+    )
+    LaunchedEffect(followIndex, follows.size) {
+        val target = followIndexNow.value.coerceIn(0, (followsNow.value.size - 1).coerceAtLeast(0))
+        if (followsNow.value.isNotEmpty() && pager.currentPage != target) {
+            pager.scrollToPage(target)
+        }
+    }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.collect { i ->
+            val cur = followsNow.value
+            if (cur.isNotEmpty() && i != followIndexNow.value) {
+                onSelectNow.value(i.coerceIn(0, cur.lastIndex))
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        if (blurOn) Box(Modifier.matchParentSize().couiBackdrop(listBackdrop))
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (blurOn) Modifier.capturePageBlur(listBlur) else Modifier)
+        ) {
             Column(
                 Modifier
-                    .fillMaxWidth()
-                    .padding(top = LocalBarInset.current)
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .fillMaxSize()
+                    .then(if (blurOn) Modifier.background(colors.background) else Modifier)
             ) {
-                SegmentedControl(
-                    modifier = Modifier.fillMaxWidth(),
-                    labels = follows.map { it.name },
-                    selectedIndex = followIndex.coerceIn(0, follows.size - 1),
-                    onSelected = { onSelect(it) },
-                    backdrop = if (android.os.Build.VERSION.SDK_INT >= 34) segSource else null,
-                    dark = CouiTheme.isDark,
-                )
-            }
-        }
-        val pageCount = follows.size.coerceAtLeast(1)
-        val pager = rememberPagerState(
-            initialPage = followIndex.coerceIn(0, pageCount - 1),
-            pageCount = { pageCount },
-        )
-        LaunchedEffect(followIndex, follows.size) {
-            val target = followIndexNow.value.coerceIn(0, (followsNow.value.size - 1).coerceAtLeast(0))
-            if (followsNow.value.isNotEmpty() && pager.currentPage != target) {
-                pager.scrollToPage(target)
-            }
-        }
-        LaunchedEffect(pager) {
-            snapshotFlow { pager.settledPage }.collect { i ->
-                val cur = followsNow.value
-                if (cur.isNotEmpty() && i != followIndexNow.value) {
-                    onSelectNow.value(i.coerceIn(0, cur.lastIndex))
-                }
-            }
-        }
-        HorizontalPager(
-            state = pager,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            beyondViewportPageCount = 1,
-            // 只有一个关注项时不吃左右滑，手势还给外层底栏翻页。
-            userScrollEnabled = follows.size > 1,
-            key = { i -> follows.getOrNull(i)?.key ?: "follow-page-$i" },
-        ) { i ->
-            val entry = follows.getOrNull(i)
-            val isAll = entry?.kind == FollowStore.KIND_ALL
-            val pageUrl = urlList.getOrNull(i) ?: if (isAll) FollowStore.ALL_URL else url
-            val pageData = pageList.getOrNull(i) ?: if (i == followIndex) page else null
-            val ui = statusOf(pageUrl)
-            val pageListState = rememberLazyListState()
-            val pageByReply = if (isAll) allByReply else pageUrl.contains("filter=reply")
-            // 导航胶囊单击「关注」：只滚动当前显示的这一页，邻页各自保留位置。
-            // 用 seen 值只响应信号增量，切页/重进页面时不误触回顶。
-            var seenTopSignal by remember { androidx.compose.runtime.mutableIntStateOf(topSignal) }
-            LaunchedEffect(topSignal) {
-                if (topSignal != seenTopSignal) {
-                    seenTopSignal = topSignal
-                    if (pager.settledPage == i) {
-                        val atTop = pageListState.firstVisibleItemIndex == 0 &&
-                            pageListState.firstVisibleItemScrollOffset == 0
-                        if (!atTop) pageListState.animateScrollToItem(0)
-                    }
-                }
-            }
-            // 滑到的这一页还没有内容，补一次请求。
-            LaunchedEffect(i, pageUrl, pageData == null) {
-                // 只给当前这一页补请求，邻页等真正滑过来再取。
-                if (pageData == null && i == followIndexNow.value) onLoad(pageUrl, NavArrival.InPlace)
-            }
-            // 布局与浏览记录页一致：列表自己给状态栏+顶栏让位，第一项就是排序行，
-            // 顶部有分段器时分段器已经让过位，列表就不用再让一次。
-            HomeBoardPage(
-                page = pageData,
-                url = pageUrl,
-                listState = pageListState,
-                loading = ui.loading,
-                refreshing = ui.refreshing,
-                error = ui.error,
-                needLogin = ui.needLogin,
-                needUpgrade = ui.needUpgrade,
-                onOpenThread = onOpenThread,
-                onLoad = onLoad,
-                onImage = onImage,
-                onRefresh = onRefresh,
-                onThumbNeeded = onThumbNeeded,
-                onRetry = onRetry,
-                onDump = onDump,
-                onLogin = onLogin,
-                onOpenSite = onOpenSite,
-                blocked = blocked,
-                blockedUsers = blockedUsers,
-                watch = watch,
-                readTids = readTids,
-                markBounds = markBounds,
-                topInset = if (hasSegmenter) 0.dp else LocalBarInset.current,
-                listHeader = {
-                    Row(
+                if (!blurOn && hasSegmenter) {
+                    Column(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.Start
+                            .padding(top = LocalBarInset.current)
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
                     ) {
-                        ForumSortButton(pageByReply, onSort)
+                        SegmentedControl(
+                            modifier = Modifier.fillMaxWidth(),
+                            labels = follows.map { it.name },
+                            selectedIndex = followIndex.coerceIn(0, follows.size - 1),
+                            onSelected = { onSelect(it) },
+                            backdrop = segBackdrop,
+                            dark = CouiTheme.isDark,
+                        )
                     }
-                },
-            )
+                }
+                HorizontalPager(
+                    state = pager,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    beyondViewportPageCount = 1,
+                    // 只有一个关注项时不吃左右滑，手势还给外层底栏翻页。
+                    userScrollEnabled = follows.size > 1,
+                    key = { i -> follows.getOrNull(i)?.key ?: "follow-page-$i" },
+                ) { i ->
+                    val entry = follows.getOrNull(i)
+                    val isAll = entry?.kind == FollowStore.KIND_ALL
+                    val pageUrl = urlList.getOrNull(i) ?: if (isAll) FollowStore.ALL_URL else url
+                    val pageData = pageList.getOrNull(i) ?: if (i == followIndex) page else null
+                    val ui = statusOf(pageUrl)
+                    val pageListState = rememberLazyListState()
+                    val pageByReply = if (isAll) allByReply else pageUrl.contains("filter=reply")
+                    // 导航胶囊单击「关注」：只滚动当前显示的这一页，邻页各自保留位置。
+                    // 用 seen 值只响应信号增量，切页/重进页面时不误触回顶。
+                    var seenTopSignal by remember { androidx.compose.runtime.mutableIntStateOf(topSignal) }
+                    LaunchedEffect(topSignal) {
+                        if (topSignal != seenTopSignal) {
+                            seenTopSignal = topSignal
+                            if (pager.settledPage == i) {
+                                val atTop = pageListState.firstVisibleItemIndex == 0 &&
+                                    pageListState.firstVisibleItemScrollOffset == 0
+                                if (!atTop) pageListState.animateScrollToItem(0)
+                            }
+                        }
+                    }
+                    // 滑到的这一页还没有内容，补一次请求。
+                    LaunchedEffect(i, pageUrl, pageData == null) {
+                        // 只给当前这一页补请求，邻页等真正滑过来再取。
+                        if (pageData == null && i == followIndexNow.value) onLoad(pageUrl, NavArrival.InPlace)
+                    }
+                    // 布局与浏览记录页一致：列表自己给状态栏+顶栏让位，第一项就是排序行；
+                    // 顶部有分段器时分段器已经让过位，列表就不用再让一次。
+                    HomeBoardPage(
+                        page = pageData,
+                        url = pageUrl,
+                        listState = pageListState,
+                        loading = ui.loading,
+                        refreshing = ui.refreshing,
+                        error = ui.error,
+                        needLogin = ui.needLogin,
+                        needUpgrade = ui.needUpgrade,
+                        onOpenThread = onOpenThread,
+                        onLoad = onLoad,
+                        onImage = onImage,
+                        onRefresh = onRefresh,
+                        onThumbNeeded = onThumbNeeded,
+                        onRetry = onRetry,
+                        onDump = onDump,
+                        onLogin = onLogin,
+                        onOpenSite = onOpenSite,
+                        blocked = blocked,
+                        blockedUsers = blockedUsers,
+                        watch = watch,
+                        readTids = readTids,
+                        markBounds = markBounds,
+                        topInset = listTop,
+                        listHeader = {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.Start
+                            ) {
+                                ForumSortButton(pageByReply, onSort)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        if (blurOn) {
+            OverlayScrollHeader(
+                onHeight = { h -> if (h != headerH) headerH = h },
+                backdrop = listBackdrop,
+            ) {
+                if (hasSegmenter) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        SegmentedControl(
+                            modifier = Modifier.fillMaxWidth(),
+                            labels = follows.map { it.name },
+                            selectedIndex = followIndex.coerceIn(0, follows.size - 1),
+                            onSelected = { onSelect(it) },
+                            backdrop = segBackdrop,
+                            dark = CouiTheme.isDark,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -10181,7 +10245,7 @@ private fun CouiComposerBar(
 
 /** 搜索/回复/评分共用的输入区：有采样源时走 COUI 官方消息输入栏，否则保留同形兜底。 */
 @Composable
-private fun CouiMessageField(
+internal fun CouiMessageField(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
@@ -13490,7 +13554,7 @@ private fun ProfileFeatureCard(
             .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        IconImg(icon, 24.dp, colors.accent)
+        IconImg(icon, 24.dp, colors.onSurface)
         Spacer(Modifier.height(6.dp))
         Txt(label, size = 13.sp, weight = FontWeight.Medium, color = colors.onSurface, maxLines = 1)
     }
@@ -13642,7 +13706,7 @@ private fun ProfileContent(
     val density = LocalDensity.current
     val barInset = LocalBarInset.current
     var headerH by remember { mutableStateOf(0.dp) }
-    var headerTopH by remember { mutableStateOf(0.dp) }
+    var headerTopPx by remember { mutableStateOf(0) }
     val listTop = if (headerH > 0.dp) headerH else barInset
     val listBlur = rememberPageBlur()
     val listBackdrop = rememberCouiBackdrop(drawSource = {
@@ -13655,11 +13719,6 @@ private fun ProfileContent(
         "blogs" -> blogListState
         else -> albumListState
     } else null
-    val hidePx = if (own && activeHeaderList != null) {
-        val maxPx = with(density) { headerTopH.roundToPx() }
-        if (activeHeaderList.firstVisibleItemIndex > 0) maxPx
-        else activeHeaderList.firstVisibleItemScrollOffset.coerceIn(0, maxPx)
-    } else 0
     val medalNav = LocalMedalNav.current
     val headerInfo: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
@@ -13745,7 +13804,7 @@ private fun ProfileContent(
                         onClick = medalNav.onOpenShop
                     )
                     ProfileFeatureCard(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).markSpot("messages"),
                         icon = ReplyVector,
                         label = "消息",
                         onClick = onOpenMessages
@@ -13939,7 +13998,17 @@ private fun ProfileContent(
                 Modifier.align(Alignment.TopStart).fillMaxWidth().zIndex(1f)
             ) {
                 Spacer(Modifier.height(barInset))
-                Box(Modifier.fillMaxWidth().offset { IntOffset(0, -hidePx) }) {
+                Box(Modifier.fillMaxWidth().offset {
+                    // 在 placement 阶段直接读列表滚动偏移，跟 LazyColumn 同帧更新；
+                    // 放在 composition 里读会滞后一帧，快滑时头部和列表错位出现大片空白。
+                    val maxPx = headerTopPx
+                    val list = activeHeaderList
+                    val hide = if (list != null && maxPx > 0) {
+                        if (list.firstVisibleItemIndex > 0) maxPx
+                        else list.firstVisibleItemScrollOffset.coerceIn(0, maxPx)
+                    } else 0
+                    IntOffset(0, -hide)
+                }) {
                     val innerHeader: @Composable () -> Unit = {
                         Column(
                             Modifier.fillMaxWidth().onSizeChanged { size ->
@@ -13948,7 +14017,7 @@ private fun ProfileContent(
                         ) {
                             Column(
                                 Modifier.fillMaxWidth().onSizeChanged { size ->
-                                    headerTopH = with(density) { size.height.toDp() }
+                                    headerTopPx = size.height
                                 }
                             ) {
                                 headerInfo()
