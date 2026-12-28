@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.itos.coui.backdrop.couiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
+import com.itos.coui.menu.rememberCouiWindowBackdrop
 import com.itos.coui.icons.CouiIcons
 import com.itos.coui.segmentbutton.SegmentedControl
 import com.itos.coui.theme.CouiTheme
@@ -1241,6 +1242,9 @@ internal fun MessageThreadScreen(
     val loading = state.detailLoadingUid == uid || (detail == null && state.detailError == null)
     val error = state.detailError
     val displayName = detail?.name?.takeIf { it.isNotBlank() } ?: name.ifBlank { "对方" }
+    // 输入栏使用独立的窗口级模糊源：既能有 COUI 原生材质，又不会与顶栏的整页采样源冲突。
+    val composerBackdrop = rememberCouiWindowBackdrop()
+    val composerBlur = LocalDialogBlurEnabled.current && floatingChromeAllowed()
     var draft by remember(uid) { mutableStateOf("") }
     var seenNonce by remember(uid) { mutableIntStateOf(state.detailSendNonce) }
     LaunchedEffect(state.detailSendNonce) {
@@ -1396,7 +1400,7 @@ internal fun MessageThreadScreen(
                     val text = input.trim()
                     if (!state.detailSending && text.isNotEmpty()) onSendMessage(text)
                 },
-                backdrop = null,
+                backdrop = if (composerBlur) composerBackdrop else null,
                 stateKey = uid,
                 autoFocus = false,
                 enabled = detail != null && !state.detailSending,

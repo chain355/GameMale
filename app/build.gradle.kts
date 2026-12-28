@@ -16,8 +16,8 @@ android {
         applicationId = "com.gamemale.app"
         minSdk = 31
         targetSdk = 37
-        versionCode = 263
-        versionName = "7.21.3"
+        versionCode = 264
+        versionName = "7.21.4"
     }
 
     buildFeatures {
