@@ -19,6 +19,12 @@ object Changelog {
     /** 新版本在上；旧版本只保留重要功能节点，不再逐条记录内部优化。 */
     val all: List<Release> = listOf(
         Release(
+            "7.22.1",
+            fixes = listOf(
+                "搜索历史关键词与帖子评分明细胶囊恢复自绘模糊材质（COUI 原生 Chip 暂不支持 backdrop 模糊）"
+            )
+        ),
+        Release(
             "7.22.0",
             features = listOf(
                 "升级 COUI 17.0.3，搜索历史关键词和帖子评分明细胶囊改用 COUI 原生 Chip 组件"

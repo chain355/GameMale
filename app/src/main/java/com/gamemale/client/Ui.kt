@@ -297,8 +297,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalConfiguration
 import com.itos.coui.backdrop.CouiBackdrop
 import com.itos.coui.backdrop.couiBackdrop
-import com.itos.coui.chip.Chip
-import com.itos.coui.chip.CouiChipDefaults
 import com.itos.coui.backdrop.drawCouiBackdrop
 import com.itos.coui.backdrop.rememberCouiBackdrop
 import com.itos.coui.button.Button as CouiButton
@@ -1179,7 +1177,7 @@ internal fun SearchDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         history.forEach { q ->
-                            HistoryChip(q, { submit(q) }, { onDeleteHistory(q) })
+                            HistoryChip(q, backdrop, { submit(q) }, { onDeleteHistory(q) })
                         }
                     }
                 }
@@ -1200,34 +1198,61 @@ internal fun SearchDialog(
     }
 }
 
-/** 搜索历史关键词胶囊：直接使用 COUI Chip，文字取消与删除仍在一颗胶囊内。 */
+/** 横向搜索历史胶囊：文字和 ✕ 在同一颗模糊材质胶囊里，✕ 不单独占位。 */
 @Composable
 private fun HistoryChip(
     text: String,
+    backdrop: CouiBackdrop?,
     onSearch: () -> Unit,
     onDelete: () -> Unit
 ) {
     val colors = CouiTheme.colorScheme
-    Chip(onClick = onSearch) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CouiText(
-                text = text,
-                kind = CouiTextKind.Chip,
-                modifier = Modifier.widthIn(max = 180.dp),
-            )
-            Spacer(Modifier.width(2.dp))
-            Box(
-                Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null
-                    ) { onDelete() },
-                contentAlignment = Alignment.Center
-            ) {
-                Txt("✕", size = 11.sp, color = colors.onSurfaceVariant)
-            }
+    val dark = colors.onSurface.luminance() > 0.5f
+    val shape = RoundedCornerShape(18.dp)
+    val glass = if (BackdropSupportsChip(backdrop)) {
+        Modifier.drawCouiBackdrop(
+            backdrop = backdrop!!,
+            shape = { shape },
+            effects = { blur(16.dp.toPx()) },
+            onDrawSurface = { drawRect(colors.container.copy(alpha = if (dark) 0.45f else 0.55f)) }
+        )
+    } else {
+        Modifier.background(colors.container.copy(alpha = 0.7f))
+    }
+    Row(
+        Modifier
+            .height(36.dp)
+            .clip(shape)
+            .then(glass)
+            .border(1.dp, colors.onSurface.copy(alpha = 0.10f), shape)
+            .padding(start = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Txt(
+            text,
+            modifier = Modifier
+                .widthIn(max = 220.dp)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { onSearch() },
+            size = 13.sp,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { onDelete() },
+            contentAlignment = Alignment.Center
+        ) {
+            Txt("✕", size = 12.sp, color = colors.onSurfaceVariant)
         }
     }
 }
@@ -10694,7 +10719,7 @@ private fun RateComposer(
                     ) {
                         items(fields.groupBy { it.first }.values.toList()) { opts ->
                             val chosen = opts.lastOrNull() ?: return@items
-                            RatingChip("${chosen.first}  ${chosen.second}")
+                            RatingChip("${chosen.first}  ${chosen.second}", backdrop)
                         }
                     }
                 }
@@ -10712,23 +10737,32 @@ private fun RateComposer(
     }
 }
 
-/** 评分明细数值胶囊：使用 COUI Chip，并以主题色染色区分当前评分项。 */
+/** 评分明细横向胶囊：带模糊材质，当前选项用主题色染色。 */
 @Composable
-private fun RatingChip(text: String) {
+private fun RatingChip(text: String, backdrop: CouiBackdrop?) {
     val colors = CouiTheme.colorScheme
-    val dark = CouiTheme.isDark
-    val chipColors = CouiChipDefaults.colors(dark).copy(
-        container = colors.accent.copy(alpha = if (dark) 0.18f else 0.12f),
-        content = colors.accent,
-        disabledContainer = colors.accent.copy(alpha = if (dark) 0.12f else 0.08f),
-        disabledContent = colors.accent.copy(alpha = 0.5f),
-        focusOutline = colors.accent.copy(alpha = 0.4f),
-    )
-    Chip(
-        onClick = {},
-        colors = chipColors,
+    val dark = colors.onSurface.luminance() > 0.5f
+    val shape = RoundedCornerShape(18.dp)
+    val glass = if (BackdropSupportsChip(backdrop)) {
+        Modifier.drawCouiBackdrop(
+            backdrop = backdrop!!,
+            shape = { shape },
+            effects = { blur(16.dp.toPx()) },
+            onDrawSurface = { drawRect(colors.accent.copy(alpha = if (dark) 0.18f else 0.12f)) }
+        )
+    } else {
+        Modifier.background(colors.accent.copy(alpha = 0.12f))
+    }
+    Box(
+        Modifier
+            .height(36.dp)
+            .clip(shape)
+            .then(glass)
+            .border(1.dp, colors.accent.copy(alpha = 0.24f), shape)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
     ) {
-        CouiText(text = text, kind = CouiTextKind.Chip)
+        Txt(text, size = 12.sp, color = colors.accent, maxLines = 1)
     }
 }
 

@@ -10,7 +10,7 @@
 - **豆包** — 功能代码编写。
 - **[@orz12](https://github.com/orz12)** — 导航、页面转场、列表分页与阅读体验的早期重构。特别感谢。
 
-当前版本：`7.22.0`（versionCode 267；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
+当前版本：`7.22.1`（versionCode 268；版本号语义为「主.功能.修复」），`targetSdk 37`，单 APK 支持 Android 12+。
 
 ## 简介
 
