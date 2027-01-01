@@ -19,6 +19,15 @@ object Changelog {
     /** 新版本在上；旧版本只保留重要功能节点，不再逐条记录内部优化。 */
     val all: List<Release> = listOf(
         Release(
+            "7.22.0",
+            features = listOf(
+                "升级 COUI 17.0.3，搜索历史关键词和帖子评分明细胶囊改用 COUI 原生 Chip 组件"
+            ),
+            fixes = listOf(
+                "搜索历史删除与评分胶囊交互跟随 COUI 17.0.3 的按压回弹与拖动修复"
+            )
+        ),
+        Release(
             "7.21.6",
             fixes = listOf(
                 "私信详情页顶栏渐变模糊严格按 COUI 原生顶栏高度绘制，不再糊到下方私信内容",
