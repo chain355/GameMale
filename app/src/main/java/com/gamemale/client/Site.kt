@@ -1,9 +1,45 @@
 package com.gamemale.client
 
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Comment
 import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
 
 const val SITE = "https://www.gamemale.com/"
+
+/** 全站搜索范围，对应电脑版搜索页顶部的帖子 / 日志 / 相册 / 群组 / 用户。 */
+enum class SearchKind(val mod: String, val label: String) {
+    Forum("forum", "帖子"),
+    Blog("blog", "日志"),
+    Album("album", "相册"),
+    Group("group", "群组"),
+    User("user", "用户");
+
+    val placeholder: String get() = "搜索$label"
+    val emptyTitle: String get() = "没有找到相关$label"
+
+    companion object {
+        fun fromMod(mod: String?): SearchKind =
+            entries.firstOrNull { it.mod.equals(mod, ignoreCase = true) } ?: Forum
+
+        fun fromUrl(url: String): SearchKind {
+            val mod = Regex("[?&]mod=([^&]+)").find(url)?.groupValues?.get(1)
+            return fromMod(mod)
+        }
+
+        fun fromPref(raw: String?): SearchKind =
+            entries.firstOrNull { it.mod == raw || it.name.equals(raw, ignoreCase = true) } ?: Forum
+    }
+}
+
+fun isSiteSearchUrl(url: String): Boolean = url.contains("search.php")
+
+fun searchQueryOf(url: String): String {
+    val raw = Regex("[?&](?:srchtxt|kw|username)=([^&]*)").find(url)?.groupValues?.get(1).orEmpty()
+    if (raw.isEmpty()) return ""
+    return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+}
 
 /** 请求地址优先走 HTTPS：页面里残留的 http 链接先升级，避免明文请求被系统拦截。 */
 fun preferHttps(url: String): String {
@@ -111,7 +147,18 @@ data class ForumPage(
     val threads: List<ThreadItem>,
     val pages: List<Pair<Int, String>>,
     val pageNo: Int,
-    val pageCount: Int
+    val pageCount: Int,
+    /** 群组首页/讨论区顶部的通栏横幅。 */
+    val banner: String = "",
+    /** 群组小图标，给版块头像位用。 */
+    val icon: String = "",
+    /** 群组简介、加入方式和浏览权限。 */
+    val notice: String = "",
+    /** 群组首页里除横幅外的介绍图。 */
+    val images: List<String> = emptyList(),
+    /** 加入群组按钮的地址和文字。 */
+    val joinUrl: String = "",
+    val joinLabel: String = ""
 )
 
 data class AttachItem(val name: String, val url: String, val meta: String, val price: String?)
@@ -291,7 +338,15 @@ data class ProfileAlbum(
 
 data class ProfileAlbumDetail(
     val photos: List<String> = emptyList(),
-    val notice: String = ""
+    val notice: String = "",
+    /** 相册打不开时的原始提示 HTML，用来按页面结构还原链接。 */
+    val noticeHtml: String = ""
+)
+
+/** 提示文案里的一段：普通文字或可点链接。 */
+data class NoticeSpan(
+    val text: String,
+    val url: String = ""
 )
 
 data class PollOption(
@@ -758,8 +813,24 @@ object Site {
 
     /** `forum-150-1.html` 或带 fid 的地址，收成版块列表用的手机模板地址。 */
     fun boardListUrl(raw: String): String {
+        groupHomeUrl(raw)?.let { return it }
         val fid = forumFid(raw) ?: return raw
         return SITE + "forum.php?mod=forumdisplay&fid=" + fid + "&filter=dateline&orderby=dateline"
+    }
+
+    /** 群组入口统一收到 group-{fid}-1.html，避免被改写成无权访问的 forumdisplay。 */
+    fun groupHomeUrl(raw: String): String? {
+        val fid = Regex("group-(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: Regex("[?&]mod=group(?:&|&amp;)[^#]*fid=(\\d+)").find(raw)?.groupValues?.get(1)
+            ?: return null
+        return SITE + "group-$fid-1.html"
+    }
+
+    /** 无权访问群组的 forumdisplay 提示页会给出 group-{fid}-1.html，应改去群组首页。 */
+    fun groupHomeFromDenied(html: String): String? {
+        if (!html.contains("没有权限访问该群组") && !html.contains("id=\"messagetext\"")) return null
+        val href = Regex("group-(\\d+)-\\d+\\.html").find(html)?.value ?: return null
+        return SITE + href.removePrefix("/")
     }
 
     fun boardFid(raw: String): String? = forumFid(raw)
@@ -790,6 +861,7 @@ object Site {
 
     private fun forumFid(url: String): String? =
         Regex("forum-(\\d+)-").find(url)?.groupValues?.get(1)
+            ?: Regex("group-(\\d+)-").find(url)?.groupValues?.get(1)
             ?: Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
 
     private fun parseExploreNotices(doc: org.jsoup.nodes.Document): List<ExploreNotice> {
@@ -1040,7 +1112,7 @@ object Site {
                 ?: doc.selectFirst("header h1")?.text()
                 ?: doc.title()
         )
-        if (doc.selectFirst(".threadListTit") != null) return parseMobileForum(doc, title)
+        if (doc.selectFirst(".threadListTit") != null) return attachGroupChrome(doc, parseMobileForum(doc, title))
 
         val cats = parseCats(doc)
 
@@ -1102,7 +1174,198 @@ object Site {
         }
 
         val (pages, pageNo, pageCount) = pagination(doc)
-        return ForumPage(title, cats, threads, pages, pageNo, pageCount)
+        return attachGroupChrome(doc, ForumPage(title, cats, threads, pages, pageNo, pageCount))
+    }
+
+    /** 群组首页没有普通版块的 #threadlist，主题在 .tl 表格里，顶部还有通栏横幅。 */
+    private fun attachGroupChrome(doc: org.jsoup.nodes.Document, page: ForumPage): ForumPage {
+        val alert = groupAlertText(doc)
+        val gh = doc.selectFirst("#gh")
+        val card = doc.selectFirst(".bm_c.xld, .bm_c.xlda")
+        if (gh == null && card == null) {
+            return if (alert.isNotBlank()) page.copy(notice = alert) else page
+        }
+        val threads = if (page.threads.isNotEmpty()) page.threads else parseGroupHomeThreads(doc)
+        if (gh != null) {
+            val banner = groupBanner(gh)
+            val title = gh.selectFirst("h1")?.text()?.trim()?.takeIf { it.isNotEmpty() } ?: page.title
+            val join = groupJoin(gh)
+            return page.copy(
+                title = title,
+                threads = threads,
+                banner = banner,
+                icon = groupIconOf(banner).ifBlank { groupIcon(gh) },
+                notice = groupNotice(gh).ifBlank { alert },
+                images = groupImages(gh, banner),
+                joinUrl = join.first,
+                joinLabel = join.second
+            )
+        }
+        val title = card!!.selectFirst("dt")?.text()?.trim()?.takeIf { it.isNotEmpty() } ?: page.title
+        val images = groupImages(card, "")
+        val join = groupJoin(card)
+        return page.copy(
+            title = title,
+            threads = threads,
+            banner = images.firstOrNull().orEmpty(),
+            icon = groupIcon(card),
+            notice = groupCardNotice(card).ifBlank { alert },
+            images = images,
+            joinUrl = join.first,
+            joinLabel = join.second
+        )
+    }
+
+    fun isGroupJoinUrl(url: String): Boolean =
+        url.contains("mod=group") && url.contains("action=join")
+
+    /** 加入群组结果页上的站点提示，例如成功加入或需要邀请。 */
+    fun groupJoinMessage(html: String): String =
+        groupAlertText(Jsoup.parse(html, SITE))
+
+    /** 审核群组提交申请后，首页会改成等待群主审核，而不是立刻成为成员。 */
+    fun groupPendingJoinText(html: String): String {
+        val doc = Jsoup.parse(html, SITE)
+        val text = doc.select(".bm_c.xld dd, .bm_c.xlda dd, #gh .bm_c")
+            .joinToString(" ") { it.text() }
+            .replace('\u00A0', ' ')
+            .replace(Regex("\\s+"), " ")
+        return Regex("已加入该群组，等待群主审核中\\.\\.\\.|等待群主审核中\\.\\.\\.|等待审核")
+            .find(text)?.value.orEmpty()
+            .let { if (it == "等待审核") "已加入该群组，等待群主审核中..." else it }
+    }
+
+    /** 审核加入若给出申请表，就按原表提交；没有表则表示这次 GET 已经完成加入动作。 */
+    fun parseGroupJoinForm(html: String): FormDef? {
+        val doc = Jsoup.parse(html, SITE)
+        for (form in doc.select("form")) {
+            val action = form.absUrl("action")
+            if (form.id() == "scbar_form") continue
+            if (!action.contains("action=join") && form.selectFirst("[name=joinsubmit]") == null) continue
+            return buildForm(form, SITE)
+        }
+        return null
+    }
+
+    private fun groupAlertText(doc: org.jsoup.nodes.Document): String {
+        val box = doc.selectFirst("#messagetext, .alert_info, .alert_error") ?: return ""
+        val copy = box.clone()
+        copy.select("script, style, .alert_btnleft").remove()
+        return copy.select("p").map { it.text().trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOf(copy.text().trim()) }
+            .filter { it.isNotEmpty() && !it.contains("返回上一页") && !it.contains("首页") }
+            .joinToString("\n")
+    }
+
+    private fun groupIcon(root: Element): String {
+        val img = root.selectFirst("dd.m img, img") ?: return ""
+        return preferHttps(img.absUrl("src")).takeIf { it.startsWith("http") }.orEmpty()
+    }
+
+    private fun groupImages(root: Element, banner: String): List<String> {
+        val out = ArrayList<String>()
+        for (img in root.select("img")) {
+            val url = preferHttps(img.absUrl("src"))
+            if (!url.startsWith("http")) continue
+            if (url.contains("grouplevel") || url.contains("groupicon") || url.contains("static/image")) continue
+            if (url == banner || url in out) continue
+            out.add(url)
+        }
+        return out
+    }
+
+    private fun groupJoin(root: Element): Pair<String, String> {
+        val button = root.selectFirst("button[onclick*=action=join], a[href*=action=join]") ?: return "" to ""
+        val raw = button.attr("onclick").ifBlank { button.attr("href") }
+        val path = Regex("forum\\.php\\?mod=group&action=join&fid=\\d+").find(raw)?.value
+            ?: button.absUrl("href").takeIf { it.contains("action=join") }
+            ?: return "" to ""
+        val url = if (path.startsWith("http")) path else SITE + path.removePrefix("/")
+        val label = button.text().trim().ifBlank { "加入群组" }
+        return url to label
+    }
+
+    private fun groupCardNotice(card: Element): String {
+        val parts = ArrayList<String>()
+        for (dd in card.select("dl > dd")) {
+            if (dd.hasClass("m") || dd.selectFirst("button") != null) continue
+            val copy = dd.clone()
+            val titles = copy.select("img[title]").map { it.attr("title").trim() }.filter { it.isNotEmpty() }
+            copy.select("img, script, style, .fa_fav, .icon-upbg").remove()
+            val text = (titles + copy.text()).joinToString(" ")
+                .replace('\u00A0', ' ').replace(Regex("\\s+"), " ").trim()
+            if (text.isNotEmpty() && text != "收藏") parts.add(text)
+        }
+        return parts.joinToString("\n")
+    }
+
+    private fun groupBanner(gh: Element): String {
+        val imgs = gh.select("img").mapNotNull { img ->
+            preferHttps(img.absUrl("src")).takeIf { it.startsWith("http") }
+        }
+        return imgs.firstOrNull { it.contains("banner") && !it.contains("grouplevel") }
+            ?: imgs.firstOrNull { it.contains("/group/") && !it.contains("grouplevel") }
+            ?: ""
+    }
+
+    private fun groupIconOf(banner: String): String {
+        if (banner.isBlank()) return ""
+        return banner.replace("_banner.", "_icon.")
+    }
+
+    private fun groupNotice(gh: Element): String {
+        val parts = ArrayList<String>()
+        gh.selectFirst(".bm_c .pbn")?.let { htmlBlockText(it) }?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+        val level = gh.selectFirst("img[title*=群组等级]")?.attr("title")?.trim().orEmpty()
+        val meta = gh.selectFirst(".bm_c")?.clone()?.also {
+            it.select("script, style, button, .pbn, p, img, .fa_fav").remove()
+        }?.text()?.replace('\u00A0', ' ')?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+            .replace("收藏", "").replace(Regex("\\|\\s*\\|"), "|").trim(' ', '|')
+        val levelLine = listOf(level, meta).filter { it.isNotBlank() }.joinToString(" ")
+            .replace(Regex("\\s+"), " ").trim()
+        if (levelLine.isNotBlank()) parts.add(levelLine)
+        for (p in gh.select(".bm_c > p")) {
+            if (p.selectFirst("button") != null) continue
+            val text = p.text().replace(Regex("\\s+"), " ").trim()
+            if (text.isNotEmpty()) parts.add(text)
+        }
+        return parts.joinToString("\n")
+    }
+
+    private fun parseGroupHomeThreads(doc: org.jsoup.nodes.Document): List<ThreadItem> {
+        val out = ArrayList<ThreadItem>()
+        val seen = HashSet<String>()
+        for (tr in doc.select(".tl .bm_c tr, .tl tr")) {
+            val a = tr.selectFirst("a.xst") ?: tr.selectFirst("span[id^=thread_] a") ?: continue
+            val href = a.absUrl("href")
+            val tid = Regex("thread-(\\d+)").find(href)?.groupValues?.get(1)
+                ?: Regex("tid=(\\d+)").find(href)?.groupValues?.get(1)
+                ?: continue
+            if (!seen.add(tid)) continue
+            val title = a.text().trim()
+            if (title.isEmpty()) continue
+            val authorA = tr.selectFirst("td.by cite a")
+            val authorUid = Regex("space-uid-(\\d+)").find(authorA?.absUrl("href").orEmpty())
+                ?.groupValues?.get(1).orEmpty()
+            val num = tr.selectFirst("td.num")
+            out.add(
+                ThreadItem(
+                    tid = tid,
+                    title = title,
+                    url = href,
+                    typeName = null,
+                    author = authorA?.text().orEmpty(),
+                    date = tr.selectFirst("td.by em")?.text().orEmpty(),
+                    replies = num?.selectFirst("a")?.text()?.trim().orEmpty(),
+                    views = num?.selectFirst("em")?.text()?.trim().orEmpty(),
+                    sticky = false,
+                    thumbs = collectThumbs(tr),
+                    authorUid = authorUid,
+                    avatar = authorUid.takeIf { it.isNotBlank() }?.let { avatarUrl(it) }.orEmpty()
+                )
+            )
+        }
+        return out
     }
 
     /**
@@ -1207,7 +1470,7 @@ object Site {
         }
         val (pages, pageNo, pageCount) = pagination(doc)
         // 手机版模板没有标签栏，兜底选择器会把分页链接里的 typeid 误当成标签；留空后由桌面版补标签。
-        return ForumPage(title, emptyList(), threads, pages, pageNo, pageCount)
+        return attachGroupChrome(doc, ForumPage(title, emptyList(), threads, pages, pageNo, pageCount))
     }
 
     private val THREAD_TYPE_TAG_RE = Regex(
@@ -1300,7 +1563,7 @@ object Site {
                 val url = a.absUrl("href")
                 if (url.isBlank() || attachments.any { it.url == url }) continue
                 // 大小 / 下载次数 / 售价
-                val em = a.parent()?.selectFirst("em.xg1") ?: a.nextElementSibling() as? Element
+                val em = a.parent()?.selectFirst("em.xg1") ?: a.nextElementSibling()
                 val raw = em?.text()?.trim()?.removeSurrounding("(", ")")?.replace(", ", " · ").orEmpty()
                 val price = Regex("售价[:：]\\s*(\\d+)\\s*枚").find(raw)?.let { it.groupValues[1] + " 枚金币" }
                 var meta = raw.replace(Regex(" · *售价[:：]\\s*\\d+\\s*枚金币"), "").trim()
@@ -1531,8 +1794,8 @@ object Site {
     fun parseSearchResults(html: String): List<ThreadItem> {
         val doc = Jsoup.parse(html, SITE)
         val out = ArrayList<ThreadItem>()
-        val root = doc.selectFirst("#threadlist") ?: doc
-        for (li in root.select("li.pbw, li")) {
+        val items = doc.select("#threadlist li.pbw, .slst li.pbw").ifEmpty { doc.select("li.pbw") }
+        for (li in items) {
             val a = li.selectFirst("h3 a[href], a[href*=mod=viewthread], a[href*=thread-]") ?: continue
             val href = a.absUrl("href")
             val tid = Regex("tid=(\\d+)").find(href)?.groupValues?.get(1)
@@ -1568,6 +1831,235 @@ object Site {
             if (out.size >= 60) break
         }
         return out
+    }
+
+    /**
+     * 按搜索地址里的 mod 解析电脑版结果页。
+     * 用户搜索会被站点转到「查找好友」，结果在 buddy 列表里。
+     */
+    fun parseSearchPage(html: String, url: String): ForumPage {
+        val kind = SearchKind.fromUrl(url)
+        val doc = Jsoup.parse(html, SITE)
+        val threads = when (kind) {
+            SearchKind.Forum -> parseSearchResults(html)
+            SearchKind.Blog -> parseSearchBlogs(doc)
+            SearchKind.Album -> parseSearchAlbums(doc)
+            SearchKind.Group -> parseSearchGroups(doc, html)
+            SearchKind.User -> parseSearchUsers(doc)
+        }
+        val (pages, pageNo, pageCount) = pagination(doc)
+        val q = searchQueryOf(url)
+        val title = if (q.isBlank()) "搜索" + kind.label else "搜索" + kind.label + "：" + q
+        return ForumPage(title, emptyList(), threads, pages, pageNo, pageCount)
+    }
+
+    private fun parseSearchBlogs(doc: org.jsoup.nodes.Document): List<ThreadItem> {
+        val out = ArrayList<ThreadItem>()
+        val seen = HashSet<String>()
+        for (li in doc.select(".slst li.pbw, li.pbw")) {
+            val a = li.selectFirst("h3 a[href*=blog-], a[href*=blog-]") ?: continue
+            val href = a.absUrl("href")
+            val id = Regex("blog-(\\d+)-(\\d+)").find(href)?.groupValues?.get(2) ?: continue
+            if (!seen.add(id)) continue
+            val title = a.text().trim()
+            if (title.isEmpty()) continue
+            val nums = li.selectFirst("p.xg1")?.text().orEmpty()
+            val comments = Regex("(\\d+)\\s*个评论").find(nums)?.groupValues?.get(1).orEmpty()
+            val views = Regex("(\\d+)\\s*次查看").find(nums)?.groupValues?.get(1).orEmpty()
+            val authorA = li.select("p a[href*=space-uid]").lastOrNull()
+            val author = authorA?.text()?.trim().orEmpty()
+            val authorUid = Regex("space-uid-(\\d+)").find(authorA?.absUrl("href").orEmpty())
+                ?.groupValues?.get(1).orEmpty()
+            val date = li.select("p span").firstOrNull { it.text().contains("-") || it.text().contains(":") }
+                ?.text()?.trim().orEmpty()
+            val summary = li.select("p").firstOrNull { p ->
+                p.className().isBlank() && p.selectFirst("a[href*=space-uid]") == null
+            }?.text()?.trim().orEmpty()
+            out.add(
+                ThreadItem(
+                    tid = "b$id",
+                    title = title,
+                    url = href,
+                    typeName = "日志",
+                    author = author,
+                    date = date,
+                    replies = comments,
+                    views = views,
+                    sticky = false,
+                    thumbs = emptyList(),
+                    avatar = if (authorUid.isNotBlank()) avatarUrl(authorUid) else "",
+                    board = summary.take(80),
+                    authorUid = authorUid
+                )
+            )
+        }
+        return out
+    }
+
+    private fun parseSearchAlbums(doc: org.jsoup.nodes.Document): List<ThreadItem> {
+        val out = ArrayList<ThreadItem>()
+        val seen = HashSet<String>()
+        for (li in doc.select(".slst li, ul.mla li, #ct li")) {
+            val a = li.selectFirst("a[href*=do=album]") ?: continue
+            val href = a.absUrl("href")
+            val id = Regex("[?&]id=(\\d+)").find(href)?.groupValues?.get(1) ?: continue
+            if (!seen.add(id)) continue
+            val title = li.selectFirst("p a, a.xi2")?.text()?.trim()
+                ?.ifEmpty { null }
+                ?: a.text().trim().ifEmpty { li.selectFirst("img")?.attr("alt")?.trim().orEmpty() }
+            if (title.isEmpty()) continue
+            val uid = Regex("[?&]uid=(\\d+)").find(href)?.groupValues?.get(1).orEmpty()
+            val cover = li.selectFirst("img")?.let { img ->
+                listOf("data-src", "src").map { preferHttps(img.absUrl(it)) }
+                    .firstOrNull { it.startsWith("http") && !it.contains("nopublish") }
+            }.orEmpty()
+            out.add(
+                ThreadItem(
+                    tid = "a$id",
+                    title = title,
+                    url = href,
+                    typeName = "相册",
+                    author = "",
+                    date = "",
+                    replies = "",
+                    views = "",
+                    sticky = false,
+                    thumbs = if (cover.isNotBlank()) listOf(cover) else emptyList(),
+                    avatar = if (uid.isNotBlank()) avatarUrl(uid) else "",
+                    authorUid = uid
+                )
+            )
+        }
+        return out
+    }
+
+    private fun parseSearchGroups(doc: org.jsoup.nodes.Document, html: String): List<ThreadItem> {
+        val out = ArrayList<ThreadItem>()
+        val seen = HashSet<String>()
+        val groupRoot = doc.selectFirst(".slst") ?: doc
+        for (a in groupRoot.select("a[href*=group-]")) {
+            val href = a.absUrl("href")
+            val fid = Regex("group-(\\d+)").find(href)?.groupValues?.get(1) ?: continue
+            val title = a.text().trim()
+            if (title.isEmpty() || !seen.add("g$fid")) continue
+            val dl = a.closest("dl")
+            val meta = dl?.select("dd")
+                ?.map { it.text().trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.joinToString(" · ")
+                ?.replace(Regex("\\s+"), " ").orEmpty()
+            val icon = (dl ?: a.parent())?.selectFirst("img")?.let { img ->
+                preferHttps(img.absUrl("src")).takeIf { it.startsWith("http") }
+            }.orEmpty()
+            val customIcon = icon.takeIf { it.isNotBlank() && !it.contains("groupicon") }.orEmpty()
+            out.add(
+                ThreadItem(
+                    tid = "g$fid",
+                    title = title,
+                    url = href,
+                    typeName = "群组",
+                    author = meta.take(80),
+                    date = "",
+                    replies = "",
+                    views = "",
+                    sticky = false,
+                    thumbs = if (customIcon.isNotBlank()) listOf(customIcon) else emptyList(),
+                    avatar = customIcon,
+                    boardUrl = href
+                )
+            )
+        }
+        for (thread in parseSearchResults(html)) {
+            if (seen.add(thread.tid)) out.add(thread.copy(typeName = thread.typeName ?: "群组主题"))
+        }
+        return out
+    }
+
+    private fun parseSearchUsers(doc: org.jsoup.nodes.Document): List<ThreadItem> {
+        val out = ArrayList<ThreadItem>()
+        val seen = HashSet<String>()
+        val root = doc.selectFirst("ul.buddy") ?: doc.selectFirst("#ct .mn") ?: doc.selectFirst("#ct") ?: doc
+        for (a in root.select("h4 a[href*=space-uid], h4 a[href*=uid=]")) {
+            val li = a.closest("li") ?: a.parent() ?: continue
+            val href = a.absUrl("href")
+            val uid = Regex("space-uid-(\\d+)").find(href)?.groupValues?.get(1)
+                ?: Regex("[?&]uid=(\\d+)").find(href)?.groupValues?.get(1)
+                ?: continue
+            if (!seen.add(uid)) continue
+            val name = a.attr("title").trim().ifEmpty { a.text().trim() }
+            if (name.isEmpty()) continue
+            val meta = li.selectFirst("p.maxh, p")?.text()?.trim().orEmpty()
+            val avatar = li.selectFirst("img")?.let { img ->
+                preferHttps(img.absUrl("src")).takeIf { it.startsWith("http") }
+            }.orEmpty().ifBlank { avatarUrl(uid) }
+            out.add(
+                ThreadItem(
+                    tid = "u$uid",
+                    title = name,
+                    url = href.ifBlank { SITE + "space-uid-$uid.html" },
+                    typeName = "用户",
+                    author = meta,
+                    date = "",
+                    replies = "",
+                    views = "",
+                    sticky = false,
+                    avatar = avatar,
+                    authorUid = uid
+                )
+            )
+        }
+        return out
+    }
+
+    /** 搜索页上的站点提示：限流、无结果，或没有特别说明。 */
+    sealed class SearchIssue {
+        data class Limited(val seconds: Int?) : SearchIssue()
+        data object NoMatch : SearchIssue()
+    }
+
+    fun searchIssue(html: String): SearchIssue? {
+        val doc = Jsoup.parse(html, SITE)
+        val notice = doc.selectFirst("#messagetext")?.text()
+            ?.replace('\u00A0', ' ')
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        val limited = notice.contains("只能进行一次搜索") ||
+            notice.contains("搜索间隔") ||
+            notice.contains("两次搜索") ||
+            notice.contains("搜索太频繁") ||
+            notice.contains("搜索过于频繁") ||
+            html.contains("只能进行一次搜索")
+        if (limited) {
+            val seconds = Regex("(\\d+)\\s*秒").find(notice.ifBlank { html })
+                ?.groupValues?.get(1)?.toIntOrNull()
+            return SearchIssue.Limited(seconds)
+        }
+        val body = doc.selectFirst("#ct")?.text().orEmpty()
+        if (body.contains("没有找到匹配结果") ||
+            Regex("相关内容\\s*0\\s*个").containsMatchIn(body)
+        ) {
+            return SearchIssue.NoMatch
+        }
+        // 群组搜索会写成「找到相关群组 0 个, 相关主题 1 个」，这已经是完整结果页。
+        if (body.contains("找到相关群组") || body.contains("相关主题")) {
+            val groups = Regex("相关群组\\s*(\\d+)\\s*个").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            val threads = Regex("相关主题\\s*(\\d+)\\s*个").find(body)?.groupValues?.get(1)?.toIntOrNull()
+            if (groups == 0 && (threads == null || threads == 0)) return SearchIssue.NoMatch
+        }
+        return null
+    }
+
+    /** 搜索结果页已经给出统计或列表结构，空结果也不该再当成页面没加载完。 */
+    fun searchPageSettled(html: String): Boolean {
+        if (searchIssue(html) != null) return true
+        return html.contains("找到相关") || html.contains("id=\"threadlist\"") ||
+            html.contains("class=\"slst") || html.contains("没有找到匹配结果")
+    }
+
+    fun searchLimitMessage(seconds: Int?): String {
+        val wait = seconds?.takeIf { it > 0 } ?: 10
+        return "站点限制 $wait 秒内只能搜索一次，请稍后再试"
     }
 
     /** 抽取某个表单：action 绝对化，收集 input/textarea/select 的当前值 */
@@ -2113,12 +2605,87 @@ object Site {
             val full = u.removeSuffix(".thumb.jpg")
             if (full !in photos) photos.add(full)
         }
-        val notice = if (photos.isEmpty()) {
-            doc.selectFirst("#messagetext, .alert_info, .alert_error")?.text()?.trim()
-                ?.takeIf { it.isNotEmpty() }
-                ?: doc.selectFirst("#ct")?.text()?.trim()?.take(160).orEmpty()
+        val noticeHtml = if (photos.isEmpty()) albumNoticeHtml(doc) else ""
+        val notice = if (noticeHtml.isNotBlank()) {
+            noticeParagraphs(noticeHtml).joinToString("\n") { para -> para.joinToString("") { it.text } }
         } else ""
-        return ProfileAlbumDetail(photos, notice)
+        return ProfileAlbumDetail(photos, notice, noticeHtml)
+    }
+
+    /** 把提示 HTML 拆成段落，行内链接保持同一行。 */
+    fun noticeParagraphs(html: String): List<List<NoticeSpan>> {
+        if (html.isBlank()) return emptyList()
+        val doc = Jsoup.parseBodyFragment(html, SITE)
+        return htmlNoticeParagraphs(doc.body())
+    }
+
+    /** 相册打不开时只取提示块，保留原来的段落和链接。 */
+    private fun albumNoticeHtml(doc: org.jsoup.nodes.Document): String {
+        val privacy = doc.selectFirst(".nfl td.xs1")
+        if (privacy != null) {
+            val block = privacy.clone()
+            block.select(".mtm.pbm, .bbda, script, style").remove()
+            if (block.text().isNotBlank()) return block.html()
+        }
+        val alert = doc.selectFirst("#messagetext, .alert_info, .alert_error")
+        if (alert != null && alert.text().isNotBlank()) return alert.html()
+        return ""
+    }
+
+    private fun htmlNoticeParagraphs(root: Element): List<List<NoticeSpan>> {
+        val paras = ArrayList<List<NoticeSpan>>()
+        var current = ArrayList<NoticeSpan>()
+        fun flush() {
+            val cleaned = current.mapIndexedNotNull { index, span ->
+                var text = span.text.replace('\u00A0', ' ').replace(Regex("[ \\t\\x0B\\f\\r]+"), " ")
+                if (span.url.isEmpty() && text.trim() == "|") text = " | "
+                if (index == 0) text = text.trimStart()
+                if (index == current.lastIndex) text = text.trimEnd()
+                text.takeIf { it.isNotEmpty() }?.let { NoticeSpan(it, span.url) }
+            }.let { spans ->
+                spans.mapIndexed { index, span ->
+                    val prev = spans.getOrNull(index - 1)?.text.orEmpty()
+                    val text = if (prev.endsWith(" ") && span.text.startsWith(" ")) span.text.trimStart() else span.text
+                    span.copy(text = text)
+                }.filter { it.text.isNotEmpty() }
+            }
+            if (cleaned.isNotEmpty()) paras.add(cleaned)
+            current = ArrayList()
+        }
+        fun append(text: String, url: String) {
+            if (text.isEmpty()) return
+            val last = current.lastOrNull()
+            if (last != null && last.url == url) current[current.lastIndex] = last.copy(text = last.text + text)
+            else current.add(NoticeSpan(text, url))
+        }
+        fun walk(node: Node, url: String) {
+            when (node) {
+                is Comment -> return
+                is TextNode -> append(node.wholeText.replace(Regex("\\s+"), " "), url)
+                is Element -> {
+                    val tag = node.normalName()
+                    if (tag == "script" || tag == "style") return
+                    if (tag == "br") {
+                        flush()
+                        return
+                    }
+                    val nextUrl = if (tag == "a") {
+                        preferHttps(node.absUrl("href")).ifBlank { node.attr("href") }
+                    } else url
+                    val block = tag in setOf("p", "h1", "h2", "h3", "h4", "div", "li", "tr")
+                    if (block) flush()
+                    for (child in node.childNodes()) walk(child, nextUrl)
+                    if (block) flush()
+                }
+            }
+        }
+        for (child in root.childNodes()) walk(child, "")
+        flush()
+        return paras
+    }
+
+    private fun htmlBlockText(el: org.jsoup.nodes.Element): String {
+        return htmlNoticeParagraphs(el).joinToString("\n") { para -> para.joinToString("") { it.text } }
     }
 
     /** 日志详情：转换成帖子详情的 ThreadPage 模型，界面直接复用 ThreadView。 */

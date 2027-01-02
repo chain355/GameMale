@@ -48,8 +48,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,9 +65,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
@@ -157,16 +155,13 @@ private fun DialogStatusBarAppearance(dark: Boolean) {
                 (node as? DialogWindowProvider)?.window?.let { return it }
                 node = node.parent as? android.view.View
             }
-            (view.context as? android.app.Dialog)?.window?.let { return it }
             return null
         }
 
         fun apply() {
             val window = dialogWindow() ?: return
             runCatching {
-                WindowCompat.setDecorFitsSystemWindows(window, false)
-                window.statusBarColor = android.graphics.Color.TRANSPARENT
-                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                window.drawBehindSystemBars()
                 // Dialog 窗口自带一层浅色 windowBackground。状态栏设透明后透出来的正是这层白，
                 // 深色模式下看着就是「状态栏没适配」。清掉它，让 Compose 的 background 铺到状态栏。
                 window.setBackgroundDrawable(
@@ -254,7 +249,8 @@ private fun NativeLoginPage(
 ) {
     val colors = CouiTheme.colorScheme
     var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val passwordState = rememberTextFieldState()
+    val password = passwordState.text.toString()
     var reveal by remember { mutableStateOf(false) }
     var questionId by remember { mutableStateOf("0") }
     var answer by remember { mutableStateOf("") }
@@ -360,11 +356,12 @@ private fun NativeLoginPage(
                     LoginInputLine(
                         label = "密码",
                         value = password,
-                        onValue = { password = it; localError = null },
+                        onValue = { localError = null },
                         secret = !reveal,
                         onToggleReveal = { reveal = !reveal },
                         reveal = reveal,
-                        ime = ImeAction.Next
+                        ime = ImeAction.Next,
+                        state = passwordState
                     )
                     if (ui.questions.size > 1) {
                         LoginQuestionPicker(
@@ -648,67 +645,104 @@ private fun LoginInputLine(
     reveal: Boolean = false,
     onToggleReveal: (() -> Unit)? = null,
     ime: ImeAction = ImeAction.Next,
-    onIme: () -> Unit = {}
+    onIme: () -> Unit = {},
+    state: TextFieldState? = null
 ) {
     val colors = CouiTheme.colorScheme
     // 密码框：遮住时刚敲下的最后一个字符短暂明文，和设置页血液献祭密码框同款
     var revealLast by remember { mutableStateOf(false) }
     var revealToken by remember { mutableIntStateOf(0) }
+    var lastLen by remember { mutableIntStateOf(state?.text?.length ?: value.length) }
+    var primed by remember { mutableStateOf(false) }
     LaunchedEffect(revealToken) {
         if (revealToken > 0) {
             kotlinx.coroutines.delay(900)
             revealLast = false
         }
     }
+    val fieldText = state?.text?.toString() ?: value
+    LaunchedEffect(fieldText, secret) {
+        if (!primed) {
+            primed = true
+            lastLen = fieldText.length
+            return@LaunchedEffect
+        }
+        if (secret && fieldText.length > lastLen) {
+            revealLast = true
+            revealToken++
+        }
+        if (fieldText.length != lastLen) onValue(fieldText)
+        lastLen = fieldText.length
+    }
     Spacer(Modifier.height(6.dp))
-    UnderlinedTextField(
-        modifier = Modifier.fillMaxWidth(),
-        value = value,
-        onValueChange = { next ->
-            if (secret && next.length > value.length) {
-                revealLast = true
-                revealToken++
-            }
-            onValue(next)
-        },
-        title = label,
-        placeholder = "请输入$label",
-        clearable = !secret,
-        visualTransformation = if (!secret) VisualTransformation.None else MaskedWithLast(revealLast),
-        keyboardOptions = KeyboardOptions(
-            autoCorrectEnabled = false,
-            keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
-            imeAction = ime
-        ),
-        keyboardActions = KeyboardActions(
-            onNext = { onIme() },
-            onDone = { onIme() },
-            onSend = { onIme() }
-        ),
-        trailing = if (onToggleReveal == null) {
-            null
-        } else {
-            {
-                Box(Modifier.clip(CircleShape).clickable(onClick = onToggleReveal).padding(6.dp)) {
-                    EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
-                }
+    val trailing: (@Composable () -> Unit)? = if (onToggleReveal == null) {
+        null
+    } else {
+        {
+            Box(Modifier.clip(CircleShape).clickable(onClick = onToggleReveal).padding(6.dp)) {
+                EyeGlyph(open = reveal, tint = colors.onSurfaceVariant)
             }
         }
-    )
+    }
+    if (state != null) {
+        UnderlinedTextField(
+            state = state,
+            modifier = Modifier.fillMaxWidth(),
+            title = label,
+            placeholder = "请输入$label",
+            clearable = !secret,
+            outputTransformation = if (!secret) null else MaskedWithLast(revealLast),
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
+                imeAction = ime
+            ),
+            onKeyboardAction = { onIme() },
+            trailing = trailing
+        )
+    } else {
+        UnderlinedTextField(
+            modifier = Modifier.fillMaxWidth(),
+            value = value,
+            onValueChange = onValue,
+            title = label,
+            placeholder = "请输入$label",
+            clearable = !secret,
+            keyboardOptions = KeyboardOptions(
+                autoCorrectEnabled = false,
+                keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
+                imeAction = ime
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { onIme() },
+                onDone = { onIme() },
+                onSend = { onIme() }
+            ),
+            trailing = trailing
+        )
+    }
 }
 
-/** 密码遮罩：只在需要时把最后一个字符露出来，长度不变所以偏移映射可以直接用 Identity。 */
-private class MaskedWithLast(private val showLast: Boolean) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText {
-        if (text.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
-        val raw = text.text
-        val masked = buildString(raw.length) {
-            for (i in raw.indices) {
-                if (showLast && i == raw.lastIndex) append(raw[i]) else append('•')
-            }
+/** 密码遮罩：只在需要时把最后一个字符露出来。 */
+private fun MaskedWithLast(showLast: Boolean) = OutputTransformation {
+    if (length == 0) return@OutputTransformation
+    val raw = asCharSequence().toString()
+    val masked = buildString(raw.length) {
+        for (i in raw.indices) {
+            if (showLast && i == raw.lastIndex) append(raw[i]) else append('•')
         }
-        return TransformedText(AnnotatedString(masked), OffsetMapping.Identity)
     }
+    replace(0, length, masked)
+}
+
+/** 对话窗口铺到系统栏后面。API 35 起系统栏颜色由系统接管，旧版本仍写成透明。 */
+private fun android.view.Window.drawBehindSystemBars() {
+    WindowCompat.setDecorFitsSystemWindows(this, false)
+    if (android.os.Build.VERSION.SDK_INT >= 35) return
+    @Suppress("DEPRECATION")
+    statusBarColor = android.graphics.Color.TRANSPARENT
+    @Suppress("DEPRECATION")
+    navigationBarColor = android.graphics.Color.TRANSPARENT
 }
 
 /** 顶栏/登录页用的对勾图标（COUI 图标集里没有 Check） */

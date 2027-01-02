@@ -226,7 +226,7 @@ internal fun MedalShopView(
                         item(span = StaggeredGridItemSpan.FullLine) {
                             CardBox {
                                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Txt(state.error ?: "加载失败", size = 13.sp, color = colors.onSurfaceVariant)
+                                    Txt(state.error, size = 13.sp, color = colors.onSurfaceVariant)
                                     Spacer(Modifier.height(10.dp))
                                     CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
                                 }
@@ -346,12 +346,13 @@ internal fun MyMedalsView(
                     }
                 }
             } else {
-                if (!mine?.stats.isNullOrEmpty()) {
+                val page = mine
+                if (page != null && page.stats.isNotEmpty()) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         CardBox {
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Txt("持有概况", size = 14.sp, weight = FontWeight.Medium, color = colors.onSurface)
-                                mine!!.stats.filter { it.held != "0" }.forEach { stat ->
+                                page.stats.filter { it.held != "0" }.forEach { stat ->
                                     Txt(
                                         stat.name + "  " + stat.held + " / " + stat.limit,
                                         size = 12.sp,
@@ -362,30 +363,30 @@ internal fun MyMedalsView(
                         }
                     }
                 }
-                if (state.mineError != null && mine == null) {
+                if (state.mineError != null && page == null) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         CardBox {
                             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Txt(state.mineError ?: "加载失败", size = 13.sp, color = colors.onSurfaceVariant)
+                                Txt(state.mineError, size = 13.sp, color = colors.onSurfaceVariant)
                                 Spacer(Modifier.height(10.dp))
                                 CouiCapsuleButton("重试", onRetry, primary = true, modifier = Modifier.height(40.dp))
                             }
                         }
                     }
-                } else if (state.mineLoading && mine == null) {
+                } else if (state.mineLoading && page == null) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 28.dp), contentAlignment = Alignment.Center) {
                             MiniSpinner()
                         }
                     }
-                } else if (mine?.medals.isNullOrEmpty()) {
+                } else if (page == null || page.medals.isEmpty()) {
                     item(span = StaggeredGridItemSpan.FullLine) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 26.dp), contentAlignment = Alignment.Center) {
                             Txt("还没有勋章", size = 13.sp, color = colors.onSurfaceVariant)
                         }
                     }
                 } else {
-                    items(mine!!.medals, key = { it.key }) { medal ->
+                    items(page.medals, key = { it.key }) { medal ->
                         OwnedMedalTile(
                             medal = medal,
                             boundsKey = medalDetailBoundsKey("mine", medal.key)

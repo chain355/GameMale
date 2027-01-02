@@ -26,6 +26,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -224,6 +225,16 @@ class MainActivity : ComponentActivity() {
     private val importDataLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) runImportData(uri) }
+    private val exportCrashLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val text = crashExportText ?: return@registerForActivityResult
+        val ok = runCatching {
+            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+        }.isSuccess
+        toast(if (ok) "闪退日志已导出" else "导出失败，可以改用分享")
+    }
     private lateinit var fetcher: Fetcher
     private lateinit var browserHost: FrameLayout
 
@@ -707,8 +718,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ThreadHintStore.pay = { payBoardAccess() }
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge()
 
         // 闪退兜底：上次进程留下崩溃报告时，本次冷启动不初始化任何应用数据
         // （不读账号、历史、缓存，也不挂 Compose 主界面），直接进独立日志面板。
@@ -899,7 +909,11 @@ class MainActivity : ComponentActivity() {
                     onBack = { goBack() },
                     onRetry = { reload() },
                     onOpenForum = { openForum(it) },
-                    onOpenThread = { openThread(it) },
+                    onOpenThread = { item ->
+                        val top = navigation.top
+                        if (top is AppRoute.Forum && top.url.contains("search.php")) openSearchHit(item)
+                        else openThread(item)
+                    },
                     onLoad = { url, arrival -> linkLoad(url, arrival) },
                     onToggleDark = {
                         themeMode = if (darkMode) 2 else 1
@@ -1653,6 +1667,7 @@ class MainActivity : ComponentActivity() {
     private fun boardFidOf(url: String): String? =
         Regex("[?&]fid=(\\d+)").find(url)?.groupValues?.get(1)
             ?: Regex("/forum-(\\d+)-\\d+\\.html").find(url)?.groupValues?.get(1)
+            ?: Regex("group-(\\d+)-").find(url)?.groupValues?.get(1)
 
     /** 这一页开始请求：已有内容走顶部圆圈，空白页走骨架。只改这个地址。 */
     private fun begin(url: String) {
@@ -2436,10 +2451,9 @@ class MainActivity : ComponentActivity() {
                 r.onSuccess { html ->
                     lastHtml = html
                     if (url.contains("search.php")) {
-                        val limited = listOf("两次搜索", "搜索间隔", "搜索太频繁", "频率限制", "请稍后再试")
-                            .any { html.contains(it) }
-                        if (limited) {
-                            fail(url, "搜索太频繁了，站点限制了搜索间隔，请等十几秒再试")
+                        val issue = Site.searchIssue(html)
+                        if (issue is Site.SearchIssue.Limited) {
+                            fail(url, Site.searchLimitMessage(issue.seconds))
                             return@onSuccess
                         }
                     }
@@ -2468,11 +2482,24 @@ class MainActivity : ComponentActivity() {
                                 }
                                 loadedForumUrl = url
                                 loadedForumTitle = forumTitle()
+                                // 群组讨论区无权访问时，站点会提示并给出 group-{fid}-1.html。
+                                // 先改去群组首页，不要把这张提示页误判成「页面没有完整加载」。
+                                val deniedHome = Site.groupHomeFromDenied(html)
+                                if (deniedHome != null && boardFidOf(url) != null &&
+                                    boardFidOf(url) == boardFidOf(deniedHome) &&
+                                    !url.contains("group-")
+                                ) {
+                                    Diag.log("load", "群组无权访问讨论区，改去首页 " + deniedHome)
+                                    retargetForum(deniedHome, forumTitle())
+                                    load(deniedHome)
+                                    return@onSuccess
+                                }
                                 // 页面结构校验：冷启动网络差时站点可能只回了 2KB 异常页/验证页，
                                 // 这种既不是「未登录」也不是「空版块」，应报加载失败而不是误导用户去登录。
                                 val looksForumPage = html.contains("threadlisttableid") ||
                                     html.contains("normalthread_") || html.contains("separatorline") ||
-                                    html.contains("threadListTit")
+                                    html.contains("threadListTit") || html.contains("id=\"gh\"") ||
+                                    html.contains("bm_c xld") || html.contains("id=\"messagetext\"")
                                 val challengePage = html.contains("Just a moment") ||
                                     html.contains("请稍候") || html.contains("challenges.cloudflare.com") ||
                                     html.contains("turnstile")
@@ -2509,15 +2536,7 @@ class MainActivity : ComponentActivity() {
                                     return@onSuccess
                                 }
                                 editPage(url) { it.copy(needUpgrade = false) }
-                                val isUserThreads = Site.isProfileThreadUrl(url)
-                                var fp = if (isUserThreads) {
-                                    val puid = uidFromProfileUrl(url)
-                                    Site.parseProfileThreads(
-                                        html, puid,
-                                        profileVm.overview?.takeIf { it.uid == puid }?.username
-                                            ?: currentFollowTitle().ifBlank { "用户" }
-                                    )
-                                } else Site.parseForumPage(html)
+                                var fp = parseListHtml(html, url)
                                 // 未登录时版块页是一条"游客无权查看"的短页（~46KB，没有任何帖子行），
                                 // 不依赖具体文案，直接按"没登录 + 列表为空"判定
                                 if (fp.threads.isEmpty() && !loggedIn && url.contains("mod=forumdisplay")) {
@@ -2526,14 +2545,21 @@ class MainActivity : ComponentActivity() {
                                     showForum(url, fp.copy(title = forumTitle()))
                                     return@onSuccess
                                 }
-                                if (fp.threads.isEmpty() && url.contains("search.php")) {
-                                    val hits = Site.parseSearchResults(html)
-                                    if (hits.isNotEmpty()) fp = fp.copy(threads = hits)
-                                }
                                 if (url.contains("search.php") && fp.threads.isEmpty()) {
-                                    // 搜索结果空：先重抓一次（站点偶尔还在生成结果），仍空就给明确文案
-                                    val q = Regex("srchtxt=([^&]+)").find(url)?.groupValues?.get(1)
-                                        ?.let { runCatching { Uri.decode(it) }.getOrNull() } ?: ""
+                                    val issue = Site.searchIssue(html)
+                                    if (issue is Site.SearchIssue.Limited) {
+                                        fail(url, Site.searchLimitMessage(issue.seconds))
+                                        return@onSuccess
+                                    }
+                                    // 站点已经写明没有匹配时，直接给空结果，不再猜成限流。
+                                    if (issue is Site.SearchIssue.NoMatch || Site.searchPageSettled(html)) {
+                                        retryCount = 0
+                                        dumpText("search-empty", html)
+                                        showForum(url, fp.copy(title = forumTitle()))
+                                        ok(url)
+                                        return@onSuccess
+                                    }
+                                    // 页面还不完整时再取一次；仍空就按无结果处理。
                                     if (retryCount < 1) {
                                         retryCount++
                                         window?.decorView?.postDelayed({ load(url) }, 700L)
@@ -2541,11 +2567,8 @@ class MainActivity : ComponentActivity() {
                                     }
                                     retryCount = 0
                                     dumpText("search-empty", html)
-                                    fail(
-                                        url,
-                                        if (q.isEmpty()) "没有搜到相关帖子"
-                                        else "没有搜到与「$q」相关的帖子（也可能被站点限流，稍后再试）"
-                                    )
+                                    showForum(url, fp.copy(title = forumTitle()))
+                                    ok(url)
                                     return@onSuccess
                                 }
                                 if (fp.threads.isEmpty() && url.contains("typeid=") && !url.contains("search.php")) {
@@ -3635,17 +3658,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 搜索：直接走站内搜索页，再用版块页解析（列表结构与版块页一致） */
+    private fun searchTitle(kind: SearchKind, q: String): String =
+        "搜索" + kind.label + "：" + q.trim()
+
+    private fun searchUrl(kind: SearchKind, q: String): String =
+        SITE + "search.php?mod=" + kind.mod + "&srchtxt=" + Uri.encode(q.trim()) +
+            "&searchsubmit=yes&mobile=no"
+
+    /** 搜索：按当前范围走电脑版搜索页，再解析对应结果结构。 */
     private fun doSearch(q: String) {
         if (q.isBlank()) return
+        val kind = SearchKind.fromMod(SearchModeStore.mod)
         pushSearchHistory(q.trim())
-        val url = SITE + "search.php?mod=forum&srchtxt=" + Uri.encode(q.trim()) + "&searchsubmit=yes&mobile=no"
+        val url = searchUrl(kind, q)
         prefetchToken++          // 作废上一页还在跑的预览图预取
         fetcher.dropPending()     // 别让搜索请求排在它们后面超时
-        Diag.log("search", "query=" + q.trim())
+        Diag.log("search", "mod=" + kind.mod + " query=" + q.trim())
         // 先拿出这个关键词的旧结果（内存 / 磁盘快照）铺屏，再后台拉新结果替换
         val cached = forumCache[url] ?: SnapshotStore.get(url)
-        val title = "搜索：" + q.trim()
+        val title = searchTitle(kind, q)
         forumPage = cached?.copy(title = title)
         val top = routes.top
         if (top is AppRoute.Forum && top.url.contains("search.php")) {
@@ -3688,6 +3719,36 @@ class MainActivity : ComponentActivity() {
         threadPage = null
         loadedForumUrl = url
         load(url)
+    }
+
+    private fun parseListHtml(html: String, url: String): ForumPage {
+        if (url.contains("search.php")) return Site.parseSearchPage(html, url)
+        if (Site.isProfileThreadUrl(url)) {
+            val puid = uidFromProfileUrl(url)
+            return Site.parseProfileThreads(
+                html, puid,
+                profileVm.overview?.takeIf { it.uid == puid }?.username
+                    ?: currentFollowTitle().ifBlank { "用户" }
+            )
+        }
+        return Site.parseForumPage(html)
+    }
+
+    private fun openSearchHit(item: ThreadItem) {
+        val url = item.url
+        when {
+            url.contains("blog-") || url.contains("do=blog") ->
+                openProfileBlog(ProfileBlog(item.tid.removePrefix("b"), item.title, url, item.date, item.board))
+            url.contains("do=album") -> {
+                val id = Regex("[?&]id=(\\d+)").find(url)?.groupValues?.get(1).orEmpty()
+                openProfileAlbum(ProfileAlbum(id.ifBlank { item.tid.removePrefix("a") }, item.title, url, item.thumbs.firstOrNull().orEmpty()))
+            }
+            item.tid.startsWith("u") || (url.contains("space-uid-") && SearchKind.fromUrl(loadedForumUrl.orEmpty()) == SearchKind.User) ->
+                openProfile(item.authorUid.ifBlank { item.tid.removePrefix("u") }, item.title)
+            url.contains("group-") ->
+                openForum(ForumItem(item.title, url, item.thumbs.firstOrNull() ?: item.avatar.ifBlank { null }, ""))
+            else -> openThread(item)
+        }
     }
 
     private fun currentSwipeDeps(): ThreadSwipeDeps {
@@ -4592,6 +4653,13 @@ class MainActivity : ComponentActivity() {
                 editPage(url) { it.copy(loading = false) }
                 r.onSuccess { html ->
                     lastHtml = html
+                    if (url.contains("search.php")) {
+                        val issue = Site.searchIssue(html)
+                        if (issue is Site.SearchIssue.Limited) {
+                            fail(url, Site.searchLimitMessage(issue.seconds))
+                            return@onSuccess
+                        }
+                    }
                     runCatching {
                         refreshLogin(html)
                         if (url.contains("mod=viewthread") || url.contains("thread-")) {
@@ -4605,13 +4673,7 @@ class MainActivity : ComponentActivity() {
                                 applyThreadHtml(html, url)
                             }
                         } else {
-                            var fp = Site.parseForumPage(html)
-                            // 搜索结果的 DOM 不是版块列表：第二页用版块解析会得到空列表，
-                            // 之前就出现「页码在、内容是空白」，要拉一次才补上。这里补搜索解析。
-                            if (fp.threads.isEmpty() && url.contains("search.php")) {
-                                val hits = Site.parseSearchResults(html)
-                                if (hits.isNotEmpty()) fp = fp.copy(threads = hits)
-                            }
+                            var fp = parseListHtml(html, url)
                             val shown = fp.copy(
                                 cats = mergeCats(prevCats(url), fp.cats),
                                 threads = withCachedThumbs(fp.threads)
@@ -4751,6 +4813,7 @@ class MainActivity : ComponentActivity() {
         cache.limitMb = cacheMb
         searchHistory = prefs.getString("searchHistory", "").orEmpty()
             .split("\n").filter { it.isNotBlank() }
+        SearchModeStore.load(prefs.getString("searchMode", SearchKind.Forum.mod))
         refreshCacheStats()
         applyStatusBar()
     }
@@ -4955,23 +5018,25 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openProfileAlbum(album: ProfileAlbum) {
-        val uid = profileVm.uid
         val ag = ++profileVm.albumGen
         profileVm.albumOpen = album
         profileVm.albumPhotos = emptyList()
         profileVm.albumNotice = ""
+        profileVm.albumNoticeHtml = ""
         profileVm.albumLoading = true
         HttpFetch.get(album.url) { r ->
-            if (ag != profileVm.albumGen || profileVm.uid != uid) return@get
+            if (ag != profileVm.albumGen) return@get
             profileVm.albumLoading = false
             r.onSuccess { html ->
                 val detail = runCatching { Site.parseProfileAlbumDetail(html) }.getOrDefault(ProfileAlbumDetail())
                 if (ag == profileVm.albumGen) {
                     profileVm.albumPhotos = detail.photos
                     profileVm.albumNotice = detail.notice.ifBlank { "这个相册里还没有图片" }
+                    profileVm.albumNoticeHtml = detail.noticeHtml
                 }
             }.onFailure {
                 profileVm.albumNotice = "相册加载失败：" + (it.message ?: "未知错误")
+                profileVm.albumNoticeHtml = ""
             }
         }
     }
@@ -5299,11 +5364,15 @@ class MainActivity : ComponentActivity() {
                     runCatching {
                         lastHtml = html
                         refreshLogin(html)
-                        var fp = Site.parseForumPage(html)
-                        if (fp.threads.isEmpty() && url.contains("search.php")) {
-                            val hits = Site.parseSearchResults(html)
-                            if (hits.isNotEmpty()) fp = fp.copy(threads = hits)
+                        if (url.contains("search.php")) {
+                            val issue = Site.searchIssue(html)
+                            if (issue is Site.SearchIssue.Limited) {
+                                toast(Site.searchLimitMessage(issue.seconds))
+                                editPage(url) { it.copy(refreshing = false) }
+                                return@onSuccess
+                            }
                         }
+                        var fp = parseListHtml(html, url)
                         val cur = forumPage
                         val merged = fp.copy(
                             cats = mergeCats(cur?.cats ?: emptyList(), fp.cats),
@@ -6326,23 +6395,7 @@ class MainActivity : ComponentActivity() {
         crashExportText = text
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
             .format(java.util.Date())
-        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TITLE, "gamemale-crash-$stamp.txt")
-        }
-        runCatching { startActivityForResult(i, REQ_EXPORT_CRASH) }
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_EXPORT_CRASH || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
-        val text = crashExportText ?: return
-        val ok = runCatching {
-            contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
-        }.isSuccess
-        toast(if (ok) "闪退日志已导出" else "导出失败，可以改用分享")
+        runCatching { exportCrashLauncher.launch("gamemale-crash-$stamp.txt") }
     }
 
     private fun continueAfterCrash() {
@@ -6412,10 +6465,6 @@ class MainActivity : ComponentActivity() {
         android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, w).apply {
             setMargins(left, 0, right, 0)
         }
-
-    companion object {
-        private const val REQ_EXPORT_CRASH = 2001
-    }
 
     private var profileProbing = false
     private var lastProfileProbeAt = 0L
@@ -6610,8 +6659,11 @@ class MainActivity : ComponentActivity() {
         val tidA = Site.threadTidOf(a)
         val tidB = Site.threadTidOf(b)
         if (tidA != null && tidB != null) return tidA == tidB
-        val fidA = Regex("[?&]fid=(\\d+)").find(a)?.groupValues?.get(1)
-        val fidB = Regex("[?&]fid=(\\d+)").find(b)?.groupValues?.get(1)
+        if (a.contains("search.php") || b.contains("search.php")) {
+            return pageKey(a) == pageKey(b)
+        }
+        val fidA = boardFidOf(a)
+        val fidB = boardFidOf(b)
         val pageA = Regex("[?&]page=(\\d+)").find(a)?.groupValues?.get(1) ?: "1"
         val pageB = Regex("[?&]page=(\\d+)").find(b)?.groupValues?.get(1) ?: "1"
         return fidA == fidB && pageA == pageB
@@ -9616,6 +9668,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternal(url: String) {
+        if (Site.isGroupJoinUrl(url)) {
+            joinGroup(url)
+            return
+        }
         val profileUid = profileUidFromText(url)
         if (profileUid != null) {
             Diag.log("nav", "in-app profile uid=" + profileUid + " url=" + url)
@@ -9635,6 +9691,72 @@ class MainActivity : ComponentActivity() {
             return
         }
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
+    /** 在应用内提交加入群组，不再跳到外部浏览器。 */
+    private fun joinGroup(rawUrl: String) {
+        if (!loggedIn) {
+            toast("请先登录后再加入群组")
+            openLogin()
+            return
+        }
+        if (busy) return
+        val url = if (rawUrl.contains("mobile=")) rawUrl else rawUrl + (if (rawUrl.contains("?")) "&" else "?") + "mobile=no"
+        val referer = (routes.top as? AppRoute.Forum)?.url ?: SITE
+        busy = true
+        Diag.log("group", "join " + url)
+        HttpFetch.get(url, referer) { r ->
+            runOnUiThread {
+                r.onSuccess { html ->
+                    val form = Site.parseGroupJoinForm(html)
+                    if (form != null) {
+                        submitGroupJoin(form, referer)
+                    } else {
+                        finishGroupJoin(html)
+                    }
+                }.onFailure {
+                    busy = false
+                    toast(it.message ?: "加入群组失败")
+                }
+            }
+        }
+    }
+
+    private fun submitGroupJoin(form: FormDef, referer: String) {
+        form.set("joinsubmit", "true")
+        HttpFetch.postForm(form.action, form.body(), referer) { r ->
+            runOnUiThread {
+                r.onSuccess { finishGroupJoin(it) }
+                    .onFailure {
+                        busy = false
+                        toast(it.message ?: "加入群组失败")
+                    }
+            }
+        }
+    }
+
+    private fun finishGroupJoin(html: String) {
+        val msg = Site.groupJoinMessage(html).ifBlank { "加入群组失败" }
+        Diag.log("group", "join result " + msg)
+        val top = routes.top as? AppRoute.Forum
+        if (top == null || !(msg.contains("成功") || msg.contains("已经") || msg.contains("加入该群组"))) {
+            busy = false
+            toast(msg)
+            return
+        }
+        // 审核群组的加入结果页也会写「成功加入」，要以群组首页的待审核提示为准。
+        val homeUrl = Site.groupHomeUrl(top.url) ?: top.url
+        HttpFetch.get(homeUrl, homeUrl) { r ->
+            runOnUiThread {
+                busy = false
+                val home = r.getOrNull().orEmpty()
+                val pending = Site.groupPendingJoinText(home)
+                val shown = pending.ifBlank { msg }
+                toast(shown)
+                Diag.log("group", "join status " + shown)
+                load(top.url, fresh = true)
+            }
+        }
     }
 
     /** 目录表里的 findpost：同帖滚到对应楼，跨帖先打开再定位；楼层不在当前页就再抓跳转页。 */

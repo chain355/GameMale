@@ -265,9 +265,11 @@ data class PageUi(
 /** 同一屏的稳定身份：帖子算 tid+页码，版块算 fid+页码+分类，搜索算关键词+页码。装饰参数不算。 */
 fun pageKey(raw: String): String {
     if (raw.contains("search.php")) {
-        val q = Regex("[?&]srchtxt=([^&]*)").find(raw)?.groupValues?.get(1) ?: ""
+        val mod = Regex("[?&]mod=([^&]*)").find(raw)?.groupValues?.get(1) ?: "forum"
+        val q = Regex("[?&](?:srchtxt|kw)=([^&]*)").find(raw)?.groupValues?.get(1) ?: ""
+        val sid = Regex("[?&]searchid=(\\d+)").find(raw)?.groupValues?.get(1) ?: ""
         val page = Regex("[?&]page=(\\d+)").find(raw)?.groupValues?.get(1) ?: "1"
-        return "search:$q:$page"
+        return "search:$mod:$q:$sid:$page"
     }
     val tid = Site.threadTidOf(raw)
     if (tid != null) {
@@ -289,6 +291,26 @@ fun pageKey(raw: String): String {
 class SearchViewModel : ViewModel() {
     var searchOpen by mutableStateOf(false)
     var searchHistory by mutableStateOf<List<String>>(emptyList())
+}
+
+/** 全站搜索范围：界面直接读，避免再往已经很大的首页组合函数里塞参数。 */
+object SearchModeStore {
+    var mod by mutableStateOf(SearchKind.Forum.mod)
+        private set
+
+    fun load(raw: String?) {
+        mod = SearchKind.fromPref(raw).mod
+    }
+
+    fun set(raw: String) {
+        mod = SearchKind.fromMod(raw).mod
+    }
+
+    fun set(ctx: android.content.Context, raw: String) {
+        set(raw)
+        ctx.getSharedPreferences("gm", android.content.Context.MODE_PRIVATE)
+            .edit().putString("searchMode", mod).apply()
+    }
 }
 
 /** 设置页：主题、字号、缓存额度、屏蔽词、更新说明。 */
@@ -402,6 +424,7 @@ class ProfileViewModel : ViewModel() {
     var albumOpen by mutableStateOf<ProfileAlbum?>(null)
     var albumPhotos by mutableStateOf<List<String>>(emptyList())
     var albumNotice by mutableStateOf("")
+    var albumNoticeHtml by mutableStateOf("")
     var albumLoading by mutableStateOf(false)
     /** 个人主页顶栏搜索框的展开状态与关键词，由页面右下角搜索 FAB 打开。 */
     var searchOpen by mutableStateOf(false)

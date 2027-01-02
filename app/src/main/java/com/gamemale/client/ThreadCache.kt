@@ -378,20 +378,32 @@ object SnapshotStore {
                     )
                 )
             }
-            if (threads.isEmpty()) return null
+            val banner = o.optString("banner")
+            val notice = o.optString("notice")
+            val images = ArrayList<String>()
+            o.optJSONArray("images")?.let { ia ->
+                for (j in 0 until ia.length()) images.add(ia.getString(j))
+            }
+            if (threads.isEmpty() && banner.isBlank() && notice.isBlank() && images.isEmpty()) return null
             ForumPage(
                 title = o.optString("title"),
                 cats = emptyList(),
                 threads = threads,
                 pages = emptyList(),
                 pageNo = o.optInt("pageNo", 1),
-                pageCount = o.optInt("pageCount", 1)
+                pageCount = o.optInt("pageCount", 1),
+                banner = banner,
+                icon = o.optString("icon"),
+                notice = notice,
+                images = images,
+                joinUrl = o.optString("joinUrl"),
+                joinLabel = o.optString("joinLabel")
             ).also { mem[url] = it }
         }.getOrNull()
     }
 
     fun put(url: String, page: ForumPage) {
-        if (page.threads.isEmpty()) return
+        if (page.threads.isEmpty() && page.banner.isBlank() && page.notice.isBlank() && page.images.isEmpty()) return
         mem[url] = page
         val f = fileOf(url) ?: return
         runCatching {
@@ -413,6 +425,9 @@ object SnapshotStore {
             }
             val json = JSONObject().put("url", url).put("title", page.title)
                 .put("pageNo", page.pageNo).put("pageCount", page.pageCount)
+                .put("banner", page.banner).put("icon", page.icon).put("notice", page.notice)
+                .put("images", org.json.JSONArray(page.images))
+                .put("joinUrl", page.joinUrl).put("joinLabel", page.joinLabel)
                 .put("threads", arr).toString()
             // 先写临时文件再替换：刷新刚回来就被系统杀掉时，不会留下半截 JSON。
             val tmp = File(f.parentFile, f.name + ".tmp")

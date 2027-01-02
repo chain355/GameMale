@@ -3,8 +3,9 @@ package com.gamemale.client
 import android.app.Activity
 import android.os.Handler
 import android.view.ViewGroup
-import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -76,8 +77,8 @@ internal class LoginSession(
             if (!ui.native) {
                 v.requestFocus()
                 runCatching {
-                    val imm = activity.getSystemService(Activity.INPUT_METHOD_SERVICE) as InputMethodManager
-                    imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+                    WindowCompat.getInsetsController(activity.window, v)
+                        .show(WindowInsetsCompat.Type.ime())
                 }
             }
             false

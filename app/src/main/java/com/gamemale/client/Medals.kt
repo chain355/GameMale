@@ -373,7 +373,7 @@ object Medals {
         val medals = ArrayList<MuseumMedal>()
         var category = ""
         val posts = doc.select("td.t_f, div.t_f")
-        val roots = if (posts.isNotEmpty()) posts else listOf(doc.body() ?: return null)
+        val roots = if (posts.isNotEmpty()) posts else listOf(doc.body())
         for (root in roots) {
             val heading = root.select("font, strong, b").map { it.text().trim() }
                 .firstOrNull { it.length in 2..24 && (it.contains("Male") || it.contains("Equip") || it.contains("Gift") || it.contains("Spell") || it.contains("Asset") || it.contains("Pet") || it.contains("Forum") || it.contains("Prize") || it.contains("Story") || it.contains("Plot") || it.contains("Major") || it.contains("Maid") || it.contains("Skill") || it.contains("Deposit") || it.contains("Salary") || it.contains("Deco")) }

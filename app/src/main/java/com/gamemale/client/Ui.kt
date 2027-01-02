@@ -1099,9 +1099,13 @@ internal fun SearchDialog(
     liveQuery: Boolean = false,
     initialText: String = "",
     onQueryChange: (String) -> Unit = {},
-    recordResultSpot: Boolean = true
+    recordResultSpot: Boolean = true,
+    showModePicker: Boolean = false,
+    searchMode: String = SearchKind.Forum.mod,
+    onSearchMode: (String) -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
+    val kind = SearchKind.fromMod(searchMode)
     var text by remember { mutableStateOf(initialText) }
     // 首帧先保持不可见，再切到可见，才能让遮罩和输入栏真正播放入场动画。
     var shown by remember { mutableStateOf(false) }
@@ -1188,14 +1192,61 @@ internal fun SearchDialog(
                             text = it
                             if (liveQuery) onQueryChange(it)
                         },
-                        placeholder = placeholder,
+                        placeholder = if (showModePicker) kind.placeholder else placeholder,
                         onSubmit = { submit(it) },
-                        backdrop = backdrop
+                        backdrop = backdrop,
+                        leading = if (showModePicker) {
+                            { SearchModeChip(kind, onSearchMode) }
+                        } else null
                     )
                 }
             }
         }
     }
+}
+
+/** 搜索框最前面的范围选择：帖子 / 日志 / 相册 / 群组 / 用户。 */
+@Composable
+private fun SearchModeChip(
+    kind: SearchKind,
+    onSearchMode: (String) -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    val anchor = rememberCouiMenuAnchor()
+    var open by remember { mutableStateOf(false) }
+    Row(
+        Modifier
+            .couiMenuAnchor(anchor)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) { open = true }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Txt(kind.label, size = 14.sp, weight = FontWeight.Medium, color = colors.accent, maxLines = 1)
+        Spacer(Modifier.width(2.dp))
+        Txt("▾", size = 11.sp, color = colors.accent)
+    }
+    CouiMenu(
+        expanded = open,
+        onDismissRequest = { open = false },
+        items = SearchKind.entries.map { item ->
+            CouiMenuItem(
+                value = item.mod,
+                text = item.label,
+                selected = item == kind
+            )
+        },
+        onItemClick = { picked ->
+            open = false
+            onSearchMode(picked.value)
+        },
+        anchor = anchor,
+        offset = DpOffset(0.dp, 8.dp),
+        showSelectionCheckmark = true
+    )
 }
 
 /** 横向搜索历史胶囊：文字和 ✕ 在同一颗模糊材质胶囊里，✕ 不单独占位。 */
@@ -1805,7 +1856,7 @@ private fun AppScenePage(page: AppRoute, content: @Composable () -> Unit) {
             SideEffect {
                 if (swipeCtrl != null) swipeCtrl.pageWidth = pageWidthPx
             }
-            if (swipeShowNeighbor && swipeCtrl != null) {
+            if (swipeShowNeighbor) {
                 // 邻帖整个详情页（含顶栏与回复条）紧挨当前页一起跟手平移，加载中同样保留骨架。
                 val dir = swipeCtrl.direction
                 val neighborTitle = swipeCtrl.targetTitle.ifBlank {
@@ -2262,9 +2313,9 @@ private fun ProfileSearchChrome(
                 SearchDialog(
                     history = searchHistory,
                     onDeleteHistory = onDeleteSearchHistory,
-                    onCancel = { vm?.closeSearch() },
+                    onCancel = { vm.closeSearch() },
                     onSearch = { q ->
-                        vm?.closeSearch()
+                        vm.closeSearch()
                         onLocalSearch(q)
                     },
                     backdrop = backdrop
@@ -2286,7 +2337,7 @@ private fun ProfileSearchChrome(
                 ) + fadeOut(tween(160))
             ) {
                 CouiActionFab(
-                    onClick = { vm?.openSearch() },
+                    onClick = { vm.openSearch() },
                     backdrop = backdrop,
                     contentDescription = "搜索"
                 ) {
@@ -2535,6 +2586,7 @@ fun AppUi(
 ) {
     val colors = CouiTheme.colorScheme
     val route = nav.top
+    val searchCtx = LocalContext.current
     val baseDensity = LocalDensity.current
     // 聚合参数拆回同名局部值，下方界面逻辑保持原样。
     val blockedWords = overlay.blockedWords
@@ -3249,14 +3301,19 @@ fun AppUi(
                                 SearchScreen(
                                     history = searchHistory,
                                     onCancel = onBack,
-                                    onSubmit = onSearch
+                                    onSubmit = onSearch,
+                                    searchMode = SearchModeStore.mod,
+                                    onSearchMode = { SearchModeStore.set(searchCtx, it) }
                                 )
                                 }
                             }
                             entry<AppRoute.Forum> { forum ->
                                 ScenePage(forum) {
                                 val ui = statusOf(forum.url)
-                                val emptyList = forumPage?.threads.isNullOrEmpty()
+                                val emptyList = forumPage?.threads.isNullOrEmpty() &&
+                                    forumPage?.banner.isNullOrBlank() &&
+                                    forumPage?.notice.isNullOrBlank() &&
+                                    forumPage?.images.isNullOrEmpty()
                                 val visibleThreads = forumPage?.threads?.count {
                                     !ContentPrefs.hit(it.title, blockedWords)
                                 } ?: 0
@@ -3276,20 +3333,39 @@ fun AppUi(
                                         LoginPromptView(onLogin)
                                     ui.loading && emptyList -> ForumListSkeleton()
                                     searchEmpty -> SearchEmptyView(
-                                        query = forum.title.removePrefix("搜索：").trim(),
+                                        query = searchQueryOf(forum.url).ifBlank {
+                                            forum.title.substringAfter("：", forum.title.removePrefix("搜索：")).trim()
+                                        },
+                                        kind = SearchKind.fromUrl(forum.url),
                                         onRetry = {
                                             searchOpen = true
                                             onOpenSearch()
                                         },
                                         onBack = onBack
                                     )
-                                    else -> ForumDetail(
-                                        forum, forumPage, ui, onOpenThread, onLoad, currentUrl, onImage, forumListState,
-                                        onRefresh, onThumbNeeded, blockedWords, watchWords, readTids,
-                                        followedKeys, onToggleFollow, onFollowSort,
-                                        blockedUsers = overlay.profile.blockedUsers,
-                                        onSearchInBoard = { q -> overlay.onBoardSearch(q, Site.boardFid(forum.url).orEmpty()) }
-                                    )
+                                    else -> {
+                                        ForumDetail(
+                                            forum, forumPage, ui, onOpenThread, onLoad, currentUrl, onImage, forumListState,
+                                            onRefresh, onThumbNeeded, blockedWords, watchWords, readTids,
+                                            followedKeys, onToggleFollow, onFollowSort,
+                                            blockedUsers = overlay.profile.blockedUsers,
+                                            onSearchInBoard = { q -> overlay.onBoardSearch(q, Site.boardFid(forum.url).orEmpty()) },
+                                            onExternal = onExternal
+                                        )
+                                        val albumVm = overlay.profile.vm
+                                        if (forum.url.contains("search.php") && albumVm?.albumOpen != null) {
+                                            AlbumSheet(
+                                                album = albumVm.albumOpen!!,
+                                                photos = albumVm.albumPhotos,
+                                                loading = albumVm.albumLoading,
+                                                notice = albumVm.albumNotice,
+                                                noticeHtml = albumVm.albumNoticeHtml,
+                                                onOpen = onExternal,
+                                                onImage = onImage,
+                                                onClose = overlay.profile.onCloseAlbum
+                                            )
+                                        }
+                                    }
                                 }
                                 }
                             }
@@ -3857,7 +3933,10 @@ fun AppUi(
                     searchOpen = false
                     onSearch(it)
                 },
-                backdrop = if (blurBg) chromeBackdrop else null
+                backdrop = if (blurBg) chromeBackdrop else null,
+                showModePicker = true,
+                searchMode = SearchModeStore.mod,
+                onSearchMode = { SearchModeStore.set(searchCtx, it) }
             )
         }
         AvatarMenu(
@@ -6024,6 +6103,7 @@ private fun ErrorView(
         isPayError -> "需要支付后才能查看"
         isPermError -> "阅读权限不足"
         isMissingError -> "帖子无法查看"
+        message.contains("只能搜索一次") -> "搜索太频繁"
         else -> "加载不出来"
     }
     Column(
@@ -7199,6 +7279,7 @@ private fun ForumDetail(
     backdrop: CouiBackdrop? = null,
     blockedUsers: List<BlockedUser> = emptyList(),
     onSearchInBoard: (String) -> Unit = {},
+    onExternal: (String) -> Unit = {},
 ) {
     val isSearch = forum.url.contains("search.php")
     val colors = CouiTheme.colorScheme
@@ -7217,7 +7298,7 @@ private fun ForumDetail(
                 if (!isSearch) {
                     BoardDetailHeader(
                         name = forum.title,
-                        icon = forum.icon,
+                        icon = forum.icon.ifBlank { page?.icon.orEmpty() },
                         boardUrl = forum.url,
                         count = page?.threads?.size ?: 0,
                         cats = page?.cats ?: emptyList(),
@@ -7239,13 +7320,53 @@ private fun ForumDetail(
                     topInset = if (isSearch) LocalBarInset.current else (-4).dp,
                     listHeader = if (isSearch) null else {
                         {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 0.dp),
-                                horizontalArrangement = Arrangement.Start
-                            ) {
-                                ForumSortButton(forum.url.contains("filter=reply"), onFollowSort)
+                            Column(Modifier.fillMaxWidth()) {
+                                val pics = buildList {
+                                    val banner = page?.banner.orEmpty()
+                                    if (banner.isNotBlank()) add(banner)
+                                    page?.images.orEmpty().forEach { if (it !in this) add(it) }
+                                }
+                                pics.forEach { url ->
+                                    NetImage(
+                                        url = url,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp)),
+                                        onClick = { onImage(url) },
+                                        crop = false
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                val notice = page?.notice.orEmpty()
+                                if (notice.isNotBlank()) {
+                                    Txt(
+                                        notice,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                                        size = 13.sp,
+                                        color = CouiTheme.colorScheme.onSurfaceVariant,
+                                        lineHeight = 1.5f
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                val joinUrl = page?.joinUrl.orEmpty()
+                                if (joinUrl.isNotBlank()) {
+                                    Pill(
+                                        page?.joinLabel?.ifBlank { "加入群组" } ?: "加入群组",
+                                        { onExternal(joinUrl) },
+                                        primary = true
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                if (!forum.url.contains("group-")) {
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp, vertical = 0.dp),
+                                        horizontalArrangement = Arrangement.Start
+                                    ) {
+                                        ForumSortButton(forum.url.contains("filter=reply"), onFollowSort)
+                                    }
+                                }
                             }
                         }
                     }
@@ -8540,7 +8661,7 @@ private fun ThreadTagRow(
                     .weight(1f, fill = false)
                     .clip(RoundedCornerShape(8.dp))
                     .background(colors.accent.copy(alpha = 0.14f))
-                    .then(if (clickable) Modifier.clickable { onTagClick?.invoke(tag) } else Modifier)
+                    .then(if (clickable) Modifier.clickable { onTagClick(tag) } else Modifier)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
                 Txt(
@@ -8799,7 +8920,12 @@ private fun ForumView(
 
 /** 搜索结果为空：给关键词一个明确的落点，不再留白。 */
 @Composable
-private fun SearchEmptyView(query: String, onRetry: () -> Unit, onBack: () -> Unit) {
+private fun SearchEmptyView(
+    query: String,
+    onRetry: () -> Unit,
+    onBack: () -> Unit,
+    kind: SearchKind = SearchKind.Forum
+) {
     val colors = CouiTheme.colorScheme
     Column(
         Modifier
@@ -8818,7 +8944,7 @@ private fun SearchEmptyView(query: String, onRetry: () -> Unit, onBack: () -> Un
             IconImg(CouiIcons.Outlined.Search, 30.dp, colors.onSurfaceVariant)
         }
         Spacer(Modifier.height(16.dp))
-        Txt("没有找到相关帖子", size = 20.sp, weight = FontWeight.Bold, color = colors.onSurface)
+        Txt(kind.emptyTitle, size = 20.sp, weight = FontWeight.Bold, color = colors.onSurface)
         Spacer(Modifier.height(8.dp))
         if (query.isNotBlank()) {
             Txt(
@@ -10343,13 +10469,31 @@ private fun CouiComposerBar(
     backdrop: CouiBackdrop?,
     allowEmpty: Boolean = false,
     enabled: Boolean = true,
-    autoFocus: Boolean = true
+    autoFocus: Boolean = true,
+    leading: (@Composable () -> Unit)? = null
 ) {
     val colors = CouiTheme.colorScheme
     val dark = colors.onSurface.luminance() > 0.5f
     val shape = RoundedCornerShape(24.dp)
     val hint = colors.onSurface.copy(alpha = if (dark) 0.30f else 0.26f)
-    val canSend = enabled && (allowEmpty || value.isNotBlank())
+    val input = rememberTextFieldState(value)
+    val latestValue = rememberUpdatedState(value)
+    val latestChange = rememberUpdatedState(onValueChange)
+    LaunchedEffect(value) {
+        if (input.text.toString() != value) {
+            input.edit {
+                replace(0, length, value)
+                placeCursorAtEnd()
+            }
+        }
+    }
+    LaunchedEffect(input) {
+        snapshotFlow { input.text.toString() }.collect { next ->
+            if (next != latestValue.value) latestChange.value(next)
+        }
+    }
+    val text = input.text.toString()
+    val canSend = enabled && (allowEmpty || text.isNotBlank())
     val field = if (glassAllowed() && backdrop != null) {
         Modifier.drawCouiBackdrop(
             backdrop = backdrop,
@@ -10387,16 +10531,19 @@ private fun CouiComposerBar(
                     .heightIn(min = 50.dp)
                     .clip(shape)
                     .then(field)
-                    .padding(start = 16.dp, end = 2.dp),
+                    .padding(start = if (leading != null) 8.dp else 16.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (leading != null) {
+                    leading()
+                    Spacer(Modifier.width(6.dp))
+                }
                 Box(Modifier.weight(1f).padding(vertical = 14.dp)) {
-                    if (value.isEmpty()) {
+                    if (text.isEmpty()) {
                         Txt(placeholder, size = 16.sp, color = hint, maxLines = 1)
                     }
                     BasicTextField(
-                        value = value,
-                        onValueChange = onValueChange,
+                        state = input,
                         enabled = enabled,
                         textStyle = TextStyle(
                             color = colors.onSurface,
@@ -10405,7 +10552,7 @@ private fun CouiComposerBar(
                         ),
                         cursorBrush = SolidColor(colors.accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { if (canSend) onSubmit() }),
+                        onKeyboardAction = { if (canSend) onSubmit() },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp, max = 96.dp).focusRequester(focus)
                     )
                 }
@@ -10442,7 +10589,8 @@ internal fun CouiMessageField(
     stateKey: Any? = Unit,
     allowEmpty: Boolean = false,
     enabled: Boolean = true,
-    autoFocus: Boolean = true
+    autoFocus: Boolean = true,
+    leading: (@Composable () -> Unit)? = null
 ) {
     // 官方输入栏会跟系统材质开关：关闭时改成不透明底，开启时底部渐变也会收到实色。
     // 搜索、回复、评分都用自己的采样胶囊，透明度不跟那个开关走。
@@ -10454,7 +10602,8 @@ internal fun CouiMessageField(
         backdrop = backdrop,
         allowEmpty = allowEmpty,
         enabled = enabled,
-        autoFocus = autoFocus
+        autoFocus = autoFocus,
+        leading = leading
     )
 }
 
@@ -12270,9 +12419,12 @@ private fun ThreadPageSkeleton() {
 private fun SearchScreen(
     history: List<String>,
     onCancel: () -> Unit,
-    onSubmit: (String) -> Unit
+    onSubmit: (String) -> Unit,
+    searchMode: String = SearchKind.Forum.mod,
+    onSearchMode: (String) -> Unit = {}
 ) {
     val colors = CouiTheme.colorScheme
+    val kind = SearchKind.fromMod(searchMode)
     var q by remember { mutableStateOf("") }
     var fieldRect by remember { mutableStateOf(Rect.Zero) }
     var buttonRect by remember { mutableStateOf(Rect.Zero) }
@@ -12299,8 +12451,8 @@ private fun SearchScreen(
                     onValueChange = { q = it },
                     autoFocus = true,
                     clearable = true,
-                    placeholder = "搜索帖子、作者、关键词",
-                    leading = { IconImg(CouiIcons.Outlined.Search, 18.dp, colors.onSurfaceVariant) },
+                    placeholder = kind.placeholder,
+                    leading = { SearchModeChip(kind, onSearchMode) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submit(q, fieldRect) })
                 )
@@ -14351,45 +14503,16 @@ private fun ProfileContent(
     }
     val album = vm.albumOpen
     if (album != null && !blocked) {
-        SideEffect { PreviewGallery.register(vm.albumPhotos) }
-        CouiSheet(
-            title = album.title.ifBlank { "相册" },
-            onDismiss = onCloseAlbum,
-            scrollableContent = false
-        ) {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 430.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                if (vm.albumLoading) {
-                    Box(Modifier.fillMaxWidth().height(72.dp))
-                } else if (vm.albumPhotos.isEmpty()) {
-                    Txt(
-                        vm.albumNotice.ifBlank { "这个相册暂时没有可查看的图片" },
-                        size = 13.sp, color = colors.onSurfaceVariant, lineHeight = 1.45f
-                    )
-                } else {
-                    vm.albumPhotos.chunked(2).forEach { pair ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            pair.forEach { url ->
-                                Box(
-                                    Modifier.weight(1f).height(146.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(colors.container)
-                                ) {
-                                    NetImage(url, Modifier.fillMaxSize(), onClick = { onImage(url) }, crop = true)
-                                }
-                            }
-                            if (pair.size == 1) Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-        }
+        AlbumSheet(
+            album = album,
+            photos = vm.albumPhotos,
+            loading = vm.albumLoading,
+            notice = vm.albumNotice,
+            noticeHtml = vm.albumNoticeHtml,
+            onOpen = onExternal,
+            onImage = onImage,
+            onClose = onCloseAlbum
+        )
     }
     val tabKey = tabKeys.getOrNull(pager.currentPage)
     val profileLoadingMessage = if (blocked) null else when {
@@ -14619,6 +14742,112 @@ private fun ProfileAlbumsPane(
         }
       }
     }
+}
+
+/** 相册图片半屏：个人主页和全站相册搜索共用。 */
+@Composable
+private fun AlbumSheet(
+    album: ProfileAlbum,
+    photos: List<String>,
+    loading: Boolean,
+    notice: String,
+    noticeHtml: String = "",
+    onOpen: (String) -> Unit = {},
+    onImage: (String) -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = CouiTheme.colorScheme
+    SideEffect { PreviewGallery.register(photos) }
+    CouiSheet(
+        title = album.title.ifBlank { "相册" },
+        onDismiss = onClose,
+        scrollableContent = false
+    ) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 430.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            if (loading) {
+                Box(Modifier.fillMaxWidth().height(72.dp))
+            } else if (photos.isEmpty()) {
+                AlbumNoticeText(
+                    html = noticeHtml,
+                    fallback = notice.ifBlank { "这个相册暂时没有可查看的图片" },
+                    onOpen = onOpen
+                )
+            } else {
+                photos.chunked(2).forEach { pair ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        pair.forEach { url ->
+                            Box(
+                                Modifier.weight(1f).height(146.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(colors.container)
+                            ) {
+                                NetImage(url, Modifier.fillMaxSize(), onClick = { onImage(url) }, crop = true)
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/** 相册提示按网页原来的段落排，链接保持可点。 */
+@Composable
+private fun AlbumNoticeText(html: String, fallback: String, onOpen: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val paragraphs = remember(html) { Site.noticeParagraphs(html) }
+    if (paragraphs.isEmpty()) {
+        Txt(
+            fallback,
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+            size = 14.sp,
+            color = colors.onSurface,
+            lineHeight = 1.55f
+        )
+        return
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp)) {
+        paragraphs.forEachIndexed { index, spans ->
+            if (index > 0) Spacer(Modifier.height(8.dp))
+            AlbumNoticeParagraph(spans, onOpen)
+        }
+    }
+}
+
+@Composable
+private fun AlbumNoticeParagraph(spans: List<NoticeSpan>, onOpen: (String) -> Unit) {
+    val colors = CouiTheme.colorScheme
+    val accent = colors.accent
+    val open = rememberUpdatedState(onOpen)
+    val annotated = remember(spans, accent) {
+        buildAnnotatedString {
+            for (span in spans) {
+                if (span.url.isNotBlank()) {
+                    withLink(
+                        LinkAnnotation.Url(
+                            span.url,
+                            TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
+                            LinkInteractionListener { open.value(span.url) }
+                        )
+                    ) { append(span.text) }
+                } else {
+                    append(span.text)
+                }
+            }
+        }
+    }
+    BasicText(
+        text = annotated,
+        style = TextStyle(color = colors.onSurface, fontSize = 14.sp, lineHeight = 21.7.sp)
+    )
 }
 
 /** 文本展示半屏 Sheet：支持链接跳转、长按自由选择任意文本复制 */
@@ -15628,7 +15857,7 @@ private fun UpgradeView(loading: Boolean, onOpenSite: () -> Unit) {
             Txt(
                 "用户组等级不足，请到原站提升后再刷新。",
                 size = 13.sp,
-                color = colors.onSurfaceVariant ?: colors.onSurface
+                color = colors.onSurfaceVariant
             )
             Spacer(Modifier.height(18.dp))
             Pill("去原站做任务升级", onOpenSite, primary = true)
